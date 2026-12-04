@@ -1,0 +1,116 @@
+"""Credential-free Android 35 navigation and V3 reference-size capture."""
+import argparse
+import os
+import re
+import subprocess
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+SERIAL = "emulator-5554"
+PACKAGE = "com.aqaraassistant.app.m1check"
+REMOTE = "/sdcard/aqara-navigation-ci.xml"
+
+
+def adb(*args, timeout=18):
+    return subprocess.check_output(["adb", "-s", SERIAL, *args], timeout=timeout)
+
+
+def shell(*args, timeout=18):
+    return adb("shell", *args, timeout=timeout).decode("utf-8", errors="replace").strip()
+
+
+def snapshot():
+    shell("rm", "-f", REMOTE)
+    shell("uiautomator", "dump", REMOTE, timeout=14)
+    return ET.fromstring(adb("exec-out", "cat", REMOTE, timeout=5))
+
+
+def matching(root, label, exact=False):
+    result = []
+    for node in root.iter("node"):
+        if node.get("package") != PACKAGE:
+            continue
+        names = [node.get("text", "").strip(), node.get("content-desc", "").strip()]
+        if any(value == label if exact else label in value for value in names):
+            result.append(node)
+    return result
+
+
+def wait_for(label, exact=False):
+    for attempt in range(4):
+        try:
+            root = snapshot()
+            if matching(root, label, exact=exact):
+                return root
+        except (subprocess.SubprocessError, ET.ParseError):
+            pass
+        if attempt < 3:
+            time.sleep(1)
+    raise SystemExit(f"Expected screen label not found: {label}")
+
+
+def tap_label(root, label):
+    centers = set()
+    for node in matching(root, label, exact=True):
+        edges = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
+        if edges:
+            left, top, right, bottom = map(int, edges.groups())
+            if 0 <= left < right <= 390 and 0 <= top < bottom <= 860:
+                centers.add(((left + right) // 2, (top + bottom) // 2))
+    if len(centers) != 1:
+        raise SystemExit(f"No unique visible control: {label}")
+    x, y = centers.pop()
+    shell("input", "tap", str(x), str(y))
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--assistant", choices=("placeholder", "deepseek"), required=True)
+    options = parser.parse_args()
+    if shell("getprop", "ro.kernel.qemu") != "1":
+        raise SystemExit("This check must run on the isolated Android emulator.")
+    # Preexisting emulator startup checks run at its native viewport first.
+    shell("svc", "wifi", "disable")
+    shell("svc", "data", "disable")
+    shell("wm", "size", "390x860")
+    shell("wm", "density", "160")
+    try:
+        home = wait_for("未连接家庭", exact=True)
+        png = adb("exec-out", "screencap", "-p")
+        if not png.startswith(b"\x89PNG\r\n\x1a\n") or png[16:24] != b"\x00\x00\x01\x86\x00\x00\x03\x5c":
+            raise SystemExit("No 390 × 860 PNG returned by the emulator.")
+        Path(os.environ["RUNNER_TEMP"], "aqara-v3-home-390x860.png").write_bytes(png)
+        shell("input", "swipe", "160", "695", "160", "388", "420")
+        home = wait_for("和家聊聊")
+        tap_label(home, "我的")
+        settings = wait_for("AI 模型与 API")
+        tap_label(settings, "家")
+        home = wait_for("未连接家庭", exact=True)
+        tap_label(home, "AI")
+        if options.assistant == "deepseek":
+            ui = wait_for("DeepSeek 尚未配置")
+            if any(
+                node.get("package") == PACKAGE
+                and node.get("enabled") == "true"
+                and node.get("class", "").endswith("EditText")
+                for node in ui.iter("node")
+            ):
+                raise SystemExit("Assistant exposes an editable composer without a credential.")
+            shell("input", "keyevent", "4")
+        else:
+            assistant = wait_for("AI 对话与语音服务尚未接入", exact=True)
+            tap_label(assistant, "家")
+        wait_for("未连接家庭", exact=True)
+        pid = shell("pidof", PACKAGE)
+        if not pid.isdigit() or b"FATAL EXCEPTION" in adb("logcat", "--pid=" + pid, "-d", "-v", "brief"):
+            raise SystemExit("The app did not survive V3 navigation.")
+        print("Verified credential-free V3 scrolling, settings, and assistant navigation.")
+    finally:
+        shell("rm", "-f", REMOTE)
+        shell("wm", "size", "reset")
+        shell("wm", "density", "reset")
+
+
+if __name__ == "__main__":
+    main()

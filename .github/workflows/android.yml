@@ -58,6 +58,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 18
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: aqara-smart-assistant-debug
@@ -148,5 +151,15 @@ jobs:
         with:
           name: aqara-v3-empty-home
           path: ${{ runner.temp }}/aqara-v3-empty-home.png
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Verify offline V3 navigation at Figma viewport
+        run: python3 scripts/verify-v3-android.py --assistant deepseek
+      - name: Upload reference-size V3 home screenshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: aqara-v3-home-390x860
+          path: ${{ runner.temp }}/aqara-v3-home-390x860.png
           if-no-files-found: error
           retention-days: 14
