@@ -48,3 +48,51 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
+
+  emulator-smoke:
+    name: Android 35 emulator launch
+    if: startsWith(github.ref, 'refs/heads/m1/') || startsWith(github.head_ref, 'm1/')
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: aqara-smart-assistant-debug
+          path: apk
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools emulator system-images;android-35;google_apis;x86_64'
+      - name: Start Android emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm || { echo 'KVM is required for Android emulator smoke'; exit 1; }
+          sudo chmod a+rw /dev/kvm
+          echo no | avdmanager create avd -n aqara-ci -k 'system-images;android-35;google_apis;x86_64' --force
+          nohup "$ANDROID_HOME/emulator/emulator" -avd aqara-ci -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect </dev/null >"$RUNNER_TEMP/aqara-emulator.log" 2>&1 &
+          timeout 240 adb wait-for-device
+          for attempt in $(seq 1 60); do
+            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = '1' ]; then exit 0; fi
+            sleep 3
+          done
+          echo 'Android emulator boot did not complete'
+          tail -n 50 "$RUNNER_TEMP/aqara-emulator.log"
+          exit 1
+      - name: Install and launch the protected diagnostic screen
+        shell: bash
+        run: |
+          set -euo pipefail
+          adb shell input keyevent 82
+          adb install apk/app-debug.apk
+          adb logcat -c
+          package=com.aqaraassistant.app.m1check
+          activity=com.aqaraassistant.app.AqaraMcpSmokeActivity
+          adb shell am start -W -n "$package/$activity" | tee "$RUNNER_TEMP/aqara-launch.log"
+          grep -F 'Status: ok' "$RUNNER_TEMP/aqara-launch.log"
+          sleep 3
+          pid="$(adb shell pidof "$package" | tr -d '\r')"
+          test -n "$pid"
+          adb shell dumpsys activity activities | grep -E '(mResumedActivity|topResumedActivity).*AqaraMcpSmokeActivity'
+          if adb logcat --pid="$pid" -d -v brief | grep -F 'FATAL EXCEPTION'; then exit 1; fi
+          echo 'Emulator verified APK installation and activity launch; no credentials or device actions used.'
