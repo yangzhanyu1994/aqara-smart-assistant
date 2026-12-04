@@ -12,5 +12,6 @@ dependencies {
     implementation("io.modelcontextprotocol:kotlin-sdk-client:0.10.0")
     implementation("io.ktor:ktor-client-okhttp:3.2.3")
     testImplementation(kotlin("test"))
+    testImplementation("io.ktor:ktor-client-mock:3.2.3")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
 }

@@ -1,0 +1,10 @@
+# M1 通用 MCP Runtime
+
+此分支实现的是运行时和 Android 编译验证，不自动连接家庭，也不会在启动时启用写操作。M0 占位界面尚未配置凭证入口。
+
+- `core:mcp` 依赖 Host 工具契约；每个服务有自己的连接、凭证查询和工具缓存，工具用 `serverId + toolName` 标识。
+- `SdkMcpSessionFactory` 使用官方 MCP Kotlin SDK 和 Ktor OkHttp Streamable HTTP，限定 HTTPS、禁止重定向和 POST 自动重试。Bearer Token 经内存注入，不写入代码、日志或审计。
+- `McpRuntime` 限制发现页数和工具数量；默认拒绝工具调用，只有本地策略可授权。取消或超时会清理会话；已经提交的调用不能假定撤销，不自动重试结果不明的操作。
+- 服务的描述、Schema 和结果均是不可信输入；SDK 0.10.0 的输入 Schema 类型覆盖常见对象字段，并非完整 JSON Schema 校验器。运行时的 MCP 成功回复不等于物理设备状态已经确认。
+- Aqara 预设使用官方 [Streamable HTTP 端点](https://github.com/aqara/aqara-mcp-server)。可显式选择文档中的只读工具白名单；真实参数由 `tools/list` 读取，不能仅按文档名称拼装。
+- CI 包含无真实网络的 HTTP 协议样例与 JVM 测试，不属于 Aqara 账号或家庭联调；Android 真机、账户授权、只读发现、经授权的低风险设备控制及状态回读仍是 M1 验收项。生产凭证需由设备端提供并保护，不能提交到仓库或粘贴进 PR。
