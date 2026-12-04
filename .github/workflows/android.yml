@@ -57,7 +57,7 @@ jobs:
 
   emulator-smoke:
     name: Android 35 emulator launch
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/m1/') || startsWith(github.head_ref, 'm1/') || startsWith(github.ref, 'refs/heads/m2/') || startsWith(github.head_ref, 'm2/') || github.ref == 'refs/heads/prep/m3-on-v3' || github.ref == 'refs/heads/prep/m4-voice-v3'
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/m1/') || startsWith(github.head_ref, 'm1/') || startsWith(github.ref, 'refs/heads/m2/') || startsWith(github.head_ref, 'm2/') || github.ref == 'refs/heads/prep/m3-on-v3' || github.ref == 'refs/heads/prep/m4-voice-v3' || github.ref == 'refs/heads/integration/v3-voice-offline'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 18
