@@ -69,6 +69,20 @@ class AqaraCatalogSnapshot internal constructor(
 
     /** A multi-home reply does not identify the server's current home by ID. Never guess one. */
     val currentHome = this.homes.singleOrNull()
+    /**
+     * Fail closed if the household list, room identity, or unique exact target changed.
+     * An unchanged multi-home list is not evidence of a current-home ID.
+     */
+    fun stillContainsLight(expectedHomeIds: Set<AqaraCatalogId>, expected: AqaraCatalogLight): Boolean {
+        val expectedRoom = expected.room ?: return false
+        if (expectedHomeIds.isEmpty() || homes.map { it.id }.toSet() != expectedHomeIds) return false
+        val actual = lights.singleOrNull {
+            it.deviceName == expected.deviceName && it.endpointName == expected.endpointName &&
+                it.room?.name == expectedRoom.name
+        } ?: return false
+        return actual.id == expected.id && actual.room == expectedRoom
+    }
+
     override fun toString() = "AqaraCatalogSnapshot(redacted)"
 }
 
