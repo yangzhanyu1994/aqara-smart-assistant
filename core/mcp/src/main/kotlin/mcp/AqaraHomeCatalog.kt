@@ -16,6 +16,7 @@ import kotlinx.serialization.json.JsonPrimitive
 class AqaraCatalogId internal constructor(private val value: String) {
     override fun equals(other: Any?) = other is AqaraCatalogId && value == other.value
     override fun hashCode() = value.hashCode()
+    internal fun matchesEndpointValue(candidate: String): Boolean = value == candidate
     override fun toString() = "AqaraCatalogId(redacted)"
 }
 
