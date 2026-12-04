@@ -1,7 +1,7 @@
 name: Android CI
 on:
   push:
-    branches: [main, 'm0/**', 'm1/**']
+    branches: [main, 'm0/**', 'm1/**', 'm2/**']
   pull_request:
 permissions:
   contents: read
@@ -51,7 +51,7 @@ jobs:
 
   emulator-smoke:
     name: Android 35 emulator launch
-    if: startsWith(github.ref, 'refs/heads/m1/') || startsWith(github.head_ref, 'm1/')
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/m1/') || startsWith(github.head_ref, 'm1/') || startsWith(github.ref, 'refs/heads/m2/') || startsWith(github.head_ref, 'm2/')
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 18
@@ -118,3 +118,33 @@ jobs:
           adb shell dumpsys activity activities | grep -E '(mResumedActivity|topResumedActivity).*AqaraMcpSmokeActivity'
           if adb logcat --pid="$pid" -d -v brief | grep -F 'FATAL EXCEPTION'; then exit 1; fi
           echo 'Emulator verified APK installation and activity launch; no credentials or device actions used.'
+
+      - name: Verify normal V3 home startup without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          package=com.aqaraassistant.app.m1check
+          adb shell am force-stop "$package"
+          adb logcat -c
+          adb shell am start -W -n "$package/com.aqaraassistant.app.MainActivity" | tee "$RUNNER_TEMP/aqara-v3-launch.log"
+          grep -F 'Status: ok' "$RUNNER_TEMP/aqara-v3-launch.log"
+          adb shell dumpsys activity activities | grep -E '(mResumedActivity|topResumedActivity).*MainActivity'
+          for attempt in $(seq 1 4); do
+            adb shell uiautomator dump /sdcard/aqara-ci-home.xml >/dev/null || true
+            if adb shell 'cat /sdcard/aqara-ci-home.xml 2>/dev/null' | grep -F '未连接家庭' > /dev/null; then
+              break
+            fi
+            test "$attempt" -lt 4
+            sleep 2
+          done
+          pid="$(adb shell pidof "$package" | tr -d '\r')"
+          test -n "$pid"
+          if adb logcat --pid="$pid" -d -v brief | grep -F 'FATAL EXCEPTION'; then exit 1; fi
+          adb exec-out screencap -p > "$RUNNER_TEMP/aqara-v3-empty-home.png"
+      - name: Upload clean emulator V3 screenshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: aqara-v3-empty-home
+          path: ${{ runner.temp }}/aqara-v3-empty-home.png
+          if-no-files-found: error
+          retention-days: 14

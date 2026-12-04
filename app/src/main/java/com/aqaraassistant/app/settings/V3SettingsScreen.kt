@@ -1,0 +1,424 @@
+package com.aqaraassistant.app.settings
+
+import android.content.Context
+import android.content.ContextWrapper
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import com.aqaraassistant.app.R
+import com.aqaraassistant.designsystem.V3Destination
+import com.aqaraassistant.designsystem.V3Glass
+import java.net.URI
+
+enum class V3CredentialStatus(internal val label: String) {
+    NotConfigured("未配置"),
+    SavedLocally("已保存到本机 · 未验证"),
+    Verified("已验证"),
+    Unavailable("凭据暂不可用"),
+}
+
+/** Pass only display data and verified capability facts, never credential values. */
+data class V3SettingsUiState(
+    val homeLabel: String? = null,
+    val aqara: V3CredentialStatus = V3CredentialStatus.NotConfigured,
+    val deepSeek: V3CredentialStatus = V3CredentialStatus.NotConfigured,
+    val aqaraToolsVerified: Boolean = false,
+    val sttAvailable: Boolean = false,
+    val ttsAvailable: Boolean = false,
+)
+
+private enum class Pane(val title: String, val subtitle: String) {
+    Profile("我的", "未连接家庭"),
+    Models("模型与 API", "选择你的智能助手"),
+    HomeConnection("家庭连接", "MCP 服务与设备工具"),
+    Voice("声音", "让对话更自然"),
+}
+
+private enum class Provider(val label: String) { Aqara("Aqara MCP"), DeepSeek("DeepSeek") }
+private val SecondaryText = Color(0xFFD4E0E7)
+
+/**
+ * V3 Figma 15:161, 15:194, 15:225 and 15:256. The owner performs storage and any explicit
+ * provider verification; neither composition nor saving starts a connection or invokes a tool.
+ */
+@Composable
+fun V3SettingsScreen(
+    uiState: V3SettingsUiState,
+    onSelectDestination: (V3Destination) -> Unit,
+    onSaveAqara: (endpoint: String, bearerToken: String) -> Unit,
+    onRemoveAqara: () -> Unit,
+    onSaveDeepSeek: (apiKey: String) -> Unit,
+    onRemoveDeepSeek: () -> Unit,
+    modifier: Modifier = Modifier,
+    onTestAqara: (() -> Unit)? = null,
+) {
+    var pane by remember { mutableStateOf(Pane.Profile) }
+    var editor by remember { mutableStateOf<Provider?>(null) }
+    val onBack: () -> Unit = {
+        editor = null
+        if (pane == Pane.Profile) onSelectDestination(V3Destination.Home) else pane = Pane.Profile
+    }
+    BackHandler(enabled = editor == null, onBack = onBack)
+    val scroll = androidx.compose.runtime.key(pane) { rememberScrollState() }
+
+    Box(modifier.fillMaxSize().background(V3Glass.ContrastFill), contentAlignment = Alignment.TopCenter) {
+        Box(Modifier.widthIn(max = 520.dp).fillMaxSize().clip(RoundedCornerShape(36.dp))) {
+            val art = painterResource(R.drawable.v3_room)
+            SettingsBackdrop(art, Modifier.matchParentSize())
+            Box(Modifier.matchParentSize().padding(8.dp).clip(RoundedCornerShape(34.dp))) {
+                SettingsBackdrop(
+                    art,
+                    Modifier.matchParentSize().layoutFullFrameArt(8.dp)
+                        .blur(9.dp, BlurredEdgeTreatment.Unbounded),
+                )
+            }
+            Box(Modifier.matchParentSize().padding(8.dp).settingsGlass(34.dp))
+
+            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                Column(
+                    Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)
+                        .padding(start = 28.dp, end = 28.dp, top = 26.dp, bottom = 16.dp),
+                ) {
+                    Box(
+                        Modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onBack),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        SettingText("‹  返回", 14, 20)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    SettingText(pane.title, 30, 42)
+                    SettingText(
+                        if (pane == Pane.Profile) uiState.homeLabel ?: pane.subtitle else pane.subtitle,
+                        13, 18, color = SecondaryText,
+                    )
+                    Spacer(Modifier.height(42.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        when (pane) {
+                            Pane.Profile -> {
+                                SettingRow("AI 模型与 API", "多模型接入与默认模型") { pane = Pane.Models }
+                                SettingRow("家庭连接 · MCP", "服务与工具授权") { pane = Pane.HomeConnection }
+                                SettingRow("声音与语音识别", "豆包 TTS · 流式 STT") { pane = Pane.Voice }
+                                SettingRow("权限与安全", "敏感操作确认 · 设置暂不可用")
+                                SettingRow("执行记录", "设备操作与调用日志 · 暂不可用")
+                            }
+                            Pane.Models -> {
+                                SettingRow("DeepSeek", "默认模型 · ${uiState.deepSeek.label}") { editor = Provider.DeepSeek }
+                                SettingRow("OpenAI", "API Key · 暂不支持配置")
+                                SettingRow("Claude", "API Key · 暂不支持配置")
+                                SettingRow("Gemini", "API Key · 暂不支持配置")
+                                SettingRow("自定义服务", "Base URL / Model ID · 暂不支持配置")
+                            }
+                            Pane.HomeConnection -> {
+                                val openAqara: () -> Unit = { editor = Provider.Aqara }
+                                SettingRow("Aqara MCP", "Streamable HTTP · ${uiState.aqara.label}", openAqara)
+                                SettingRow("服务地址", "HTTPS · 点击填写，不显示已存地址", openAqara)
+                                SettingRow("身份认证", "Bearer Token · 点击填写", openAqara)
+                                SettingRow(
+                                    "设备查询与控制",
+                                    if (uiState.aqara == V3CredentialStatus.Verified && uiState.aqaraToolsVerified)
+                                        "已发现工具 · 本页不执行设备操作" else "尚未验证可用的设备工具",
+                                )
+                                SettingRow("门锁与安防", "本页不可操作")
+                            }
+                            Pane.Voice -> {
+                                SettingRow("语音识别 STT", if (uiState.sttAvailable) "流式识别 · 中文" else "尚未配置 · 暂不可用")
+                                SettingRow("豆包流式 TTS", if (uiState.ttsAvailable) "音色与资源 ID" else "尚未配置 · 暂不可用")
+                                SettingRow("播报音色", "试听暂不可用")
+                                SettingRow("自动播报", "设置暂不可用")
+                                SettingRow("语音打断", "设置暂不可用")
+                            }
+                        }
+                    }
+                    if (pane != Pane.Profile) Spacer(Modifier.height(87.dp))
+                    when (pane) {
+                        Pane.Profile -> Unit
+                        Pane.Models -> SettingAction("＋  添加模型服务", "目前仅可配置 DeepSeek") {
+                            editor = Provider.DeepSeek
+                        }
+                        Pane.HomeConnection -> SettingAction(
+                            "测试连接 / 发现工具",
+                            if (onTestAqara == null) "此版本暂未启用" else "请先保存 Aqara 凭据",
+                            onTestAqara.takeIf {
+                                uiState.aqara == V3CredentialStatus.SavedLocally ||
+                                    uiState.aqara == V3CredentialStatus.Verified
+                            },
+                        )
+                        Pane.Voice -> SettingAction("测试麦克风与播报", "语音测试暂不可用")
+                    }
+                }
+                if (pane == Pane.Profile) {
+                    SettingsNavigation(
+                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                        onSelect = { if (it != V3Destination.Profile) onSelectDestination(it) },
+                    )
+                }
+            }
+        }
+    }
+    val provider = editor
+    if (provider != null) {
+        CredentialEditor(
+            provider = provider,
+            status = if (provider == Provider.Aqara) uiState.aqara else uiState.deepSeek,
+            onDismiss = { editor = null },
+            onSave = { endpoint, secret ->
+                editor = null
+                if (provider == Provider.Aqara) onSaveAqara(endpoint, secret) else onSaveDeepSeek(secret)
+            },
+            onRemove = {
+                editor = null
+                if (provider == Provider.Aqara) onRemoveAqara() else onRemoveDeepSeek()
+            },
+        )
+    }
+}
+
+@Composable
+private fun SettingsBackdrop(art: Painter, modifier: Modifier) {
+    Box(modifier) {
+        Image(art, contentDescription = null, modifier = Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+        Box(Modifier.matchParentSize().background(V3Glass.RoomScrim))
+    }
+}
+
+// The inset only clips the frosted pass; the crop stays aligned to the full-frame art beneath it.
+private fun Modifier.layoutFullFrameArt(inset: Dp): Modifier =
+    this.layout { measurable, constraints ->
+        val padding = inset.roundToPx()
+        val child = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(
+            constraints.maxWidth + padding * 2, constraints.maxHeight + padding * 2,
+        ))
+        layout(constraints.maxWidth, constraints.maxHeight) { child.place(-padding, -padding) }
+    }
+
+@Composable
+private fun SettingRow(title: String, subtitle: String, onClick: (() -> Unit)? = null) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 72.dp).settingsGlass(18.dp)
+            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+            .padding(start = 16.dp, end = 24.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            SettingText(title, 16, 22)
+            SettingText(subtitle, 12, 17, color = SecondaryText)
+        }
+        if (onClick != null) SettingText("›", 20, 28)
+    }
+}
+
+@Composable
+private fun SettingAction(label: String, unavailable: String, onClick: (() -> Unit)? = null) {
+    Column(
+        Modifier.fillMaxWidth().heightIn(min = 52.dp).settingsGlass(26.dp)
+            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+            .padding(horizontal = 24.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.Center,
+    ) {
+        SettingText(label, 16, 22, color = if (onClick != null) V3Glass.OnGlass else SecondaryText)
+        if (onClick == null) SettingText(unavailable, 12, 17, color = SecondaryText)
+    }
+}
+
+@Composable
+private fun SettingsNavigation(modifier: Modifier, onSelect: (V3Destination) -> Unit) {
+    Row(
+        modifier.padding(start = 48.dp, end = 48.dp, bottom = 8.dp)
+            .widthIn(max = 294.dp).fillMaxWidth().heightIn(min = 58.dp)
+            .settingsGlass(29.dp).selectableGroup(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        listOf(V3Destination.Home to "家", V3Destination.Assistant to "AI", V3Destination.Profile to "我的")
+            .forEach { (tab, label) ->
+                Box(
+                    Modifier.weight(1f).heightIn(min = 58.dp)
+                        .selectable(tab == V3Destination.Profile, role = Role.Tab, onClick = { onSelect(tab) }),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    SettingText(label, if (tab == V3Destination.Assistant) 19 else 17, 26)
+                }
+            }
+    }
+}
+
+@Composable
+private fun CredentialEditor(
+    provider: Provider,
+    status: V3CredentialStatus,
+    onDismiss: () -> Unit,
+    onSave: (String, String) -> Unit,
+    onRemove: () -> Unit,
+) {
+    // Deliberately not saveable, hoisted, or initialized from stored values.
+    var endpoint by remember(provider) { mutableStateOf("") }
+    var secret by remember(provider) { mutableStateOf("") }
+    var confirmingRemove by remember(provider) { mutableStateOf(false) }
+    val clear = {
+        endpoint = ""
+        secret = ""
+    }
+    val close = {
+        clear()
+        onDismiss()
+    }
+    val activity = LocalContext.current.findActivity()
+    val latestClose by androidx.compose.runtime.rememberUpdatedState(close)
+    DisposableEffect(activity, provider) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) latestClose()
+        }
+        activity?.lifecycle?.addObserver(observer)
+        onDispose {
+            activity?.lifecycle?.removeObserver(observer)
+            clear()
+        }
+    }
+    val secure = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)
+    if (confirmingRemove) {
+        AlertDialog(
+            onDismissRequest = close,
+            properties = secure,
+            title = { Text("移除 ${provider.label} 凭据？") },
+            text = { Text("此操作只清除本机保存的配置，不会在服务商处吊销密钥。") },
+            confirmButton = { TextButton(onClick = { clear(); onRemove() }) { Text("移除") } },
+            dismissButton = { TextButton(onClick = close) { Text("取消") } },
+        )
+    } else {
+        val needsEndpoint = provider == Provider.Aqara
+        val validEndpoint = !needsEndpoint || isHttpsEndpoint(endpoint.trim())
+        AlertDialog(
+            onDismissRequest = close,
+            properties = secure,
+            title = { Text("配置 ${provider.label}") },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("仅保存到本机，不会自动连接。替换配置时需重新填写。")
+                    if (needsEndpoint) {
+                        OutlinedTextField(
+                            value = endpoint,
+                            onValueChange = { endpoint = it },
+                            label = { Text("HTTPS 服务地址") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            isError = endpoint.isNotBlank() && !validEndpoint,
+                            supportingText = { if (endpoint.isNotBlank() && !validEndpoint) Text("请输入有效的 HTTPS 地址") },
+                        )
+                    }
+                    OutlinedTextField(
+                        value = secret,
+                        onValueChange = { secret = it },
+                        label = { Text(if (needsEndpoint) "Bearer Token" else "API Key") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    )
+                    if (status != V3CredentialStatus.NotConfigured) {
+                        TextButton(onClick = { clear(); confirmingRemove = true }) { Text("移除本机凭据") }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = validEndpoint && secret.isNotBlank(),
+                    onClick = {
+                        val currentEndpoint = endpoint.trim()
+                        val currentSecret = secret.trim()
+                        // Clear the temporary Compose values before handing off to local storage.
+                        clear()
+                        onSave(currentEndpoint, currentSecret)
+                    },
+                ) { Text("保存到本机") }
+            },
+            dismissButton = { TextButton(onClick = close) { Text("取消") } },
+        )
+    }
+}
+
+private tailrec fun Context.findActivity(): ComponentActivity? = when (this) {
+    is ComponentActivity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+// Full endpoint/header policy is enforced by the service owner before persistence or connection.
+private fun isHttpsEndpoint(value: String): Boolean = runCatching { URI(value) }.getOrNull()?.let {
+    it.scheme.equals("https", ignoreCase = true) && !it.host.isNullOrBlank() &&
+        it.userInfo == null && it.fragment == null && (it.port == -1 || it.port in 1..65535)
+} ?: false
+
+private fun Modifier.settingsGlass(corner: Dp): Modifier {
+    val shape = RoundedCornerShape(corner)
+    return shadow(6.dp, shape, ambientColor = V3Glass.Shadow, spotColor = V3Glass.Shadow)
+        .clip(shape).background(V3Glass.Fill).border(V3Glass.BorderWidth, V3Glass.Border, shape)
+}
+
+@Composable
+private fun SettingText(
+    value: String,
+    size: Int,
+    lineHeight: Int,
+    color: Color = V3Glass.OnGlass,
+) {
+    Text(value, color = color, fontSize = size.sp, lineHeight = lineHeight.sp, letterSpacing = 0.sp)
+}

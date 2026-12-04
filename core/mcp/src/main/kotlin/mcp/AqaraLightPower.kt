@@ -21,6 +21,7 @@ class AqaraLightEndpoint internal constructor(
     val deviceName: String,
     val roomName: String,
 ) {
+    fun matchesCatalogId(catalogId: AqaraCatalogId): Boolean = catalogId.matchesEndpointValue(id)
     override fun toString() = "AqaraLightEndpoint(redacted)"
 }
 

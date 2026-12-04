@@ -1,26 +1,521 @@
 package com.aqaraassistant.app
+
+import android.app.Application
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import coil.ImageLoader
+import coil.compose.rememberAsyncImagePainter
+import coil.decode.SvgDecoder
+import com.aqaraassistant.app.home.*
+import com.aqaraassistant.app.security.ProviderSecretStore
+import com.aqaraassistant.app.settings.V3CredentialStatus
+import com.aqaraassistant.app.settings.V3SettingsScreen
+import com.aqaraassistant.app.settings.V3SettingsUiState
+import com.aqaraassistant.designsystem.V3BottomNavigation
+import com.aqaraassistant.designsystem.V3Destination
+import com.aqaraassistant.designsystem.V3Orb
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import mcp.AqaraCatalogId
+import mcp.AqaraCatalogLight
+import mcp.AqaraLightPowerController
+import mcp.AqaraLightEndpoint
+import mcp.AqaraLightDiscovery
+import mcp.AqaraLightReading
+import mcp.AqaraLightChange
+import mcp.AqaraLightProblem
+import mcp.AqaraCatalogProblem
+import mcp.AqaraCatalogResult
+import mcp.AqaraCatalogSnapshot
+import mcp.AqaraHomeCatalog
+import mcp.AqaraMcp
+import mcp.McpCredentialProvider
+import mcp.SdkMcpSessionFactory
+
+/** M2 connection path. Secret values never enter UI state or any LLM context. */
+data class V3LocalHomeState(
+    val home: V3HomeUiState = V3HomeUiState(),
+    val aqara: V3CredentialStatus = V3CredentialStatus.NotConfigured,
+    val deepSeek: V3CredentialStatus = V3CredentialStatus.NotConfigured,
+    val connectionHint: String? = null,
+    val loading: Boolean = false,
+) {
+    override fun toString() = "V3LocalHomeState(redacted)"
+}
+
+class V3LocalHomeModel(application: Application) : AndroidViewModel(application) {
+    private val secrets = ProviderSecretStore(application)
+    private val mutable = MutableStateFlow(V3LocalHomeState())
+    val state = mutable.asStateFlow()
+    private var refresh: Job? = null
+    private var aqaraChange: Job? = null
+    private var deepSeekChange: Job? = null
+
+    private val lightMutable = MutableStateFlow<V3LightPowerUi?>(null)
+    internal val lightState = lightMutable.asStateFlow()
+    private var lightTargets = emptyMap<String, LightBinding>()
+    private var foreground = false
+    private var lightJob: Job? = null
+    private var writeJob: Job? = null
+    private var session: LightSession? = null
+
+    private data class LightBinding(val target: V3LightTarget, val id: AqaraCatalogId, val home: AqaraCatalogId?)
+
+    private class LightSession(
+        val controller: AqaraLightPowerController,
+        val endpoint: AqaraLightEndpoint,
+        val basis: V3LightConfirmation,
+        val binding: LightBinding,
+    )
+
+    fun setForeground(active: Boolean) {
+        foreground = active
+        if (!active) clearLight()
+    }
+
+    fun clearLight() {
+        lightMutable.value = null
+        lightJob?.cancel()
+        lightJob = null
+        writeJob?.cancel()
+        val old = session
+        session = null
+        if (old != null) viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            withContext(NonCancellable) { old.controller.close() }
+        }
+    }
+
+    private suspend fun bindingStillSelected(binding: LightBinding, credentials: McpCredentialProvider): Boolean {
+        val catalog = AqaraHomeCatalog(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
+        return try {
+            val snapshot = (catalog.refresh() as? AqaraCatalogResult.Ready)?.snapshot ?: return false
+            if (binding.home != null && snapshot.currentHome?.id != binding.home) return false
+            val match = snapshot.lights.singleOrNull {
+                it.deviceName == binding.target.name && it.endpointName == binding.target.endpoint &&
+                    it.room?.name == binding.target.room
+            }
+            match?.id == binding.id
+        } finally {
+            withContext(NonCancellable) { catalog.close() }
+        }
+    }
+
+    fun openLight(key: String) {
+        if (!foreground || writeJob?.isCompleted == false || aqaraChange?.isActive == true || refresh?.isActive == true) return
+        clearLight()
+        val binding = lightTargets[key]
+        if (binding == null) {
+            lightMutable.value = V3LightPowerUi(key, hint = "此灯具未能唯一识别，不可控制。")
+            return
+        }
+        lightMutable.value = V3LightPowerUi(key, busy = true, hint = "正在读取这盏灯的实时状态…")
+        lightJob = viewModelScope.launch {
+            var controller: AqaraLightPowerController? = null
+            try {
+                val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
+                if (stored !is ProviderSecretStore.ReadResult.Available) {
+                    lightMutable.value = V3LightPowerUi(key, hint = "请先在本机保存 Aqara Token。")
+                    return@launch
+                }
+                val credentials = McpCredentialProvider { id -> if (id == AqaraMcp.serverId) stored.value else null }
+                val active = AqaraLightPowerController(
+                    factory = SdkMcpSessionFactory(receiveServerEvents = false),
+                    credentials = credentials,
+                )
+                controller = active
+                val discovered = active.discover()
+                ensureActive()
+                val endpoint = (discovered as? AqaraLightDiscovery.Ready)?.endpoints
+                    ?.let(binding.target::match)?.takeIf { it.matchesCatalogId(binding.id) }
+                if (endpoint == null) {
+                    val hint = when {
+                        discovered is AqaraLightDiscovery.Ready -> "灯具名称、端点和房间未能唯一匹配，不可控制。"
+                        (discovered as? AqaraLightDiscovery.Unavailable)?.problem == AqaraLightProblem.HOME_SELECTION_REQUIRED ->
+                            "请先在 Aqara 中选择家庭；不会自动切换。"
+                        else -> "无法核实该灯具端点，不可控制。"
+                    }
+                    lightMutable.value = V3LightPowerUi(key, hint = hint)
+                    return@launch
+                }
+                val reading = active.read(endpoint)
+                ensureActive()
+                if (reading is AqaraLightReading.Ready) {
+                    session = LightSession(active, endpoint, V3LightConfirmation(binding.target, reading.power), binding)
+                    controller = null
+                    lightMutable.value = V3LightPowerUi(key, power = reading.power, ready = true)
+                } else lightMutable.value = V3LightPowerUi(key, hint = "无法核实实时状态，不可控制。")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                ensureActive()
+                lightMutable.value = V3LightPowerUi(key, hint = "无法核实实时状态，不可控制。")
+            } finally {
+                withContext(NonCancellable) { controller?.close() }
+            }
+        }
+    }
+
+    fun requestLightPower(key: String) {
+        val ui = lightMutable.value ?: return
+        val active = session ?: return
+        if (foreground && ui.key == key && ui.ready && ui.pending == null)
+            lightMutable.value = ui.copy(pending = active.basis.copy())
+    }
+
+    fun cancelLightPower() {
+        lightMutable.update { it?.copy(pending = null) }
+    }
+
+    internal fun confirmLightPower(key: String, approval: V3LightConfirmation) {
+        val ui = lightMutable.value ?: return
+        val active = session ?: return
+        if (!foreground || ui.key != key || !ui.ready || ui.pending !== approval || active.basis != approval ||
+            lightTargets[key] != active.binding || aqaraChange?.isActive == true || writeJob?.isCompleted == false
+        ) return
+        session = null
+        lightMutable.value = V3LightPowerUi(key, busy = true, hint = "正在执行一次，并单独读取结果…")
+        writeJob = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
+                val credentials = McpCredentialProvider { id ->
+                    if (id == AqaraMcp.serverId && stored is ProviderSecretStore.ReadResult.Available) stored.value else null
+                }
+                val stillSelected = stored is ProviderSecretStore.ReadResult.Available && bindingStillSelected(active.binding, credentials)
+                ensureActive()
+                if (!stillSelected) {
+                    lightMutable.value = V3LightPowerUi(key, hint = "无法核实当前家庭中仍是原灯具，未发送开关命令。")
+                    return@launch
+                }
+                val result = active.controller.setPower(active.endpoint, approval.expected, approval.desired)
+                ensureActive()
+                lightMutable.value = when (result) {
+                    is AqaraLightChange.Verified -> V3LightPowerUi(key, power = result.power)
+                    is AqaraLightChange.NotSent -> V3LightPowerUi(key, hint = "未发送开关命令。请先重新读取状态。")
+                    is AqaraLightChange.NotVerified -> V3LightPowerUi(
+                        key, power = result.observed, hint = "未能确认命令成功；不会重试或自动撤销。",
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                ensureActive()
+                lightMutable.value = V3LightPowerUi(key, hint = "未能确认命令结果；不会重试。")
+            } finally {
+                withContext(NonCancellable) { active.controller.close() }
+            }
+        }
+    }
+
+    init {
+        viewModelScope.launch {
+            val initial = withContext(Dispatchers.IO) {
+                credentialStatus(secrets.load("aqara")) to credentialStatus(secrets.load("deepseek"))
+            }
+            mutable.update { current ->
+                if (aqaraChange == null && deepSeekChange == null) current.copy(aqara = initial.first, deepSeek = initial.second)
+                else current
+            }
+        }
+    }
+
+    fun saveAqara(url: String, token: String) {
+        val official = AqaraMcp.config().endpoint.toASCIIString()
+        if (url.trim().removeSuffix("/") != official) {
+            mutable.update { it.copy(connectionHint = "当前只支持 Aqara 官方 MCP 地址；未保存凭证。") }
+            return
+        }
+        changeCredential("aqara", token)
+    }
+
+    fun saveDeepSeek(key: String) = changeCredential("deepseek", key)
+    fun removeAqara() = changeCredential("aqara", null)
+    fun removeDeepSeek() = changeCredential("deepseek", null)
+
+    private fun changeCredential(provider: String, secret: String?) {
+        if (provider == "aqara") {
+            clearLight()
+            lightTargets = emptyMap()
+            refresh?.cancel()
+            aqaraChange?.cancel()
+            mutable.update { it.copy(home = V3HomeUiState(), loading = false, connectionHint = null) }
+        } else deepSeekChange?.cancel()
+        val job = viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                if (secret == null) secrets.remove(provider) else secrets.save(provider, secret.trim())
+            }
+            val status = when (result) {
+                ProviderSecretStore.WriteResult.Saved -> V3CredentialStatus.SavedLocally
+                ProviderSecretStore.WriteResult.Removed -> V3CredentialStatus.NotConfigured
+                else -> V3CredentialStatus.Unavailable
+            }
+            mutable.update { current ->
+                if (provider == "aqara") current.copy(aqara = status)
+                else current.copy(deepSeek = status)
+            }
+        }
+        if (provider == "aqara") aqaraChange = job else deepSeekChange = job
+    }
+
+    fun refreshAqara() {
+        if (refresh?.isActive == true || aqaraChange?.isActive == true) return
+        clearLight()
+        lightTargets = emptyMap()
+        refresh = viewModelScope.launch {
+            mutable.update { it.copy(loading = true, connectionHint = "正在只读同步家庭…") }
+            val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
+            if (stored !is ProviderSecretStore.ReadResult.Available) {
+                mutable.update { it.copy(aqara = credentialStatus(stored), loading = false, connectionHint = "请先在本机保存 Aqara Token。") }
+                return@launch
+            }
+            val catalog = AqaraHomeCatalog(
+                factory = SdkMcpSessionFactory(receiveServerEvents = false),
+                credentials = McpCredentialProvider { id -> if (id == AqaraMcp.serverId) stored.value else null },
+            )
+            val result = try {
+                catalog.refresh()
+            } finally {
+                withContext(NonCancellable) { catalog.close() }
+            }
+            ensureActive()
+            val snapshot = (result as? AqaraCatalogResult.Ready)?.snapshot
+            val projected = snapshot?.let(::toUiState)
+            lightTargets = projected?.second.orEmpty()
+            mutable.update { old ->
+                when (result) {
+                    is AqaraCatalogResult.Ready -> old.copy(
+                        home = projected?.first ?: V3HomeUiState(),
+                        aqara = V3CredentialStatus.Verified, loading = false,
+                        connectionHint = "家庭已同步。当前尚未读取设备的实时状态。",
+                    )
+                    is AqaraCatalogResult.Unavailable -> old.copy(
+                        home = V3HomeUiState(),
+                        aqara = V3CredentialStatus.Unavailable, loading = false,
+                        connectionHint = if (result.problem == AqaraCatalogProblem.HOME_SELECTION_REQUIRED)
+                            "Aqara 账号尚未选择家庭。请先在 Aqara 中选择，不会自动切换。"
+                        else "暂时无法核实家庭数据；请检查连接后重试。",
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectRoom(id: String) {
+        clearLight()
+        mutable.update { old ->
+            val home = old.home.home ?: return@update old
+            if (home.rooms.none { it.id == id }) return@update old
+            old.copy(home = old.home.copy(home = home.copy(selectedRoomId = id)))
+        }
+    }
+
+    private fun credentialStatus(result: ProviderSecretStore.ReadResult): V3CredentialStatus = when (result) {
+        is ProviderSecretStore.ReadResult.Available -> V3CredentialStatus.SavedLocally
+        ProviderSecretStore.ReadResult.Missing -> V3CredentialStatus.NotConfigured
+        else -> V3CredentialStatus.Unavailable
+    }
+
+    private fun toUiState(snapshot: AqaraCatalogSnapshot): Pair<V3HomeUiState, Map<String, LightBinding>> {
+        if (snapshot.homes.isEmpty()) return V3HomeUiState() to emptyMap()
+        val home = snapshot.currentHome
+        val targets = mutableMapOf<String, LightBinding>()
+        val rooms = snapshot.rooms.mapIndexed { roomIndex, room ->
+            val devices = snapshot.devices.filter { it.room?.id == room.id }.mapIndexedNotNull { i, device ->
+                val kind = when (device.deviceType.lowercase().filter(Char::isLetterOrDigit)) {
+                    "airconditioner", "airconditioning", "ac" -> V3HomeDeviceKind.AirConditioner
+                    "light", "lightstrip", "lighting" -> V3HomeDeviceKind.Light
+                    "windowcovering", "curtain", "blind" -> V3HomeDeviceKind.Curtain
+                    "outlet", "plug", "socket" -> V3HomeDeviceKind.Outlet
+                    else -> null
+                } ?: return@mapIndexedNotNull null
+                val key = "room-$roomIndex-device-$i"
+                if (device is AqaraCatalogLight && device.deviceName.isNotBlank() &&
+                    device.endpointName.isNotBlank() && room.name.isNotBlank()
+                ) targets[key] = LightBinding(V3LightTarget(device.deviceName, device.endpointName, room.name), device.id, home?.id)
+                V3HomeDevice(id = key, kind = kind, name = device.deviceName,
+                    status = "未读取实时状态")
+            }
+            V3HomeRoom(id = "room-$roomIndex", name = room.name, devices = devices)
+        }
+        val counts = targets.values.groupingBy { it.target }.eachCount()
+        return V3HomeUiState(home = V3HomeSummary(
+            name = home?.name ?: "Aqara 当前家庭",
+            rooms = rooms,
+            selectedRoomId = rooms.firstOrNull()?.id,
+        )) to targets.filterValues { counts[it.target] == 1 }
+    }
+}
 
 class MainActivity : ComponentActivity() {
+    private lateinit var model: V3LocalHomeModel
+
+    override fun onResume() {
+        super.onResume()
+        model.setForeground(true)
+    }
+
+    override fun onPause() {
+        model.setForeground(false)
+        super.onPause()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        model = ViewModelProvider(this)[V3LocalHomeModel::class.java]
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("Aqara 智慧助手", style = MaterialTheme.typography.headlineMedium)
-                        Text("AI Host · M0 工程初始化")
-                        Text("尚未连接设备或模型")
+                val screen by model.state.collectAsState()
+                val light by model.lightState.collectAsState()
+                var destination by remember { mutableStateOf(V3Destination.Home) }
+                var openedDevice by remember { mutableStateOf<String?>(null) }
+                val context = LocalContext.current.applicationContext
+                val loader = remember(context) {
+                    ImageLoader.Builder(context).components { add(SvgDecoder.Factory()) }.build()
+                }
+                DisposableEffect(loader) { onDispose { loader.shutdown() } }
+                val protect = destination == V3Destination.Profile || screen.home.home != null
+                DisposableEffect(protect) {
+                    if (protect) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+                }
+                val thumb = rememberAsyncImagePainter("file:///android_asset/v3_switch_thumb.svg", imageLoader = loader)
+                val navigate: (V3Destination) -> Unit = { model.clearLight(); openedDevice = null; destination = it }
+                val selectedDevice = screen.home.home?.rooms?.flatMap { room ->
+                    room.devices.map { room.name to it }
+                }?.singleOrNull { it.second.id == openedDevice }
+                BackHandler(enabled = openedDevice != null) { model.clearLight(); openedDevice = null }
+                val backdrop = painterResource(R.drawable.v3_room)
+                when {
+                    destination == V3Destination.Profile -> V3SettingsScreen(
+                        uiState = V3SettingsUiState(
+                            homeLabel = screen.home.home?.name,
+                            aqara = screen.aqara, deepSeek = screen.deepSeek,
+                            aqaraToolsVerified = screen.aqara == V3CredentialStatus.Verified
+                        ),
+                        onSelectDestination = navigate,
+                        onSaveAqara = model::saveAqara, onRemoveAqara = model::removeAqara,
+                        onSaveDeepSeek = model::saveDeepSeek, onRemoveDeepSeek = model::removeDeepSeek,
+                        onTestAqara = if (screen.loading) null else model::refreshAqara,
+                    )
+                    destination == V3Destination.Assistant -> Column(
+                        Modifier.fillMaxSize().background(Color(0xFF10151B)).safeDrawingPadding().padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        Spacer(Modifier.weight(1f))
+                        V3Orb()
+                        Text("AI 对话与语音服务尚未接入")
+                        Spacer(Modifier.weight(1f))
+                        V3BottomNavigation(selected = destination, onSelect = navigate, icon = {}, modifier = Modifier.fillMaxWidth())
                     }
+                    selectedDevice?.second?.kind == V3HomeDeviceKind.AirConditioner -> V3ThermostatPanel(
+                        assets = V3ThermostatAssets(
+                            background = backdrop,
+                            ring = rememberAsyncImagePainter("file:///android_asset/thermostat_ring.svg", imageLoader = loader),
+                            activeTick = rememberAsyncImagePainter("file:///android_asset/thermostat_tick_active.svg", imageLoader = loader),
+                            inactiveTick = rememberAsyncImagePainter("file:///android_asset/thermostat_tick_inactive.svg", imageLoader = loader),
+                        ), onBack = { openedDevice = null }, onNavigate = navigate
+                    )
+                    selectedDevice?.second?.kind == V3HomeDeviceKind.Light -> {
+                        val key = selectedDevice.second.id
+                        val state = light?.takeIf { it.key == key }
+                        Column(Modifier.fillMaxSize()) {
+                            Column(Modifier.fillMaxWidth().safeDrawingPadding().padding(horizontal = 20.dp)) {
+                                Text(state?.power?.reading ?: "实时电源状态：未知")
+                                state?.hint?.let { Text(it) }
+                                if (state?.ready == true) {
+                                    TextButton(onClick = { model.requestLightPower(key) }) {
+                                        Text(state.power?.opposite?.action ?: "确认电源操作")
+                                    }
+                                } else if (state?.busy != true) {
+                                    TextButton(onClick = { model.openLight(key) }) { Text("读取实时状态") }
+                                }
+                            }
+                            V3LightPanel(
+                                assets = V3LightAssets(
+                                    background = backdrop, lamp = painterResource(R.drawable.v3_pendant),
+                                    brightnessThumb = rememberAsyncImagePainter("file:///android_asset/brightness_thumb.svg", imageLoader = loader),
+                                    spectrumThumb = rememberAsyncImagePainter("file:///android_asset/spectrum_thumb.svg", imageLoader = loader),
+                                ), onBack = { model.clearLight(); openedDevice = null }, onNavigate = navigate,
+                                state = V3LightState(roomName = selectedDevice.first, name = selectedDevice.second.name),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        state?.pending?.let { approval ->
+                            AlertDialog(
+                                onDismissRequest = model::cancelLightPower,
+                                title = { Text("确认${approval.desired.action}") },
+                                text = { Text(approval.label) },
+                                confirmButton = {
+                                    TextButton(onClick = { model.confirmLightPower(key, approval) }) {
+                                        Text("确认${approval.desired.action}")
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = model::cancelLightPower) { Text("取消") }
+                                },
+                            )
+                        }
+                    }
+                    selectedDevice?.second?.kind == V3HomeDeviceKind.Curtain -> V3CurtainPanel(
+                        background = backdrop, onBack = { openedDevice = null }, onNavigate = navigate,
+                        state = V3CurtainState(name = selectedDevice.second.name),
+                    )
+                    else -> V3HomeScreen(
+                        uiState = screen.home, toggleThumb = thumb,
+                        onSelectRoom = model::selectRoom, onToggleDevice = { _, _ -> },
+                        onSelectDestination = navigate, onOpenDevice = { key ->
+                            openedDevice = key
+                            if (screen.home.home?.rooms?.flatMap { it.devices }?.singleOrNull { it.id == key }
+                                    ?.kind == V3HomeDeviceKind.Light
+                            ) model.openLight(key)
+                        },
+                    )
                 }
             }
         }
     }
 }
+
