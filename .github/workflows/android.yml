@@ -79,6 +79,8 @@ jobs:
           avd_path="$ANDROID_AVD_HOME/aqara-ci.avd"
           avdmanager create avd -n aqara-ci -k 'system-images;android-35;google_apis;x86_64' --path "$avd_path" --force <<< no
           test -s "$avd_path/config.ini"
+          sed -i -E '/^(hw\.lcd\.(width|height|density)|skin\.(name|path)|showDeviceFrame)[[:space:]]*=/d' "$avd_path/config.ini"
+          printf '\nhw.lcd.width=390\nhw.lcd.height=860\nhw.lcd.density=160\nskin.name=390x860\nskin.path=_no_skin\nshowDeviceFrame=no\n' >> "$avd_path/config.ini"
           if [ ! -s "$ANDROID_AVD_HOME/aqara-ci.ini" ]; then
             printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-35\n' "$avd_path" > "$ANDROID_AVD_HOME/aqara-ci.ini"
           fi
@@ -132,18 +134,10 @@ jobs:
           adb shell am start -W -n "$package/com.aqaraassistant.app.MainActivity" | tee "$RUNNER_TEMP/aqara-v3-launch.log"
           grep -F 'Status: ok' "$RUNNER_TEMP/aqara-v3-launch.log"
           adb shell dumpsys activity activities | grep -E '(mResumedActivity|topResumedActivity).*MainActivity'
-          for attempt in $(seq 1 4); do
-            adb shell uiautomator dump /sdcard/aqara-ci-home.xml >/dev/null || true
-            if adb shell 'cat /sdcard/aqara-ci-home.xml 2>/dev/null' | grep -F '未连接家庭' > /dev/null; then
-              break
-            fi
-            test "$attempt" -lt 4
-            sleep 2
-          done
+          python3 scripts/verify-v3-android.py --cold-start-only
           pid="$(adb shell pidof "$package" | tr -d '\r')"
           test -n "$pid"
           if adb logcat --pid="$pid" -d -v brief | grep -F 'FATAL EXCEPTION'; then exit 1; fi
-          adb exec-out screencap -p > "$RUNNER_TEMP/aqara-v3-empty-home.png"
       - name: Upload clean emulator V3 screenshot
         uses: actions/upload-artifact@v4
         with:
