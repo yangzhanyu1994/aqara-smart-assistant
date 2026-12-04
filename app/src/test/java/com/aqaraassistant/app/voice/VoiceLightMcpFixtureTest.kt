@@ -118,7 +118,10 @@ class VoiceLightMcpFixtureTest {
                     controller.close()
                 }
             },
-            tts = StreamingTts { text -> speech.add(text); emptyFlow() },
+            tts = StreamingTts { text ->
+                speech.add(text)
+                flowOf(AudioFrame(byteArrayOf(0, 0)))
+            },
             output = PlaybackOutput {
                 object : PlaybackOutput.Session {
                     override fun enqueue(frame: AudioFrame) = Unit
