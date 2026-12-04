@@ -1,7 +1,7 @@
 name: Android CI
 on:
   push:
-    branches: [main, 'm0/**']
+    branches: [main, 'm0/**', 'm1/**']
   pull_request:
 permissions:
   contents: read
@@ -14,7 +14,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify Gradle Wrapper JAR
-        run: echo '498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17  gradle/wrapper/gradle-wrapper.jar' | sha256sum --check
+        run: echo '2db75c40782f5e8ba1fc278a5574bab070adccb2d21ca5a6e5ed840888448046  gradle/wrapper/gradle-wrapper.jar' | sha256sum --check
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -23,9 +23,9 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
-      - name: Run Host Core unit tests
-        run: ./gradlew --no-daemon :core:host:test --stacktrace
-      - name: Upload Host Core test results
+      - name: Run JVM unit tests
+        run: ./gradlew --no-daemon :core:host:test :core:mcp:test --stacktrace
+      - name: Upload JVM test results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
@@ -33,6 +33,8 @@ jobs:
           path: |
             core/host/build/test-results/test/
             core/host/build/reports/tests/test/
+            core/mcp/build/test-results/test/
+            core/mcp/build/reports/tests/test/
           if-no-files-found: error
           retention-days: 14
       - name: Build Debug APK
@@ -46,3 +48,73 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
+
+  emulator-smoke:
+    name: Android 35 emulator launch
+    if: startsWith(github.ref, 'refs/heads/m1/') || startsWith(github.head_ref, 'm1/')
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: aqara-smart-assistant-debug
+          path: apk
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools emulator system-images;android-35;google_apis;x86_64'
+      - name: Start Android emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm || { echo 'KVM is required for Android emulator smoke'; exit 1; }
+          sudo chmod a+rw /dev/kvm
+          export ANDROID_USER_HOME="$RUNNER_TEMP/aqara-android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          avd_path="$ANDROID_AVD_HOME/aqara-ci.avd"
+          avdmanager create avd -n aqara-ci -k 'system-images;android-35;google_apis;x86_64' --path "$avd_path" --force <<< no
+          test -s "$avd_path/config.ini"
+          if [ ! -s "$ANDROID_AVD_HOME/aqara-ci.ini" ]; then
+            printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-35\n' "$avd_path" > "$ANDROID_AVD_HOME/aqara-ci.ini"
+          fi
+          test -s "$ANDROID_AVD_HOME/aqara-ci.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds > "$RUNNER_TEMP/aqara-avds.txt"
+          grep -Fx aqara-ci "$RUNNER_TEMP/aqara-avds.txt"
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+          log="$RUNNER_TEMP/aqara-emulator.log"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd aqara-ci -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -feature -Vulkan -memory 2048 </dev/null >"$log" 2>&1 &
+          emulator_pid=$!
+          trap 'if [ "$?" -ne 0 ]; then adb devices -l; tail -n 100 "$log"; fi' EXIT
+          for attempt in $(seq 1 120); do
+            if ! kill -0 "$emulator_pid" 2>/dev/null; then
+              echo 'Android emulator process exited before boot'
+              exit 1
+            fi
+            if [ "$(adb -s emulator-5554 get-state 2>/dev/null || true)" = 'device' ] &&
+               [ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d '\r')" = '1' ]; then
+              exit 0
+            fi
+            sleep 3
+          done
+          echo 'Android emulator boot did not complete'
+          exit 1
+      - name: Install and launch the protected diagnostic screen
+        shell: bash
+        run: |
+          set -euo pipefail
+          adb shell input keyevent 82
+          adb install apk/app-debug.apk
+          adb logcat -c
+          package=com.aqaraassistant.app.m1check
+          activity=com.aqaraassistant.app.AqaraMcpSmokeActivity
+          adb shell am start -W -n "$package/$activity" | tee "$RUNNER_TEMP/aqara-launch.log"
+          grep -F 'Status: ok' "$RUNNER_TEMP/aqara-launch.log"
+          sleep 3
+          pid="$(adb shell pidof "$package" | tr -d '\r')"
+          test -n "$pid"
+          adb shell dumpsys activity activities | grep -E '(mResumedActivity|topResumedActivity).*AqaraMcpSmokeActivity'
+          if adb logcat --pid="$pid" -d -v brief | grep -F 'FATAL EXCEPTION'; then exit 1; fi
+          echo 'Emulator verified APK installation and activity launch; no credentials or device actions used.'
