@@ -73,7 +73,7 @@ class AndroidPcmPlayback internal constructor(
                 }
             }
             result?.let {
-                done.completeWith(it)
+                completeDrain(it)
                 it.getOrThrow()
             }
             if (launchPump) CoroutineScope(dispatcher).launch { pump() }
@@ -87,7 +87,7 @@ class AndroidPcmPlayback internal constructor(
                     if (started) null else finishLocked(null)
                 }
             }
-            result?.let { done.completeWith(it) }
+            result?.let { completeDrain(it) }
             wake.trySend(Unit)
             try {
                 done.await()
@@ -101,7 +101,14 @@ class AndroidPcmPlayback internal constructor(
             val result = synchronized(gate) {
                 if (terminal) null else finishLocked(CancellationException("PCM playback aborted"))
             }
-            result?.let { done.completeWith(it) }
+            result?.let { completeDrain(it) }
+        }
+
+        private fun completeDrain(result: Result<Unit>) {
+            result.fold(
+                onSuccess = { done.complete(Unit) },
+                onFailure = { done.completeExceptionally(it) },
+            )
         }
 
         // Called only under gate; serializes teardown with play(), writes and head queries.
@@ -185,7 +192,7 @@ class AndroidPcmPlayback internal constructor(
                         caughtUp
                     }
                     result?.let {
-                        done.completeWith(it)
+                        completeDrain(it)
                         return
                     }
                     if (idle) {
@@ -197,7 +204,7 @@ class AndroidPcmPlayback internal constructor(
                 }
             } catch (error: Exception) {
                 val result = synchronized(gate) { if (terminal) null else finishLocked(error) }
-                result?.let { done.completeWith(it) }
+                result?.let { completeDrain(it) }
             } finally {
                 abort()
             }
