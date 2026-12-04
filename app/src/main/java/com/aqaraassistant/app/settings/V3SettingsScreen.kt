@@ -63,7 +63,11 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.aqaraassistant.app.R
 import com.aqaraassistant.designsystem.V3Destination
 import com.aqaraassistant.designsystem.V3Glass
+import host.LocalExecutionEntry
+import host.LocalExecutionStatus
 import java.net.URI
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 enum class V3CredentialStatus(internal val label: String) {
     NotConfigured("未配置"),
@@ -80,6 +84,7 @@ data class V3SettingsUiState(
     val aqaraToolsVerified: Boolean = false,
     val sttAvailable: Boolean = false,
     val ttsAvailable: Boolean = false,
+    val manualExecutionEntries: List<LocalExecutionEntry> = emptyList(),
 )
 
 private enum class Pane(val title: String, val subtitle: String) {
@@ -87,10 +92,12 @@ private enum class Pane(val title: String, val subtitle: String) {
     Models("模型与 API", "选择你的智能助手"),
     HomeConnection("家庭连接", "MCP 服务与设备工具"),
     Voice("声音", "让对话更自然"),
+    Execution("执行记录", "真实设备反馈 · 仅本次会话"),
 }
 
 private enum class Provider(val label: String) { Aqara("Aqara MCP"), DeepSeek("DeepSeek") }
 private val SecondaryText = Color(0xFFD4E0E7)
+private val ExecutionTime = DateTimeFormatter.ofPattern("HH:mm")
 
 /**
  * V3 Figma 15:161, 15:194, 15:225 and 15:256. The owner performs storage and any explicit
@@ -154,7 +161,7 @@ fun V3SettingsScreen(
                                 SettingRow("家庭连接 · MCP", "服务与工具授权") { pane = Pane.HomeConnection }
                                 SettingRow("声音与语音识别", "豆包 TTS · 流式 STT") { pane = Pane.Voice }
                                 SettingRow("权限与安全", "敏感操作确认 · 设置暂不可用")
-                                SettingRow("执行记录", "设备操作与调用日志 · 暂不可用")
+                                SettingRow("执行记录", "手动设备操作 · 仅本次会话") { pane = Pane.Execution }
                             }
                             Pane.Models -> {
                                 SettingRow("DeepSeek", "默认模型 · ${uiState.deepSeek.label}") { editor = Provider.DeepSeek }
@@ -175,6 +182,21 @@ fun V3SettingsScreen(
                                 )
                                 SettingRow("门锁与安防", "本页不可操作")
                             }
+                            Pane.Execution -> {
+                                if (uiState.manualExecutionEntries.isEmpty()) {
+                                    SettingRow("暂无执行记录", "经你确认的手动设备操作会显示在这里。")
+                                } else {
+                                    for (entry in uiState.manualExecutionEntries) {
+                                        val time = ExecutionTime.format(entry.completedAt.atZone(ZoneId.systemDefault()))
+                                        val outcome = when (entry.status) {
+                                            LocalExecutionStatus.VERIFIED -> "确认成功"
+                                            LocalExecutionStatus.NOT_SENT -> "未发送"
+                                            LocalExecutionStatus.UNVERIFIED -> "结果未核实"
+                                        }
+                                        SettingRow("手动设备操作 · $outcome", time)
+                                    }
+                                }
+                            }
                             Pane.Voice -> {
                                 SettingRow("语音识别 STT", if (uiState.sttAvailable) "流式识别 · 中文" else "尚未配置 · 暂不可用")
                                 SettingRow("豆包流式 TTS", if (uiState.ttsAvailable) "音色与资源 ID" else "尚未配置 · 暂不可用")
@@ -186,7 +208,7 @@ fun V3SettingsScreen(
                     }
                     if (pane != Pane.Profile) Spacer(Modifier.height(87.dp))
                     when (pane) {
-                        Pane.Profile -> Unit
+                        Pane.Profile, Pane.Execution -> Unit
                         Pane.Models -> SettingAction("＋  添加模型服务", "目前仅可配置 DeepSeek") {
                             editor = Provider.DeepSeek
                         }
@@ -201,7 +223,7 @@ fun V3SettingsScreen(
                         Pane.Voice -> SettingAction("测试麦克风与播报", "语音测试暂不可用")
                     }
                 }
-                if (pane == Pane.Profile) {
+                if (pane == Pane.Profile || pane == Pane.Execution) {
                     SettingsNavigation(
                         modifier = Modifier.align(Alignment.CenterHorizontally),
                         onSelect = { if (it != V3Destination.Profile) onSelectDestination(it) },

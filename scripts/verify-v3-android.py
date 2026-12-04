@@ -129,6 +129,19 @@ def check_empty_credential_editor(profile):
     return profile
 
 
+def check_empty_execution_history(profile):
+    tap_label(profile, "执行记录")
+    history = wait_for("暂无执行记录", exact=True)
+    if any(
+        matching(history, text)
+        for text in ("确认成功", "结果未核实", "等待确认", "模型请求", "示例")
+    ):
+        raise SystemExit("Unconfigured execution history shows an unearned result or example.")
+    shell("input", "keyevent", "4")
+    print("Verified session-only history starts empty and returns to profile.")
+    return wait_for("AI 模型与 API")
+
+
 def capture_png(expected=None):
     deadline = time.monotonic() + 16
     info = None
@@ -190,6 +203,7 @@ def main():
         settings = wait_for("AI 模型与 API")
         if options.check_settings:
             settings = check_empty_credential_editor(settings)
+            settings = check_empty_execution_history(settings)
         tap_label(settings, "家")
         home = wait_for("未连接家庭", exact=True)
         tap_label(home, "AI")

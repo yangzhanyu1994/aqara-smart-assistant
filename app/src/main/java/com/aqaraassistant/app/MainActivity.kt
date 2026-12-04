@@ -47,6 +47,8 @@ import com.aqaraassistant.app.settings.V3SettingsUiState
 import com.aqaraassistant.designsystem.V3BottomNavigation
 import com.aqaraassistant.designsystem.V3Destination
 import com.aqaraassistant.designsystem.V3Orb
+import host.LocalExecutionAttempt
+import host.LocalExecutionHistory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ensureActive
@@ -95,6 +97,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     private val lightMutable = MutableStateFlow<V3LightPowerUi?>(null)
     internal val lightState = lightMutable.asStateFlow()
+    private val historyMutable = MutableStateFlow(LocalExecutionHistory())
+    internal val executionHistory = historyMutable.asStateFlow()
     private var lightTargets = emptyMap<String, LightBinding>()
     private var foreground = false
     private var lightJob: Job? = null
@@ -218,6 +222,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         session = null
         lightMutable.value = V3LightPowerUi(key, busy = true, hint = "正在执行一次，并单独读取结果…")
         writeJob = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            var attempt = LocalExecutionAttempt.PRE_DISPATCH
             try {
                 val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
                 val credentials = McpCredentialProvider { id ->
@@ -229,7 +234,14 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     lightMutable.value = V3LightPowerUi(key, hint = "无法核实当前家庭中仍是原灯具，未发送开关命令。")
                     return@launch
                 }
+                // Cancellation or an exception past this point cannot establish that nothing was sent.
+                attempt = LocalExecutionAttempt.DELIVERY_UNKNOWN
                 val result = active.controller.setPower(active.endpoint, approval.expected, approval.desired)
+                attempt = when (result) {
+                    is AqaraLightChange.Verified -> LocalExecutionAttempt.READBACK_VERIFIED
+                    is AqaraLightChange.NotSent -> LocalExecutionAttempt.PROVIDER_CONFIRMED_NOT_SENT
+                    is AqaraLightChange.NotVerified -> LocalExecutionAttempt.DELIVERY_UNKNOWN
+                }
                 ensureActive()
                 lightMutable.value = when (result) {
                     is AqaraLightChange.Verified -> V3LightPowerUi(key, power = result.power)
@@ -244,6 +256,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 ensureActive()
                 lightMutable.value = V3LightPowerUi(key, hint = "未能确认命令结果；不会重试。")
             } finally {
+                historyMutable.update { it.recordManualDeviceControl(attempt) }
                 withContext(NonCancellable) { active.controller.close() }
             }
         }
@@ -416,6 +429,7 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 val screen by model.state.collectAsState()
                 val light by model.lightState.collectAsState()
+                val history by model.executionHistory.collectAsState()
                 var destination by remember { mutableStateOf(V3Destination.Home) }
                 var openedDevice by remember { mutableStateOf<String?>(null) }
                 var openedScenes by remember { mutableStateOf(false) }
@@ -456,7 +470,8 @@ class MainActivity : ComponentActivity() {
                         uiState = V3SettingsUiState(
                             homeLabel = screen.home.home?.name,
                             aqara = screen.aqara, deepSeek = screen.deepSeek,
-                            aqaraToolsVerified = screen.aqara == V3CredentialStatus.Verified
+                            aqaraToolsVerified = screen.aqara == V3CredentialStatus.Verified,
+                            manualExecutionEntries = history.entries,
                         ),
                         onSelectDestination = navigate,
                         onSaveAqara = model::saveAqara, onRemoveAqara = model::removeAqara,
