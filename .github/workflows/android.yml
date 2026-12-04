@@ -130,6 +130,9 @@ jobs:
           set -euo pipefail
           package=com.aqaraassistant.app.m1check
           adb shell am force-stop "$package"
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
           adb logcat -c
           adb shell am start -W -n "$package/com.aqaraassistant.app.MainActivity" | tee "$RUNNER_TEMP/aqara-v3-launch.log"
           grep -F 'Status: ok' "$RUNNER_TEMP/aqara-v3-launch.log"
@@ -139,11 +142,12 @@ jobs:
           test -n "$pid"
           if adb logcat --pid="$pid" -d -v brief | grep -F 'FATAL EXCEPTION'; then exit 1; fi
       - name: Upload clean emulator V3 screenshot
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: aqara-v3-empty-home
           path: ${{ runner.temp }}/aqara-v3-empty-home.png
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14
 
       - name: Verify offline V3 navigation at Figma viewport
