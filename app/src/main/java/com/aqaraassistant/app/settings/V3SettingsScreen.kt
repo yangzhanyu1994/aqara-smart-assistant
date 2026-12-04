@@ -73,6 +73,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import skills.LocalSkillCatalog
+import skills.LocalSkillInspection
 import skills.LocalSkillImportResult
 import host.LocalExecutionStatus
 import java.net.URI
@@ -135,6 +136,8 @@ fun V3SettingsScreen(
     var editor by remember { mutableStateOf<Provider?>(null) }
     var skills by remember { mutableStateOf(LocalSkillCatalog()) }
     var skillNotice by remember { mutableStateOf<String?>(null) }
+    var skillInspectionConfirm by remember { mutableStateOf(false) }
+    var skillInspectionStatus by remember { mutableStateOf<String?>(null) }
     var skillImporting by remember { mutableStateOf(false) }
     val skillContext = LocalContext.current.applicationContext
     val skillScope = rememberCoroutineScope()
@@ -163,9 +166,10 @@ fun V3SettingsScreen(
     }
     val onBack: () -> Unit = {
         editor = null
+        skillInspectionConfirm = false
         if (pane == Pane.Profile) onSelectDestination(V3Destination.Home) else pane = Pane.Profile
     }
-    BackHandler(enabled = editor == null, onBack = onBack)
+    BackHandler(enabled = editor == null && !skillInspectionConfirm, onBack = onBack)
     val scroll = androidx.compose.runtime.key(pane) { rememberScrollState() }
 
     Box(modifier.fillMaxSize().background(V3Glass.ContrastFill), contentAlignment = Alignment.TopCenter) {
@@ -228,9 +232,19 @@ fun V3SettingsScreen(
                                 )
                                 SettingRow("门锁与安防", "本页不可操作")
                             }
-                            Pane.Skills -> LocalSkillsContent(skills, skillImporting, skillNotice) {
-                                if (!skillImporting) skillPicker.launch(SkillDocumentMimeTypes.copyOf())
-                            }
+                            Pane.Skills -> LocalSkillsContent(
+                                catalog = skills,
+                                importing = skillImporting,
+                                notice = skillNotice,
+                                inspectionStatus = skillInspectionStatus,
+                                onChooseFile = {
+                                    if (!skillImporting) {
+                                        skillInspectionStatus = null
+                                        skillPicker.launch(SkillDocumentMimeTypes.copyOf())
+                                    }
+                                },
+                                onInspect = { skillInspectionConfirm = true },
+                            )
                             Pane.Execution -> {
                                 if (uiState.manualExecutionEntries.isEmpty()) {
                                     SettingRow("暂无执行记录", "经你确认的手动设备操作会显示在这里。")
@@ -280,6 +294,22 @@ fun V3SettingsScreen(
                 }
             }
         }
+    }
+    if (pane == Pane.Skills && skillInspectionConfirm) {
+        AlertDialog(
+            onDismissRequest = { skillInspectionConfirm = false },
+            title = { Text("检查本机目录？") },
+            text = { Text("只统计本次会话里的目录条数。不执行导入的技能，不联网或访问设备。") },
+            confirmButton = { TextButton(onClick = {
+                skillInspectionConfirm = false
+                val current = skills
+                skillScope.launch {
+                    val count = LocalSkillInspection.countEntries(current, confirmed = true)
+                    skillInspectionStatus = if (count != null) "本机只读检查完成：${count} 条" else "未完成本机目录检查"
+                }
+            }) { Text("确认检查") } },
+            dismissButton = { TextButton(onClick = { skillInspectionConfirm = false }) { Text("取消") } },
+        )
     }
     val provider = editor
     if (provider != null) {
@@ -336,11 +366,15 @@ private fun LocalSkillsContent(
     catalog: LocalSkillCatalog,
     importing: Boolean,
     notice: String?,
+    inspectionStatus: String?,
     onChooseFile: () -> Unit,
+    onInspect: () -> Unit,
 ) {
     SettingRow("选择 SKILL.md", "仅显示名称和版本，不执行或发送给模型", onChooseFile.takeUnless { importing })
     if (importing) SettingText("正在读取文档…", 13, 20)
     if (notice != null) SettingText(notice, 13, 20)
+    SettingRow("检查本机技能目录", "仅统计条数 · 需要确认", onInspect.takeUnless { importing })
+    if (inspectionStatus != null) SettingText(inspectionStatus, 13, 20)
     if (catalog.entries.isEmpty()) {
         SettingRow("暂无已导入技能", "仅本次设置会话保留目录。")
     } else {

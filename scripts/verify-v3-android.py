@@ -190,6 +190,18 @@ def import_local_skill_through_documents_ui(pane):
         if matching(imported, "This text is not executed or sent anywhere."):
             raise SystemExit("Raw skill body was exposed in the metadata-only listing.")
         print("Verified a real system document selection and inert metadata listing.")
+        tap_label(imported, "检查本机技能目录")
+        consent = wait_for("检查本机目录？", exact=True)
+        if matching(consent, "本机只读检查完成：1 条", exact=True):
+            raise SystemExit("The local capability was invoked without confirmation.")
+        tap_label(consent, "取消")
+        imported = wait_for("aqara-ci-test", exact=True)
+        if matching(imported, "本机只读检查完成：1 条", exact=True):
+            raise SystemExit("Cancelling permission still dispatched the read.")
+        tap_label(imported, "检查本机技能目录")
+        tap_label(wait_for("检查本机目录？", exact=True), "确认检查")
+        wait_for("本机只读检查完成：1 条", exact=True)
+        print("Verified a confirmed read-only capability and no dispatch on cancellation.")
     finally:
         shell("rm", "-f", remote)
 
