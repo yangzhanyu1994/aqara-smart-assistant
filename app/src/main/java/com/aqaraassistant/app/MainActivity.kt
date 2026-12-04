@@ -70,6 +70,7 @@ import com.aqaraassistant.llm.LocalDeviceKind
 import com.aqaraassistant.llm.LocalDeviceTarget
 import com.aqaraassistant.llm.LocalLightPower
 import com.aqaraassistant.app.voice.VoiceLightConsent
+import com.aqaraassistant.app.voice.runVoiceLightWithReadback
 import com.aqaraassistant.llm.LlmEvent
 import com.aqaraassistant.llm.LlmException
 import com.aqaraassistant.llm.LlmMessage
@@ -318,8 +319,6 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         val request = voiceLightRequest?.takeIf { it.commandId == resolution.commandId && stillCurrent(it) }
             ?: return DeviceOutcome.REJECTED
         var controller: AqaraLightPowerController? = null
-        var attempt = LocalExecutionAttempt.PRE_DISPATCH
-        var approved = false
         var review: VoiceLightReview? = null
         try {
             val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
@@ -330,44 +329,35 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             val discovery = active.discover() as? AqaraLightDiscovery.Ready ?: return DeviceOutcome.REJECTED
             val endpoint = request.binding.target.match(discovery.endpoints)
                 ?.takeIf { it.matchesCatalogId(request.binding.light.id) } ?: return DeviceOutcome.REJECTED
-            val reading = active.read(endpoint) as? AqaraLightReading.Ready ?: return DeviceOutcome.REJECTED
-            coroutineContext.ensureActive()
-            if (reading.power == request.desired || !stillCurrent(request)) return DeviceOutcome.REJECTED
-            val consent = VoiceLightConsent()
-            val shown = VoiceLightReview(
-                V3LightConfirmation(request.binding.target, reading.power).label,
-                consent,
+            return runVoiceLightWithReadback(
+                controller = active,
+                endpoint = endpoint,
+                desired = request.desired,
+                current = { stillCurrent(request) },
+                confirm = { expected ->
+                    val consent = VoiceLightConsent()
+                    val shown = VoiceLightReview(V3LightConfirmation(request.binding.target, expected).label, consent)
+                    review = shown
+                    pendingVoiceLight.value = shown
+                    try {
+                        withTimeoutOrNull(30_000) { consent.awaitApproval() } == true
+                    } finally {
+                        consent.respond(false)
+                        if (pendingVoiceLight.value === shown) pendingVoiceLight.value = null
+                    }
+                },
+                revalidate = { bindingStillSelected(request.binding, credentials, uniqueVoiceName = true) },
+                record = { attempt -> historyMutable.update { it.recordManualDeviceControl(attempt) } },
             )
-            review = shown
-            pendingVoiceLight.value = shown
-            approved = withTimeoutOrNull(30_000) { consent.awaitApproval() } == true
-            if (!approved || !stillCurrent(request)) return DeviceOutcome.REJECTED
-            if (!bindingStillSelected(request.binding, credentials, uniqueVoiceName = true) ||
-                !stillCurrent(request)
-            ) return DeviceOutcome.REJECTED
-            coroutineContext.ensureActive()
-            attempt = LocalExecutionAttempt.DELIVERY_UNKNOWN
-            return when (val result = active.setPower(endpoint, reading.power, request.desired)) {
-                is AqaraLightChange.Verified -> if (result.power == request.desired) {
-                    attempt = LocalExecutionAttempt.READBACK_VERIFIED
-                    DeviceOutcome.CONFIRMED
-                } else DeviceOutcome.UNKNOWN
-                is AqaraLightChange.NotSent -> {
-                    attempt = LocalExecutionAttempt.PROVIDER_CONFIRMED_NOT_SENT
-                    DeviceOutcome.REJECTED
-                }
-                is AqaraLightChange.NotVerified -> DeviceOutcome.UNKNOWN
-            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             coroutineContext.ensureActive()
-            return if (attempt == LocalExecutionAttempt.PRE_DISPATCH) DeviceOutcome.REJECTED else DeviceOutcome.UNKNOWN
+            return DeviceOutcome.REJECTED // Discovery or connection setup; no dispatch here.
         } finally {
             review?.consent?.respond(false)
             if (pendingVoiceLight.value === review) pendingVoiceLight.value = null
             if (voiceLightRequest === request) voiceLightRequest = null
-            if (approved) historyMutable.update { it.recordManualDeviceControl(attempt) }
             withContext(NonCancellable) { controller?.close() }
         }
     }
