@@ -157,6 +157,47 @@ def check_empty_gemini_editor(profile):
     return wait_for("AI 模型与 API")
 
 
+def check_gemini_fixture_selection(profile):
+    # Only synthetic data, only in a disposable emulator. Never submit an AI prompt.
+    if shell("settings", "get", "global", "airplane_mode_on") != "1":
+        raise SystemExit("The Gemini fixture requires airplane mode.")
+    shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "0")
+    tap_label(profile, "AI 模型与 API")
+    pane = wait_for("当前文字模型：DeepSeek", exact=True)
+    tap_label(pane, "Gemini")
+    dialog = wait_for("配置 Gemini", exact=True)
+    tap_label(dialog, "Gemini 模型 ID")
+    shell("input", "text", "gemini-ci-synthetic")
+    dialog = wait_for("配置 Gemini", exact=True)
+    require_disabled(dialog, "保存到本机")
+    tap_label(dialog, "API Key")
+    shell("input", "text", "fixture_key_not_valid_for_any_service")
+    tap_label(wait_for("配置 Gemini", exact=True), "保存到本机")
+    saved = wait_for("仅文字 · 已保存到本机 · 未验证", exact=True)
+    if not matching(saved, "当前文字模型：DeepSeek", exact=True):
+        raise SystemExit("Saving a Gemini fixture changed the active text provider automatically.")
+    tap_label(saved, "切换文字模型为 Gemini")
+    selected = wait_for("当前文字模型：Gemini", exact=True)
+    if not matching(selected, "语音回复使用 · 未配置", exact=True):
+        raise SystemExit("Gemini text selection changed the DeepSeek voice setting.")
+    tap_label(selected, "切换文字模型为 DeepSeek")
+    pane = wait_for("当前文字模型：DeepSeek", exact=True)
+    tap_label(pane, "切换文字模型为 Gemini")
+    pane = wait_for("当前文字模型：Gemini", exact=True)
+    tap_label(pane, "Gemini")
+    dialog = wait_for("配置 Gemini", exact=True)
+    if matching(dialog, "gemini-ci-synthetic") or matching(dialog, "fixture_key_not_valid_for_any_service"):
+        raise SystemExit("A saved Gemini fixture was unexpectedly echoed in the credential editor.")
+    tap_label(dialog, "移除本机凭据")
+    tap_label(wait_for("移除 Gemini 凭据？", exact=True), "移除")
+    cleared = wait_for("仅文字 · 未配置", exact=True)
+    if not matching(cleared, "当前文字模型：DeepSeek", exact=True):
+        raise SystemExit("Removing the selected Gemini fixture did not recover the default text provider.")
+    shell("input", "keyevent", "4")
+    print("Verified airplane-mode Gemini fixture save, explicit text switch, unchanged voice, and removal.")
+    return wait_for("AI 模型与 API")
+
+
 def capture_png(expected=None):
     deadline = time.monotonic() + 16
     info = None
@@ -195,6 +236,7 @@ def main():
     parser.add_argument("--check-voice-deny", action="store_true")
     parser.add_argument("--check-scenes", action="store_true")
     parser.add_argument("--check-settings", action="store_true")
+    parser.add_argument("--check-gemini-fixture", action="store_true")
     options = parser.parse_args()
     if shell("getprop", "ro.kernel.qemu") != "1":
         raise SystemExit("This check must run on the isolated Android emulator.")
@@ -217,6 +259,10 @@ def main():
         return
     if not options.assistant:
         parser.error("--assistant is required for navigation")
+    if options.check_gemini_fixture:
+        if not options.check_settings:
+            parser.error("--check-gemini-fixture requires --check-settings")
+        shell("cmd", "connectivity", "airplane-mode", "enable")
     shell("svc", "wifi", "disable")
     shell("svc", "data", "disable")
     try:
@@ -245,6 +291,8 @@ def main():
             settings = check_empty_credential_editor(settings)
             settings = check_empty_execution_history(settings)
             settings = check_empty_gemini_editor(settings)
+        if options.check_gemini_fixture:
+            settings = check_gemini_fixture_selection(settings)
         tap_label(settings, "家")
         home = wait_for("未连接家庭", exact=True)
         tap_label(home, "AI")
