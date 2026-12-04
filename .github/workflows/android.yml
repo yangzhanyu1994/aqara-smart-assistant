@@ -1,7 +1,7 @@
 name: Android CI
 on:
   push:
-    branches: [main, 'm0/**', 'm1/**']
+    branches: [main, 'm0/**', 'm1/**', 'prep/**']
   pull_request:
 permissions:
   contents: read
@@ -24,7 +24,7 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
       - name: Run JVM unit tests
-        run: ./gradlew --no-daemon :core:host:test :core:mcp:test --stacktrace
+        run: ./gradlew --no-daemon :core:host:test :core:mcp:test :core:voice:test --stacktrace
       - name: Upload JVM test results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -35,6 +35,8 @@ jobs:
             core/host/build/reports/tests/test/
             core/mcp/build/test-results/test/
             core/mcp/build/reports/tests/test/
+            core/voice/build/test-results/test/
+            core/voice/build/reports/tests/test/
           if-no-files-found: error
           retention-days: 14
       - name: Build Debug APK
