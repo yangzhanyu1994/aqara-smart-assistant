@@ -78,8 +78,8 @@ data class V3SettingsUiState(
     val aqara: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val deepSeek: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val aqaraToolsVerified: Boolean = false,
-    val sttAvailable: Boolean = false,
-    val ttsAvailable: Boolean = false,
+    val voiceStt: V3CredentialStatus = V3CredentialStatus.NotConfigured,
+    val voiceTts: V3CredentialStatus = V3CredentialStatus.NotConfigured,
 )
 
 private enum class Pane(val title: String, val subtitle: String) {
@@ -89,7 +89,9 @@ private enum class Pane(val title: String, val subtitle: String) {
     Voice("声音", "让对话更自然"),
 }
 
-private enum class Provider(val label: String) { Aqara("Aqara MCP"), DeepSeek("DeepSeek") }
+private enum class Provider(val label: String) {
+    Aqara("Aqara MCP"), DeepSeek("DeepSeek"), VoiceStt("豆包实时语音识别"), VoiceTts("豆包流式语音合成"),
+}
 private val SecondaryText = Color(0xFFD4E0E7)
 
 /**
@@ -104,6 +106,10 @@ fun V3SettingsScreen(
     onRemoveAqara: () -> Unit,
     onSaveDeepSeek: (apiKey: String) -> Unit,
     onRemoveDeepSeek: () -> Unit,
+    onSaveVoiceStt: (String) -> Unit,
+    onRemoveVoiceStt: () -> Unit,
+    onSaveVoiceTts: (String) -> Unit,
+    onRemoveVoiceTts: () -> Unit,
     modifier: Modifier = Modifier,
     onTestAqara: (() -> Unit)? = null,
 ) {
@@ -176,8 +182,8 @@ fun V3SettingsScreen(
                                 SettingRow("门锁与安防", "本页不可操作")
                             }
                             Pane.Voice -> {
-                                SettingRow("语音识别 STT", if (uiState.sttAvailable) "流式识别 · 中文" else "尚未配置 · 暂不可用")
-                                SettingRow("豆包流式 TTS", if (uiState.ttsAvailable) "音色与资源 ID" else "尚未配置 · 暂不可用")
+                                SettingRow("语音识别 STT", "豆包实时语音 · ${uiState.voiceStt.label}") { editor = Provider.VoiceStt }
+                                SettingRow("豆包流式 TTS", "仅本机配置 · ${uiState.voiceTts.label}") { editor = Provider.VoiceTts }
                                 SettingRow("播报音色", "试听暂不可用")
                                 SettingRow("自动播报", "设置暂不可用")
                                 SettingRow("语音打断", "设置暂不可用")
@@ -214,15 +220,30 @@ fun V3SettingsScreen(
     if (provider != null) {
         CredentialEditor(
             provider = provider,
-            status = if (provider == Provider.Aqara) uiState.aqara else uiState.deepSeek,
+            status = when (provider) {
+                Provider.Aqara -> uiState.aqara
+                Provider.DeepSeek -> uiState.deepSeek
+                Provider.VoiceStt -> uiState.voiceStt
+                Provider.VoiceTts -> uiState.voiceTts
+            },
             onDismiss = { editor = null },
             onSave = { endpoint, secret ->
                 editor = null
-                if (provider == Provider.Aqara) onSaveAqara(endpoint, secret) else onSaveDeepSeek(secret)
+                when (provider) {
+                    Provider.Aqara -> onSaveAqara(endpoint, secret)
+                    Provider.DeepSeek -> onSaveDeepSeek(secret)
+                    Provider.VoiceStt -> onSaveVoiceStt(secret)
+                    Provider.VoiceTts -> onSaveVoiceTts(secret)
+                }
             },
             onRemove = {
                 editor = null
-                if (provider == Provider.Aqara) onRemoveAqara() else onRemoveDeepSeek()
+                when (provider) {
+                    Provider.Aqara -> onRemoveAqara()
+                    Provider.DeepSeek -> onRemoveDeepSeek()
+                    Provider.VoiceStt -> onRemoveVoiceStt()
+                    Provider.VoiceTts -> onRemoveVoiceTts()
+                }
             },
         )
     }

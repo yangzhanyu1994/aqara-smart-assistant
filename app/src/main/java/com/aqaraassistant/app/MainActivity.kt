@@ -82,6 +82,8 @@ data class V3LocalHomeState(
     val home: V3HomeUiState = V3HomeUiState(),
     val aqara: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val deepSeek: V3CredentialStatus = V3CredentialStatus.NotConfigured,
+    val voiceStt: V3CredentialStatus = V3CredentialStatus.NotConfigured,
+    val voiceTts: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val connectionHint: String? = null,
     val loading: Boolean = false,
     val assistantMode: V3AssistantMode = V3AssistantMode.Idle,
@@ -99,6 +101,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private var aqaraChange: Job? = null
     private var deepSeekChange: Job? = null
     private var assistantTurn: Job? = null
+    private val voiceChanges = mutableMapOf<String, Job>()
 
     private val lightMutable = MutableStateFlow<V3LightPowerUi?>(null)
     internal val lightState = lightMutable.asStateFlow()
@@ -259,7 +262,23 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private companion object {
+        const val VOICE_STT = "doubao-stt"
+        const val VOICE_TTS = "doubao-tts"
+    }
+
     init {
+        viewModelScope.launch {
+            val (stt, tts) = withContext(Dispatchers.IO) {
+                credentialStatus(secrets.load(VOICE_STT)) to credentialStatus(secrets.load(VOICE_TTS))
+            }
+            mutable.update {
+                it.copy(
+                    voiceStt = if (VOICE_STT !in voiceChanges) stt else it.voiceStt,
+                    voiceTts = if (VOICE_TTS !in voiceChanges) tts else it.voiceTts,
+                )
+            }
+        }
         viewModelScope.launch {
             val initial = withContext(Dispatchers.IO) {
                 credentialStatus(secrets.load("aqara")) to credentialStatus(secrets.load("deepseek"))
@@ -283,6 +302,31 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     fun saveDeepSeek(key: String) = changeCredential("deepseek", key)
     fun removeAqara() = changeCredential("aqara", null)
     fun removeDeepSeek() = changeCredential("deepseek", null)
+    fun saveVoiceStt(key: String) = changeVoiceCredential(VOICE_STT, key)
+    fun saveVoiceTts(key: String) = changeVoiceCredential(VOICE_TTS, key)
+    fun removeVoiceStt() = changeVoiceCredential(VOICE_STT, null)
+    fun removeVoiceTts() = changeVoiceCredential(VOICE_TTS, null)
+
+    private fun changeVoiceCredential(provider: String, secret: String?) {
+        voiceChanges[provider]?.cancel()
+        voiceChanges[provider] = viewModelScope.launch {
+            val status = withContext(Dispatchers.IO) {
+                when {
+                    secret == null -> secrets.remove(provider)
+                    secret.length in 1..512 && secret.all { it in '!'..'~' } -> secrets.save(provider, secret)
+                    else -> ProviderSecretStore.WriteResult.InvalidInput
+                }.let { written ->
+                    if (written == ProviderSecretStore.WriteResult.InvalidInput ||
+                        written == ProviderSecretStore.WriteResult.Unavailable) V3CredentialStatus.Unavailable
+                    else credentialStatus(secrets.load(provider))
+                }
+            }
+            ensureActive()
+            mutable.update {
+                if (provider == VOICE_STT) it.copy(voiceStt = status) else it.copy(voiceTts = status)
+            }
+        }
+    }
 
     private fun changeCredential(provider: String, secret: String?) {
         if (provider == "aqara") {
@@ -525,11 +569,14 @@ class MainActivity : ComponentActivity() {
                         uiState = V3SettingsUiState(
                             homeLabel = screen.home.home?.name,
                             aqara = screen.aqara, deepSeek = screen.deepSeek,
+                            voiceStt = screen.voiceStt, voiceTts = screen.voiceTts,
                             aqaraToolsVerified = screen.aqara == V3CredentialStatus.Verified
                         ),
                         onSelectDestination = navigate,
                         onSaveAqara = model::saveAqara, onRemoveAqara = model::removeAqara,
                         onSaveDeepSeek = model::saveDeepSeek, onRemoveDeepSeek = model::removeDeepSeek,
+                        onSaveVoiceStt = model::saveVoiceStt, onRemoveVoiceStt = model::removeVoiceStt,
+                        onSaveVoiceTts = model::saveVoiceTts, onRemoveVoiceTts = model::removeVoiceTts,
                         onTestAqara = if (screen.loading) null else model::refreshAqara,
                     )
                     destination == V3Destination.Assistant -> V3AssistantScreen(

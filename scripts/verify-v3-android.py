@@ -115,8 +115,20 @@ def main():
     if shell("getprop", "ro.kernel.qemu") != "1":
         raise SystemExit("This check must run on the isolated Android emulator.")
     if options.cold_start_only:
-        wait_for("未连接家庭", exact=True)
-        Path(os.environ["RUNNER_TEMP"], "aqara-v3-empty-home.png").write_bytes(capture_png())
+        path = Path(os.environ["RUNNER_TEMP"], "aqara-v3-empty-home.png")
+        try:
+            wait_for("未连接家庭", exact=True)
+        except SystemExit:
+            # Fresh emulator only: preserve actual UI, without dumping any text to logs.
+            try:
+                path.write_bytes(capture_png())
+                root = snapshot()
+                packages = sorted({n.get("package", "") for n in root.iter("node") if n.get("package")})
+                print(f"Accessibility packages on failure: {packages}", flush=True)
+            except (SystemExit, subprocess.SubprocessError, ET.ParseError):
+                print("Accessibility/screen snapshot unavailable on failure.", flush=True)
+            raise
+        path.write_bytes(capture_png())
         print("Verified the cold-start unconfigured home label.")
         return
     if not options.assistant:
