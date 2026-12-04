@@ -121,6 +121,28 @@ def check_empty_credential_editor(profile):
     if not matching(dialog, "HTTPS 服务地址") or not matching(dialog, "Bearer Token"):
         raise SystemExit("Aqara credential editor does not expose both fields.")
     require_disabled(dialog, "保存到本机")
+    if PACKAGE == "com.aqaraassistant.app.v3preview":
+        shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "0")
+        tap_label(dialog, "HTTPS 服务地址")
+        shell("input", "text", "https://fixture.invalid/mcp")
+        dialog = wait_for("配置 Aqara MCP", exact=True)
+        tap_label(dialog, "Bearer Token")
+        shell("input", "text", "FixtureNotAKey")
+        ready = wait_for("配置 Aqara MCP", exact=True)
+        if not any(n.get("enabled") == "true" for n in matching(ready, "保存到本机", exact=True)):
+            raise SystemExit("The Aqara fixture did not populate both input fields.")
+        shell("input", "keyevent", "3")
+        time.sleep(1)
+        shell("am", "start", "-W", "-a", "android.intent.action.MAIN",
+              "-c", "android.intent.category.LAUNCHER", "-p", PACKAGE)
+        dialog = wait_for("配置 Aqara MCP", exact=True)
+        require_disabled(dialog, "保存到本机")
+        tap_label(dialog, "Bearer Token")
+        shell("input", "text", "FixtureNotAKey")
+        dialog = wait_for("配置 Aqara MCP", exact=True)
+        if not any(n.get("enabled") == "true" for n in matching(dialog, "保存到本机", exact=True)):
+            raise SystemExit("The Aqara draft address did not survive the background switch.")
+        print("Verified the protected editor retains its draft URL but clears its token on resume.")
     tap_label(dialog, "取消")
     pane = wait_for("Streamable HTTP · 未配置", exact=True)
     if matching(pane, "配置 Aqara MCP", exact=True):

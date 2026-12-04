@@ -382,7 +382,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun streamVoiceReply(heard: String) = channelFlow {
-        withTimeout(25_000) {
+        val completed = withTimeoutOrNull(25_000) {
             require(heard.length in 1..2000 && !Regex("(?i)sk-[a-z0-9_-]{12,}").containsMatchIn(heard))
             val key = localSpeechKey("deepseek") ?: error("Voice text provider is not configured")
             val model = DeepSeekGateway { key }
@@ -409,7 +409,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             } finally {
                 model.close()
             }
+            true
         }
+        check(completed == true) { "Voice model timed out" }
     }
 
     fun clearLight() {

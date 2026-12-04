@@ -493,10 +493,18 @@ private fun CredentialEditor(
         onDismiss()
     }
     val activity = LocalContext.current.findActivity()
-    val latestClose by androidx.compose.runtime.rememberUpdatedState(close)
+    val onBackground by androidx.compose.runtime.rememberUpdatedState({
+        if (provider == Provider.Aqara) {
+            // Switching apps to copy the key must not lose the address.
+            // The protected editor stays in composition, never persists the draft,
+            // and discards any already-entered token when the app leaves the foreground.
+            secret = ""
+            confirmingRemove = false
+        } else close()
+    })
     DisposableEffect(activity, provider) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) latestClose()
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) onBackground()
         }
         activity?.lifecycle?.addObserver(observer)
         onDispose {
@@ -527,7 +535,7 @@ private fun CredentialEditor(
                     Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("仅保存到本机，不会自动连接。替换配置时需重新填写。")
+                    Text(if (needsEndpoint) "可先填网址，再切换应用复制密钥。退出本页会丢弃未保存的网址，切到后台会清空未保存的密钥。" else "仅保存到本机，不会自动连接。替换配置时需重新填写。")
                     if (provider == Provider.Gemini) {
                         OutlinedTextField(
                             value = endpoint,

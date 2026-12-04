@@ -94,7 +94,10 @@ sealed interface VoiceState {
     data class Completed(override val id: Long, val outcome: DeviceOutcome?) : Turn
     data class Interrupted(override val id: Long) : Turn
     data class NoSpeech(override val id: Long) : Turn
-    data class Failed(override val id: Long, val phase: Phase, val outcome: DeviceOutcome?) : Turn
+    data class Failed(
+        override val id: Long, val phase: Phase, val outcome: DeviceOutcome?,
+        val synthesisFailure: DoubaoTtsFailure? = null,
+    ) : Turn
 
     enum class Phase { RECOGNITION, RESOLUTION, PLAYBACK }
 }
@@ -222,17 +225,23 @@ class VoiceHost(
                     output.open().also {
                         turn.playback = it
                         playback = it
-                        mutableState.value = VoiceState.Speaking(turn.id, outcome)
                     }
                 }
-                tts.synthesize(reply).collect { frame ->
+                var receivedAudio = false
+                tts.synthesize(reply).collect frames@{ frame ->
+                    if (frame.bytes.isEmpty()) return@frames
+                    receivedAudio = true
                     synchronized(lock) {
                         if (active !== turn || turn.playback !== sink || !turn.job.isActive) {
                             throw CancellationException("Playback turn no longer active")
                         }
                         sink.enqueue(frame)
+                        if (mutableState.value !is VoiceState.Speaking) {
+                            mutableState.value = VoiceState.Speaking(turn.id, outcome)
+                        }
                     }
                 }
+                if (!receivedAudio) throw DoubaoTtsException(DoubaoTtsFailure.PROTOCOL)
             }
             val sink = checkNotNull(playback) { "No completed speech segment" }
             coroutineContext.ensureActive()
@@ -242,8 +251,8 @@ class VoiceHost(
         } catch (cancelled: CancellationException) {
             finish(turn, VoiceState.Interrupted(turn.id))
             throw cancelled
-        } catch (_: Exception) {
-            finish(turn, VoiceState.Failed(turn.id, phase, outcome))
+        } catch (error: Exception) {
+            finish(turn, VoiceState.Failed(turn.id, phase, outcome, (error as? DoubaoTtsException)?.reason))
         }
     }
 }

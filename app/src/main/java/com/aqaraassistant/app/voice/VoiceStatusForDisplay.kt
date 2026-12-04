@@ -1,6 +1,7 @@
 package com.aqaraassistant.app.voice
 
 import com.aqaraassistant.voice.DeviceOutcome
+import com.aqaraassistant.voice.DoubaoTtsFailure
 import com.aqaraassistant.voice.VoiceState
 
 /** Fixed diagnostics. No transcript, exception, turn ID, provider reply, or device metadata. */
@@ -16,7 +17,14 @@ internal fun voiceStatusForDisplay(state: VoiceState, inputFinished: Boolean): S
     is VoiceState.Failed -> when (state.phase) {
         VoiceState.Phase.RECOGNITION -> "识别未完成；检查麦克风权限、语音识别配置或网络"
         VoiceState.Phase.RESOLUTION -> "请求未处理完；检查模型配置或网络"
-        VoiceState.Phase.PLAYBACK -> "播报未完成；检查语音合成配置、媒体音量或网络" + knownDeviceStatus(state.outcome)
+        VoiceState.Phase.PLAYBACK -> when (state.synthesisFailure) {
+            DoubaoTtsFailure.MISSING_CREDENTIALS -> "豆包合成密钥未配置或不可用"
+            DoubaoTtsFailure.HTTP, DoubaoTtsFailure.SERVICE -> "豆包合成请求被拒绝；检查 TTS 密钥和音色权限"
+            DoubaoTtsFailure.PROTOCOL -> "豆包没有返回可用的音频"
+            DoubaoTtsFailure.TIMEOUT, DoubaoTtsFailure.TRANSPORT -> "没有收到豆包合成响应；检查网络后重试"
+            DoubaoTtsFailure.INVALID_INPUT -> "这次回复无法送去合成，请缩短问题再试"
+            null -> "播报未完成：手机音频输出失败；检查媒体音量和蓝牙输出"
+        } + knownDeviceStatus(state.outcome)
     }
 }
 

@@ -182,6 +182,20 @@ class VoiceHostTest {
     }
 
     @Test
+    fun emptySynthesisCannotReportPlaybackSuccess() = runTest {
+        val host = VoiceHost(
+            this, recognized, VoiceResolver { VoiceResolution.Reply("你好。") },
+            DeviceExecutor { error("ordinary conversation must not execute a tool") },
+            StreamingTts { emptyFlow() }, Output(),
+        )
+        host.start(emptyFlow())
+        runCurrent()
+        val failed = assertIs<VoiceState.Failed>(host.state.value)
+        assertEquals(VoiceState.Phase.PLAYBACK, failed.phase)
+        assertEquals(DoubaoTtsFailure.PROTOCOL, failed.synthesisFailure)
+    }
+
+    @Test
     fun interruptListeningCancelsRecognition() = runTest {
         var closed = false
         val host = VoiceHost(
