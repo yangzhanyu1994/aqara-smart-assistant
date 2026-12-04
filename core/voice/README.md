@@ -1,0 +1,8 @@
+# Voice host (M4 framework)
+
+This pure Kotlin/JVM module provides turn orchestration, not a working speech integration. Android must own microphone permission and capture, PCM/codec conversion, audio focus, output sink, and lifecycle. Provider adapters must supply STT/TTS streams and cancellation cleanup. No production provider, protocol, credentials, or device action is implemented here.
+
+- `VoiceHost.start` accepts one stream of frames and replaces any previous turn. Only the first nonblank-or-blank final transcript closes recognition; only nonblank final text reaches the resolver. Interim text is UI state only.
+- A device request invokes the injected executor once. It must enforce current authorization/confirmation before dispatch and distinguish verified completion from rejection or uncertainty. Never treat transport acceptance, job submission, or a timeout as success. The host never retries. A plain reply is for non-device requests, not an alternative path to report device success.
+- `interrupt` detaches the turn, aborts its isolated playback sink and cancels its coroutine. Already-issued operations may have taken effect. Reconcile ambiguous results through separate status reads, not an automatic replay. A host attached to an Android screen or service should use that lifecycle's coroutine scope.
+- Each TTS turn gets a fresh sink. Adapter conformance requires bounded nonblocking `open`, `enqueue`, and nonthrowing `abort`. Aborting must synchronously reject further writes and flush pending audio even if `drain` is in flight. Real-device playback interruption and end-to-end latency need separate Android integration tests.

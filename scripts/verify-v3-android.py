@@ -155,10 +155,29 @@ def capture_png(expected=None):
     raise SystemExit(f"Screenshot size observed={info}; required={expected}; wm={shell('wm', 'size')}")
 
 
+def verify_unconfigured_voice():
+    inactive = wait_for("开始语音", exact=True)
+    # A disabled control still has bounds. Attempt an actual tap without granting permission or keys.
+    tap_label(inactive, "开始语音")
+    time.sleep(1)
+    held = wait_for("DeepSeek 尚未配置")
+    if not matching(held, "开始语音", exact=True) or matching(held, "开始一次云端语音对话"):
+        raise SystemExit("A credential-free voice tap changed the assistant into a voice turn.")
+    permissions = shell("dumpsys", "package", PACKAGE)
+    if re.search(r"android\.permission\.RECORD_AUDIO:\s+granted=true", permissions):
+        raise SystemExit("A credential-free voice tap resulted in granted microphone permission.")
+    appops = shell("cmd", "appops", "get", PACKAGE, "RECORD_AUDIO")
+    if any(re.search(r"(?:\btime=|\baccess=|\brunning\b)", line, re.I)
+           for line in appops.splitlines() if line.strip().startswith("RECORD_AUDIO:")):
+        raise SystemExit("A credential-free voice tap accessed the microphone.")
+    print("Credential-free voice tap left microphone permission and access unchanged.")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--assistant", choices=("placeholder", "deepseek"))
     parser.add_argument("--cold-start-only", action="store_true")
+    parser.add_argument("--check-voice-deny", action="store_true")
     parser.add_argument("--check-scenes", action="store_true")
     parser.add_argument("--check-settings", action="store_true")
     options = parser.parse_args()
@@ -216,6 +235,8 @@ def main():
                 for node in ui.iter("node")
             ):
                 raise SystemExit("Assistant exposes an editable composer without a credential.")
+            if options.check_voice_deny:
+                verify_unconfigured_voice()
             shell("input", "keyevent", "4")
         else:
             assistant = wait_for("AI 对话与语音服务尚未接入", exact=True)
