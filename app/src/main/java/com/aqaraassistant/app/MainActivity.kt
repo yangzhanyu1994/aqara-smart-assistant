@@ -93,6 +93,9 @@ import mcp.AqaraCatalogId
 import mcp.AqaraCatalogLight
 import mcp.AqaraLightPowerController
 import mcp.AqaraPower
+import mcp.AqaraSceneShapeProbe
+import mcp.AqaraSceneShape
+import mcp.SceneReplyShape
 import mcp.AqaraLightEndpoint
 import mcp.AqaraLightDiscovery
 import mcp.AqaraLightReading
@@ -127,6 +130,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private val mutable = MutableStateFlow(V3LocalHomeState())
     val state = mutable.asStateFlow()
     private var refresh: Job? = null
+    private var sceneProbeJob: Job? = null
+    private var sceneProbeEpoch = 0L
+    private val sceneShape = MutableStateFlow<V3SceneShapeStatus>(V3SceneShapeStatus.Idle)
+    internal val sceneShapeStatus = sceneShape.asStateFlow()
     private var aqaraChange: Job? = null
     private var deepSeekChange: Job? = null
     private var assistantTurn: Job? = null
@@ -201,6 +208,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     fun setForeground(active: Boolean) {
         foreground = active
         if (!active) {
+            closeSceneShape()
             clearLight()
             cancelAssistant()
         }
@@ -605,6 +613,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     private fun changeCredential(provider: String, secret: String?) {
         if (provider == "aqara") {
+            closeSceneShape()
             clearLight()
             lightTargets = emptyMap()
             refresh?.cancel()
@@ -631,8 +640,43 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         if (provider == "aqara") aqaraChange = job else deepSeekChange = job
     }
 
+    internal fun closeSceneShape() {
+        ++sceneProbeEpoch
+        sceneProbeJob?.cancel()
+        sceneProbeJob = null
+        sceneShape.value = V3SceneShapeStatus.Idle
+    }
+
+    internal fun checkSceneShape() {
+        if (!foreground || state.value.aqara != V3CredentialStatus.Verified ||
+            state.value.home.home == null || sceneProbeJob?.isActive == true ||
+            refresh?.isActive == true || aqaraChange?.isActive == true ||
+            voiceState.value.isVoiceRunning() || writeJob?.isCompleted == false
+        ) return
+        val epoch = ++sceneProbeEpoch
+        sceneShape.value = V3SceneShapeStatus.Reading
+        sceneProbeJob = viewModelScope.launch {
+            val result = try {
+                val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
+                ensureActive()
+                if (!foreground || sceneProbeEpoch != epoch) return@launch
+                if (stored is ProviderSecretStore.ReadResult.Available) {
+                    val credentials = McpCredentialProvider { id -> if (id == AqaraMcp.serverId) stored.value else null }
+                    AqaraSceneShapeProbe(SdkMcpSessionFactory(receiveServerEvents = false), credentials).read()
+                } else AqaraSceneShape(SceneReplyShape.UNAVAILABLE)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                AqaraSceneShape(SceneReplyShape.UNAVAILABLE)
+            }
+            ensureActive()
+            if (foreground && sceneProbeEpoch == epoch) sceneShape.value = V3SceneShapeStatus.Report(result)
+        }
+    }
+
     fun refreshAqara() {
         if (refresh?.isActive == true || aqaraChange?.isActive == true) return
+        closeSceneShape()
         clearLight()
         lightTargets = emptyMap()
         refresh = viewModelScope.launch {
@@ -841,6 +885,7 @@ class MainActivity : ComponentActivity() {
                 }
                 val light by model.lightState.collectAsState()
                 val history by model.executionHistory.collectAsState()
+                val sceneShape by model.sceneShapeStatus.collectAsState()
                 var destination by remember { mutableStateOf(V3Destination.Home) }
                 var openedDevice by remember { mutableStateOf<String?>(null) }
                 var openedScenes by remember { mutableStateOf(false) }
@@ -857,6 +902,7 @@ class MainActivity : ComponentActivity() {
                 }
                 val thumb = rememberAsyncImagePainter("file:///android_asset/v3_switch_thumb.svg", imageLoader = loader)
                 val navigate: (V3Destination) -> Unit = { target ->
+                    model.closeSceneShape()
                     model.clearLight()
                     if (destination == V3Destination.Assistant && target != V3Destination.Assistant) {
                         voiceNotice = false
@@ -898,8 +944,11 @@ class MainActivity : ComponentActivity() {
                 when {
                     openedScenes -> V3SceneScreen(
                         state = V3SceneUiState.AwaitingCatalog,
-                        onBack = { openedScenes = false },
+                        onBack = { model.closeSceneShape(); openedScenes = false },
                         onSelectDestination = navigate,
+                        shapeStatus = sceneShape,
+                        shapeEnabled = screen.aqara == V3CredentialStatus.Verified && screen.home.home != null,
+                        onCheckShape = model::checkSceneShape,
                     )
                     destination == V3Destination.Profile -> V3SettingsScreen(
                         uiState = V3SettingsUiState(
