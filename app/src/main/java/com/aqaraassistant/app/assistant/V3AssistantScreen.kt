@@ -78,6 +78,7 @@ data class V3AssistantUiState(
     val voiceEnabled: Boolean = false,
     val microphonePermissionGranted: Boolean = false,
     val voiceSessionActive: Boolean = false,
+    val voiceEndLabel: String = "结束",
     val muted: Boolean = false,
     val textEntryEnabled: Boolean = true,
 )
@@ -100,6 +101,7 @@ fun V3AssistantScreen(
     onSetMuted: (Boolean) -> Unit,
     onSendMessage: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onInterruptVoice: (() -> Unit)? = null,
 ) {
     var keyboardOpen by rememberSaveable { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
@@ -252,7 +254,11 @@ fun V3AssistantScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (state.voiceSessionActive) {
-                    AssistantControl(
+                    if (onInterruptVoice != null) {
+                        if (state.voiceEndLabel == "结束录音") {
+                            AssistantControl("取消", modifier = Modifier.weight(1f), onClick = onInterruptVoice)
+                        }
+                    } else AssistantControl(
                         label = if (microphoneMuted) "取消静音" else "静音",
                         enabled = state.voiceEnabled && state.microphonePermissionGranted,
                         modifier = Modifier.weight(1f).semantics {
@@ -260,7 +266,7 @@ fun V3AssistantScreen(
                         },
                         onClick = { onSetMuted(!microphoneMuted) },
                     )
-                    AssistantControl("结束", modifier = Modifier.weight(1f), onClick = onEndVoice)
+                    AssistantControl(state.voiceEndLabel, modifier = Modifier.weight(1f), onClick = onEndVoice)
                 } else {
                     AssistantControl(
                         label = if (state.voiceEnabled && !state.microphonePermissionGranted) "允许麦克风" else "开始语音",

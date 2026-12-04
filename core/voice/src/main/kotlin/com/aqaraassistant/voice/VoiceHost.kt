@@ -18,8 +18,8 @@ import kotlin.coroutines.coroutineContext
 data class AudioFrame(val bytes: ByteArray)
 
 sealed interface Transcript {
-    data class Interim(val text: String) : Transcript
-    data class Final(val text: String) : Transcript
+    data class Interim(val text: String) : Transcript { override fun toString() = "Transcript.Interim([redacted])" }
+    data class Final(val text: String) : Transcript { override fun toString() = "Transcript.Final([redacted])" }
 }
 
 fun interface StreamingStt {
@@ -47,7 +47,7 @@ fun interface PlaybackOutput {
 }
 
 sealed interface VoiceResolution {
-    data class Reply(val text: String) : VoiceResolution
+    data class Reply(val text: String) : VoiceResolution { override fun toString() = "VoiceResolution.Reply([redacted])" }
 
     /** This is a request description, not proof that a device changed state. */
     data class DeviceRequest(val commandId: String) : VoiceResolution
@@ -78,7 +78,9 @@ data class DeviceSpeech(
 sealed interface VoiceState {
     data object Idle : VoiceState
     sealed interface Turn : VoiceState { val id: Long }
-    data class Listening(override val id: Long, val interim: String? = null) : Turn
+    data class Listening(override val id: Long, val interim: String? = null) : Turn {
+        override fun toString() = "VoiceState.Listening(id=$id, interim=[redacted])"
+    }
     data class Resolving(override val id: Long) : Turn
     data class AwaitingDeviceResult(override val id: Long) : Turn
     data class Speaking(override val id: Long, val outcome: DeviceOutcome?) : Turn

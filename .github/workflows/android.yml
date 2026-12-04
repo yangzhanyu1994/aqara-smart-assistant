@@ -71,7 +71,7 @@ jobs:
           path: apk
       - uses: android-actions/setup-android@v3
         with:
-          packages: 'platform-tools emulator system-images;android-35;google_apis;x86_64'
+          packages: 'platform-tools emulator system-images;android-35;default;x86_64'
       - name: Start Android emulator
         shell: bash
         run: |
@@ -83,7 +83,7 @@ jobs:
           export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
           mkdir -p "$ANDROID_AVD_HOME"
           avd_path="$ANDROID_AVD_HOME/aqara-ci.avd"
-          avdmanager create avd -n aqara-ci -k 'system-images;android-35;google_apis;x86_64' --path "$avd_path" --force <<< no
+          avdmanager create avd -n aqara-ci -k 'system-images;android-35;default;x86_64' --path "$avd_path" --force <<< no
           test -s "$avd_path/config.ini"
           sed -i -E '/^(hw\.lcd\.(width|height|density)|skin\.(name|path)|showDeviceFrame)[[:space:]]*=/d' "$avd_path/config.ini"
           printf '\nhw.lcd.width=390\nhw.lcd.height=860\nhw.lcd.density=160\nskin.name=390x860\nskin.path=_no_skin\nshowDeviceFrame=no\n' >> "$avd_path/config.ini"

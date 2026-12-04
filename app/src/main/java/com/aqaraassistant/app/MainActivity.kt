@@ -1,12 +1,16 @@
 package com.aqaraassistant.app
 
+import android.Manifest
 import android.app.Application
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
@@ -40,6 +44,16 @@ import com.aqaraassistant.app.assistant.V3AssistantMode
 import com.aqaraassistant.app.assistant.V3AssistantScreen
 import com.aqaraassistant.app.assistant.V3AssistantUiState
 import com.aqaraassistant.app.home.*
+import com.aqaraassistant.app.voice.AndroidPcmMicrophone
+import com.aqaraassistant.app.voice.AndroidPcmPlayback
+import com.aqaraassistant.voice.DeviceExecutor
+import com.aqaraassistant.voice.DeviceOutcome
+import com.aqaraassistant.voice.DoubaoRealtimeAsr
+import com.aqaraassistant.voice.DoubaoStreamingTts
+import com.aqaraassistant.voice.VoiceHost
+import com.aqaraassistant.voice.VoiceResolution
+import com.aqaraassistant.voice.VoiceResolver
+import com.aqaraassistant.voice.VoiceState
 import com.aqaraassistant.app.security.ProviderSecretStore
 import com.aqaraassistant.app.settings.V3CredentialStatus
 import com.aqaraassistant.app.settings.V3SettingsScreen
@@ -61,6 +75,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import mcp.AqaraCatalogId
 import mcp.AqaraCatalogLight
 import mcp.AqaraLightPowerController
@@ -106,7 +121,26 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private val lightMutable = MutableStateFlow<V3LightPowerUi?>(null)
     internal val lightState = lightMutable.asStateFlow()
     private var lightTargets = emptyMap<String, LightBinding>()
-    private var foreground = false
+    @Volatile private var foreground = false
+    private val azMicrophone = AndroidPcmMicrophone(application) { foreground }
+    private val azPlayback = AndroidPcmPlayback()
+    private val azVoice = VoiceHost(
+        scope = viewModelScope,
+        stt = DoubaoRealtimeAsr { localSpeechKey(VOICE_STT) },
+        tts = DoubaoStreamingTts(
+            endpoint = DoubaoStreamingTts.OFFICIAL_ENDPOINT,
+            speaker = "zh_female_vv_uranus_bigtts",
+        ) { localSpeechKey(VOICE_TTS) },
+        resolver = VoiceResolver { heard -> VoiceResolution.Reply(resolveVoiceReply(heard)) },
+        executor = DeviceExecutor { DeviceOutcome.REJECTED },
+        output = azPlayback,
+    )
+    internal val voiceState = azVoice.state
+    private val showVoice = MutableStateFlow(false)
+    internal val voiceVisible = showVoice.asStateFlow()
+    private val micFinished = MutableStateFlow(false)
+    internal val voiceInputFinished = micFinished.asStateFlow()
+    private var micTurn: AndroidPcmMicrophone.Turn? = null
     private var lightJob: Job? = null
     private var writeJob: Job? = null
     private var session: LightSession? = null
@@ -131,6 +165,80 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         if (!active) {
             clearLight()
             cancelAssistant()
+        }
+    }
+
+    private suspend fun localSpeechKey(provider: String): String? = withContext(Dispatchers.IO) {
+        (secrets.load(provider) as? ProviderSecretStore.ReadResult.Available)?.value
+    }
+
+    internal fun hasMicrophonePermission(): Boolean =
+        getApplication<Application>().checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+
+    internal fun startVoice() {
+        val current = state.value
+        if (!foreground || !hasMicrophonePermission() || !current.voiceConfigured() ||
+            voiceState.value.isVoiceRunning() || assistantTurn?.isActive == true ||
+            voiceChanges.values.any { it.isActive }
+        ) return
+        val turn = azMicrophone.newTurn()
+        micTurn = turn
+        micFinished.value = false
+        showVoice.value = true
+        mutable.update { it.copy(assistantText = null, assistantHint = null) }
+        azVoice.start(turn.frames)
+    }
+
+    internal fun finishOrInterruptVoice() {
+        if (voiceState.value is VoiceState.Listening && !micFinished.value) {
+            micFinished.value = true
+            micTurn?.finishInput()
+        } else interruptVoice()
+    }
+
+    internal fun interruptVoice() {
+        azVoice.interrupt()
+        micTurn = null
+        micFinished.value = false
+        mutable.update { it.copy(assistantText = null, assistantHint = null) }
+    }
+
+    override fun onCleared() {
+        azVoice.interrupt()
+        azPlayback.close()
+        super.onCleared()
+    }
+
+    private suspend fun resolveVoiceReply(heard: String): String = withTimeout(25_000) {
+        require(heard.length in 1..2000 && !Regex("(?i)sk-[a-z0-9_-]{12,}").containsMatchIn(heard))
+        val key = localSpeechKey("deepseek") ?: error("Voice text provider is not configured")
+        val model = DeepSeekGateway { key }
+        try {
+            val reply = StringBuilder()
+            var complete = false
+            model.stream(LlmRequest(
+                model = "deepseek-flash",
+                messages = listOf(
+                    LlmMessage.System("你是纯对话助手。此语音模式无权查看或操作家居设备，绝不声称已执行任何设备命令。回复简短，适合朗读。"),
+                    LlmMessage.User(heard),
+                ),
+            )).collect { event ->
+                when (event) {
+                    is LlmEvent.TextDelta -> {
+                        val remaining = 1200 - reply.length
+                        if (event.text.length > remaining) error("Voice response exceeds its permitted size")
+                        reply.append(event.text)
+                    }
+                    is LlmEvent.Finished -> complete = true
+                    is LlmEvent.ToolProposed -> error("Tools are not permitted in voice chat")
+                }
+            }
+            coroutineContext.ensureActive()
+            reply.toString().trim().takeIf { complete && it.isNotEmpty() }
+                ?: error("Voice text response was not complete")
+        } finally {
+            model.close()
         }
     }
 
@@ -308,6 +416,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     fun removeVoiceTts() = changeVoiceCredential(VOICE_TTS, null)
 
     private fun changeVoiceCredential(provider: String, secret: String?) {
+        interruptVoice()
+        showVoice.value = false
         voiceChanges[provider]?.cancel()
         voiceChanges[provider] = viewModelScope.launch {
             val status = withContext(Dispatchers.IO) {
@@ -401,7 +511,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     fun sendDeepSeek(input: String) {
         val prompt = input.trim()
-        if (assistantTurn?.isActive == true) return
+        if (assistantTurn?.isActive == true || voiceState.value.isVoiceRunning()) return
+        showVoice.value = false
         if (prompt.isBlank() || prompt.length > 2000 ||
             Regex("(?i)sk-[a-z0-9_-]{12,}").containsMatchIn(prompt)) {
             mutable.update { it.copy(assistantMode = V3AssistantMode.Error, assistantText = null,
@@ -460,6 +571,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     fun cancelAssistant() {
+        interruptVoice()
+        showVoice.value = false
         assistantTurn?.cancel()
         assistantTurn = null
         mutable.update { it.copy(assistantMode = V3AssistantMode.Idle, assistantText = null, assistantHint = null) }
@@ -514,11 +627,23 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 }
 
+private val usableVoiceCredentials = setOf(V3CredentialStatus.SavedLocally, V3CredentialStatus.Verified)
+
+private fun V3LocalHomeState.voiceConfigured(): Boolean =
+    deepSeek in usableVoiceCredentials && voiceStt in usableVoiceCredentials && voiceTts in usableVoiceCredentials
+
+private fun VoiceState.isVoiceRunning(): Boolean = when (this) {
+    is VoiceState.Listening, is VoiceState.Resolving, is VoiceState.Speaking, is VoiceState.AwaitingDeviceResult -> true
+    else -> false
+}
+
 class MainActivity : ComponentActivity() {
     private lateinit var model: V3LocalHomeModel
+    private var microphoneGranted by mutableStateOf(false)
 
     override fun onResume() {
         super.onResume()
+        microphoneGranted = model.hasMicrophonePermission()
         model.setForeground(true)
     }
 
@@ -538,6 +663,14 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 val screen by model.state.collectAsState()
+                val voice by model.voiceState.collectAsState()
+                val voiceVisible by model.voiceVisible.collectAsState()
+                val inputFinished by model.voiceInputFinished.collectAsState()
+                val voiceActive = voiceVisible && voice.isVoiceRunning()
+                var voiceNotice by remember { mutableStateOf(false) }
+                val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+                    microphoneGranted = granted // Never start recording from a permission callback.
+                }
                 val light by model.lightState.collectAsState()
                 var destination by remember { mutableStateOf(V3Destination.Home) }
                 var openedDevice by remember { mutableStateOf<String?>(null) }
@@ -555,9 +688,24 @@ class MainActivity : ComponentActivity() {
                 val thumb = rememberAsyncImagePainter("file:///android_asset/v3_switch_thumb.svg", imageLoader = loader)
                 val navigate: (V3Destination) -> Unit = { target ->
                     model.clearLight()
-                    if (destination == V3Destination.Assistant && target != V3Destination.Assistant) model.cancelAssistant()
+                    if (destination == V3Destination.Assistant && target != V3Destination.Assistant) {
+                        voiceNotice = false
+                        model.cancelAssistant()
+                    }
                     openedDevice = null
                     destination = target
+                }
+                if (voiceNotice && destination == V3Destination.Assistant) {
+                    AlertDialog(
+                        onDismissRequest = { voiceNotice = false },
+                        title = { Text("开始一次云端语音对话？") },
+                        text = { Text("麦克风音频发给豆包识别，转写发给 DeepSeek 生成回复，回复再发给豆包播报。不附带家庭数据，不执行设备操作。退出页面即停止。") },
+                        confirmButton = { TextButton(onClick = {
+                            voiceNotice = false
+                            model.startVoice()
+                        }) { Text("开始录音") } },
+                        dismissButton = { TextButton(onClick = { voiceNotice = false }) { Text("取消") } },
+                    )
                 }
                 val selectedDevice = screen.home.home?.rooms?.flatMap { room ->
                     room.devices.map { room.name to it }
@@ -581,24 +729,45 @@ class MainActivity : ComponentActivity() {
                     )
                     destination == V3Destination.Assistant -> V3AssistantScreen(
                         state = V3AssistantUiState(
-                            mode = screen.assistantMode,
+                            mode = if (!voiceVisible) screen.assistantMode else when (voice) {
+                                is VoiceState.Listening -> if (inputFinished) V3AssistantMode.Processing else V3AssistantMode.Listening
+                                is VoiceState.Resolving, is VoiceState.AwaitingDeviceResult -> V3AssistantMode.Processing
+                                is VoiceState.Speaking -> V3AssistantMode.Speaking
+                                is VoiceState.Failed -> V3AssistantMode.Error
+                                else -> V3AssistantMode.Idle
+                            },
                             connectionLabel = when (screen.deepSeek) {
                                 V3CredentialStatus.Verified -> "DeepSeek 已验证"
                                 V3CredentialStatus.SavedLocally -> "DeepSeek Key 已保存"
                                 else -> "DeepSeek 尚未配置"
                             },
-                            headline = if (screen.assistantMode == V3AssistantMode.Processing) "正在回复" else "智能助手",
-                            detail = screen.assistantText,
-                            statusLabel = screen.assistantHint ?: "仅发送你输入的文字，不附带家庭数据",
-                            textEntryEnabled = screen.assistantMode != V3AssistantMode.Processing &&
-                                screen.deepSeek in setOf(V3CredentialStatus.SavedLocally, V3CredentialStatus.Verified),
+                            headline = if (voiceVisible) null
+                                else if (screen.assistantMode == V3AssistantMode.Processing) "正在回复" else "智能助手",
+                            detail = if (voiceVisible) (voice as? VoiceState.Listening)?.interim else screen.assistantText,
+                            statusLabel = if (!voiceVisible) {
+                                screen.assistantHint ?: "仅发送你输入的文字，不附带家庭数据"
+                            } else when (voice) {
+                                is VoiceState.Interrupted -> "语音已停止"
+                                is VoiceState.NoSpeech -> "没有识别到可用语音"
+                                is VoiceState.Completed -> "已完成本次播报"
+                                is VoiceState.Failed -> "本次语音未完成，请检查权限、服务配置或网络"
+                                is VoiceState.Listening -> if (inputFinished) "正在等待最终转写" else "豆包实时转写"
+                                else -> "不附带家庭数据，不控制设备"
+                            },
+                            voiceEnabled = screen.voiceConfigured() && screen.assistantMode != V3AssistantMode.Processing,
+                            microphonePermissionGranted = microphoneGranted,
+                            voiceSessionActive = voiceActive,
+                            voiceEndLabel = if (voice is VoiceState.Listening && !inputFinished) "结束录音" else "打断",
+                            textEntryEnabled = !voiceActive && screen.assistantMode != V3AssistantMode.Processing &&
+                                screen.deepSeek in usableVoiceCredentials,
                         ),
                         roomBackdrop = backdrop,
                         orb = painterResource(R.drawable.v3_orb),
-                        onStartVoice = {},
-                        onRequestMicrophonePermission = {},
-                        onEndVoice = {},
+                        onStartVoice = { voiceNotice = true },
+                        onRequestMicrophonePermission = { permission.launch(Manifest.permission.RECORD_AUDIO) },
+                        onEndVoice = model::finishOrInterruptVoice,
                         onSetMuted = {},
+                        onInterruptVoice = model::interruptVoice,
                         onSendMessage = model::sendDeepSeek,
                     )
                     selectedDevice?.second?.kind == V3HomeDeviceKind.AirConditioner -> V3ThermostatPanel(
