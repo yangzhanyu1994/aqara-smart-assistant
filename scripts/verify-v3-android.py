@@ -168,12 +168,32 @@ def check_gemini_fixture_selection(profile):
     dialog = wait_for("配置 Gemini", exact=True)
     tap_label(dialog, "Gemini 模型 ID")
     shell("input", "text", "gemini-ci-synthetic")
-    dialog = wait_for("配置 Gemini", exact=True)
+    dialog = wait_for("gemini-ci-synthetic", exact=True)
     require_disabled(dialog, "保存到本机")
     tap_label(dialog, "API Key")
-    shell("input", "text", "fixture_key_not_valid_for_any_service")
-    tap_label(wait_for("配置 Gemini", exact=True), "保存到本机")
-    saved = wait_for("仅文字 · 已保存到本机 · 未验证", exact=True)
+    shell("input", "text", "FixtureKeyNotValidForAnyService")
+    dialog = wait_for("配置 Gemini", exact=True)
+    active = [node for node in matching(dialog, "保存到本机", exact=True)
+              if node.get("enabled") == "true"]
+    if not active:
+        raise SystemExit("Synthetic Gemini input did not enable Save.")
+    # A soft keyboard must not cover where the save action is tapped.
+    ime = shell("dumpsys", "input_method")
+    if re.search(r"\bmInputShown=true\b", ime):
+        shell("input", "keyevent", "4")
+        dialog = wait_for("配置 Gemini", exact=True)
+    tap_label(dialog, "保存到本机")
+    for _ in range(7):
+        saved = snapshot()
+        if matching(saved, "已保存到本机 · 未验证"):
+            break
+        if matching(saved, "凭据暂不可用"):
+            raise SystemExit("Gemini fixture local encrypted write was unavailable.")
+        time.sleep(2)
+    else:
+        raise SystemExit("Gemini fixture did not save: editor_open=" +
+                         str(bool(matching(saved, "配置 Gemini", exact=True))))
+
     if not matching(saved, "当前文字模型：DeepSeek", exact=True):
         raise SystemExit("Saving a Gemini fixture changed the active text provider automatically.")
     tap_label(saved, "切换文字模型为 Gemini")
@@ -186,7 +206,7 @@ def check_gemini_fixture_selection(profile):
     pane = wait_for("当前文字模型：Gemini", exact=True)
     tap_label(pane, "Gemini")
     dialog = wait_for("配置 Gemini", exact=True)
-    if matching(dialog, "gemini-ci-synthetic") or matching(dialog, "fixture_key_not_valid_for_any_service"):
+    if matching(dialog, "gemini-ci-synthetic") or matching(dialog, "FixtureKeyNotValidForAnyService"):
         raise SystemExit("A saved Gemini fixture was unexpectedly echoed in the credential editor.")
     tap_label(dialog, "移除本机凭据")
     tap_label(wait_for("移除 Gemini 凭据？", exact=True), "移除")
