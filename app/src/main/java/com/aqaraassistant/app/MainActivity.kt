@@ -1,6 +1,8 @@
 package com.aqaraassistant.app
 
+import android.app.Application
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -16,6 +18,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,55 +27,255 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
 import coil.ImageLoader
 import coil.compose.rememberAsyncImagePainter
 import coil.decode.SvgDecoder
-import com.aqaraassistant.app.home.V3HomeScreen
-import com.aqaraassistant.app.home.V3HomeUiState
+import com.aqaraassistant.app.home.*
+import com.aqaraassistant.app.security.ProviderSecretStore
+import com.aqaraassistant.app.settings.V3CredentialStatus
+import com.aqaraassistant.app.settings.V3SettingsScreen
+import com.aqaraassistant.app.settings.V3SettingsUiState
 import com.aqaraassistant.designsystem.V3BottomNavigation
 import com.aqaraassistant.designsystem.V3Destination
 import com.aqaraassistant.designsystem.V3Orb
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import mcp.AqaraCatalogProblem
+import mcp.AqaraCatalogResult
+import mcp.AqaraCatalogSnapshot
+import mcp.AqaraHomeCatalog
+import mcp.AqaraMcp
+import mcp.McpCredentialProvider
+import mcp.SdkMcpSessionFactory
 
-/** M2 visual preview. No live services are configured by opening this screen. */
+/** M2 connection path. Secret values never enter UI state or any LLM context. */
+data class V3LocalHomeState(
+    val home: V3HomeUiState = V3HomeUiState(),
+    val aqara: V3CredentialStatus = V3CredentialStatus.NotConfigured,
+    val deepSeek: V3CredentialStatus = V3CredentialStatus.NotConfigured,
+    val connectionHint: String? = null,
+    val loading: Boolean = false,
+) {
+    override fun toString() = "V3LocalHomeState(redacted)"
+}
+
+class V3LocalHomeModel(application: Application) : AndroidViewModel(application) {
+    private val secrets = ProviderSecretStore(application)
+    private val mutable = MutableStateFlow(V3LocalHomeState())
+    val state = mutable.asStateFlow()
+    private var refresh: Job? = null
+    private var aqaraChange: Job? = null
+    private var deepSeekChange: Job? = null
+
+    init {
+        viewModelScope.launch {
+            val initial = withContext(Dispatchers.IO) {
+                credentialStatus(secrets.load("aqara")) to credentialStatus(secrets.load("deepseek"))
+            }
+            mutable.update { current ->
+                if (aqaraChange == null && deepSeekChange == null) current.copy(aqara = initial.first, deepSeek = initial.second)
+                else current
+            }
+        }
+    }
+
+    fun saveAqara(url: String, token: String) {
+        val official = AqaraMcp.config().endpoint.toASCIIString()
+        if (url.trim().removeSuffix("/") != official) {
+            mutable.update { it.copy(connectionHint = "当前只支持 Aqara 官方 MCP 地址；未保存凭证。") }
+            return
+        }
+        changeCredential("aqara", token)
+    }
+
+    fun saveDeepSeek(key: String) = changeCredential("deepseek", key)
+    fun removeAqara() = changeCredential("aqara", null)
+    fun removeDeepSeek() = changeCredential("deepseek", null)
+
+    private fun changeCredential(provider: String, secret: String?) {
+        if (provider == "aqara") {
+            refresh?.cancel()
+            aqaraChange?.cancel()
+            mutable.update { it.copy(home = V3HomeUiState(), loading = false, connectionHint = null) }
+        } else deepSeekChange?.cancel()
+        val job = viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                if (secret == null) secrets.remove(provider) else secrets.save(provider, secret.trim())
+            }
+            val status = when (result) {
+                ProviderSecretStore.WriteResult.Saved -> V3CredentialStatus.SavedLocally
+                ProviderSecretStore.WriteResult.Removed -> V3CredentialStatus.NotConfigured
+                else -> V3CredentialStatus.Unavailable
+            }
+            mutable.update { current ->
+                if (provider == "aqara") current.copy(aqara = status)
+                else current.copy(deepSeek = status)
+            }
+        }
+        if (provider == "aqara") aqaraChange = job else deepSeekChange = job
+    }
+
+    fun refreshAqara() {
+        if (refresh?.isActive == true || aqaraChange?.isActive == true) return
+        refresh = viewModelScope.launch {
+            mutable.update { it.copy(loading = true, connectionHint = "正在只读同步家庭…") }
+            val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
+            if (stored !is ProviderSecretStore.ReadResult.Available) {
+                mutable.update { it.copy(aqara = credentialStatus(stored), loading = false, connectionHint = "请先在本机保存 Aqara Token。") }
+                return@launch
+            }
+            val catalog = AqaraHomeCatalog(
+                factory = SdkMcpSessionFactory(receiveServerEvents = false),
+                credentials = McpCredentialProvider { id -> if (id == AqaraMcp.serverId) stored.value else null },
+            )
+            val result = try {
+                catalog.refresh()
+            } finally {
+                withContext(NonCancellable) { catalog.close() }
+            }
+            mutable.update { old ->
+                when (result) {
+                    is AqaraCatalogResult.Ready -> old.copy(
+                        home = toUiState(result.snapshot),
+                        aqara = V3CredentialStatus.Verified, loading = false,
+                        connectionHint = "家庭已同步。当前尚未读取设备的实时状态。",
+                    )
+                    is AqaraCatalogResult.Unavailable -> old.copy(
+                        home = V3HomeUiState(),
+                        aqara = V3CredentialStatus.Unavailable, loading = false,
+                        connectionHint = if (result.problem == AqaraCatalogProblem.HOME_SELECTION_REQUIRED)
+                            "Aqara 账号尚未选择家庭。请先在 Aqara 中选择，不会自动切换。"
+                        else "暂时无法核实家庭数据；请检查连接后重试。",
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectRoom(id: String) {
+        mutable.update { old ->
+            val home = old.home.home ?: return@update old
+            if (home.rooms.none { it.id == id }) return@update old
+            old.copy(home = old.home.copy(home = home.copy(selectedRoomId = id)))
+        }
+    }
+
+    private fun credentialStatus(result: ProviderSecretStore.ReadResult): V3CredentialStatus = when (result) {
+        is ProviderSecretStore.ReadResult.Available -> V3CredentialStatus.SavedLocally
+        ProviderSecretStore.ReadResult.Missing -> V3CredentialStatus.NotConfigured
+        else -> V3CredentialStatus.Unavailable
+    }
+
+    private fun toUiState(snapshot: AqaraCatalogSnapshot): V3HomeUiState {
+        if (snapshot.homes.isEmpty()) return V3HomeUiState()
+        val rooms = snapshot.rooms.mapIndexed { roomIndex, room ->
+            val devices = snapshot.devices.filter { it.room?.id == room.id }.mapIndexedNotNull { i, device ->
+                val kind = when (device.deviceType.lowercase().filter(Char::isLetterOrDigit)) {
+                    "airconditioner", "airconditioning", "ac" -> V3HomeDeviceKind.AirConditioner
+                    "light", "lightstrip", "lighting" -> V3HomeDeviceKind.Light
+                    "windowcovering", "curtain", "blind" -> V3HomeDeviceKind.Curtain
+                    "outlet", "plug", "socket" -> V3HomeDeviceKind.Outlet
+                    else -> null
+                } ?: return@mapIndexedNotNull null
+                V3HomeDevice(id = "room-$roomIndex-device-$i", kind = kind, name = device.deviceName,
+                    status = "未读取实时状态")
+            }
+            V3HomeRoom(id = "room-$roomIndex", name = room.name, devices = devices)
+        }
+        return V3HomeUiState(home = V3HomeSummary(
+            name = snapshot.currentHome?.name ?: "Aqara 家庭",
+            rooms = rooms,
+            selectedRoomId = rooms.firstOrNull()?.id,
+        ))
+    }
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val model = ViewModelProvider(this)[V3LocalHomeModel::class.java]
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
+                val screen by model.state.collectAsState()
                 var destination by remember { mutableStateOf(V3Destination.Home) }
+                var openedDevice by remember { mutableStateOf<String?>(null) }
                 val context = LocalContext.current.applicationContext
                 val loader = remember(context) {
                     ImageLoader.Builder(context).components { add(SvgDecoder.Factory()) }.build()
                 }
                 DisposableEffect(loader) { onDispose { loader.shutdown() } }
+                val protect = destination == V3Destination.Profile || screen.home.home != null
+                DisposableEffect(protect) {
+                    if (protect) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+                }
                 val thumb = rememberAsyncImagePainter("file:///android_asset/v3_switch_thumb.svg", imageLoader = loader)
-                if (destination == V3Destination.Home) {
-                    V3HomeScreen(
-                        uiState = V3HomeUiState(),
-                        toggleThumb = thumb,
-                        onSelectRoom = {},
-                        onToggleDevice = { _, _ -> },
-                        onSelectDestination = { destination = it },
+                val navigate: (V3Destination) -> Unit = { openedDevice = null; destination = it }
+                val selectedDevice = screen.home.home?.rooms?.flatMap { room ->
+                    room.devices.map { room.name to it }
+                }?.singleOrNull { it.second.id == openedDevice }
+                val backdrop = painterResource(R.drawable.v3_room)
+                when {
+                    destination == V3Destination.Profile -> V3SettingsScreen(
+                        uiState = V3SettingsUiState(
+                            homeLabel = screen.home.home?.name,
+                            aqara = screen.aqara, deepSeek = screen.deepSeek,
+                            aqaraToolsVerified = screen.aqara == V3CredentialStatus.Verified
+                        ),
+                        onSelectDestination = navigate,
+                        onSaveAqara = model::saveAqara, onRemoveAqara = model::removeAqara,
+                        onSaveDeepSeek = model::saveDeepSeek, onRemoveDeepSeek = model::removeDeepSeek,
+                        onTestAqara = if (screen.loading) null else model::refreshAqara,
                     )
-                } else {
-                    Column(
+                    destination == V3Destination.Assistant -> Column(
                         Modifier.fillMaxSize().background(Color(0xFF10151B)).safeDrawingPadding().padding(20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         Spacer(Modifier.weight(1f))
-                        if (destination == V3Destination.Assistant) V3Orb()
-                        Text(if (destination == V3Destination.Assistant) "AI 服务尚未连接" else "配置入口尚未接入")
+                        V3Orb()
+                        Text("AI 对话与语音服务尚未接入")
                         Spacer(Modifier.weight(1f))
-                        V3BottomNavigation(
-                            selected = destination,
-                            onSelect = { destination = it },
-                            icon = {},
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        V3BottomNavigation(selected = destination, onSelect = navigate, icon = {}, modifier = Modifier.fillMaxWidth())
                     }
+                    selectedDevice?.second?.kind == V3HomeDeviceKind.AirConditioner -> V3ThermostatPanel(
+                        assets = V3ThermostatAssets(
+                            background = backdrop,
+                            ring = rememberAsyncImagePainter("file:///android_asset/thermostat_ring.svg", imageLoader = loader),
+                            activeTick = rememberAsyncImagePainter("file:///android_asset/thermostat_tick_active.svg", imageLoader = loader),
+                            inactiveTick = rememberAsyncImagePainter("file:///android_asset/thermostat_tick_inactive.svg", imageLoader = loader),
+                        ), onBack = { openedDevice = null }, onNavigate = navigate
+                    )
+                    selectedDevice?.second?.kind == V3HomeDeviceKind.Light -> V3LightPanel(
+                        assets = V3LightAssets(
+                            background = backdrop, lamp = painterResource(R.drawable.v3_pendant),
+                            brightnessThumb = rememberAsyncImagePainter("file:///android_asset/brightness_thumb.svg", imageLoader = loader),
+                            spectrumThumb = rememberAsyncImagePainter("file:///android_asset/spectrum_thumb.svg", imageLoader = loader),
+                        ), onBack = { openedDevice = null }, onNavigate = navigate,
+                        state = V3LightState(roomName = selectedDevice.first, name = selectedDevice.second.name),
+                    )
+                    selectedDevice?.second?.kind == V3HomeDeviceKind.Curtain -> V3CurtainPanel(
+                        background = backdrop, onBack = { openedDevice = null }, onNavigate = navigate,
+                        state = V3CurtainState(name = selectedDevice.second.name),
+                    )
+                    else -> V3HomeScreen(
+                        uiState = screen.home, toggleThumb = thumb,
+                        onSelectRoom = model::selectRoom, onToggleDevice = { _, _ -> },
+                        onSelectDestination = navigate, onOpenDevice = { openedDevice = it },
+                    )
                 }
             }
         }

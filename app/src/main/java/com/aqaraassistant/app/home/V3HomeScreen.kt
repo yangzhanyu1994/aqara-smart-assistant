@@ -118,6 +118,7 @@ fun V3HomeScreen(
     onSelectDestination: (V3Destination) -> Unit,
     modifier: Modifier = Modifier,
     highContrast: Boolean = false,
+    onOpenDevice: (String) -> Unit = {},
 ) {
     val home = uiState.home
     val room = home?.rooms?.firstOrNull { it.id == home.selectedRoomId }
@@ -173,7 +174,7 @@ fun V3HomeScreen(
                     Spacer(Modifier.height(23.dp))
                     V3Text("常用设备", 20, 28)
                     Spacer(Modifier.height(13.dp))
-                    DeviceGrid(room?.devices.orEmpty(), toggleThumb, onToggleDevice, highContrast)
+                    DeviceGrid(room?.devices.orEmpty(), toggleThumb, onToggleDevice, onOpenDevice, highContrast)
                     Spacer(Modifier.height(18.dp))
                     AssistantEntry(highContrast) { onSelectDestination(V3Destination.Assistant) }
                 }
@@ -268,6 +269,7 @@ private fun DeviceGrid(
     devices: List<V3HomeDevice>,
     thumb: Painter,
     onToggleDevice: (String, Boolean) -> Unit,
+    onOpenDevice: (String) -> Unit,
     highContrast: Boolean,
 ) {
     // Reserve the four slots from Figma; a category without a device never presents a live switch.
@@ -276,7 +278,8 @@ private fun DeviceGrid(
         slots.chunked(2).forEach { pair ->
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 pair.forEach { (kind, device) ->
-                    DeviceCard(kind, device, thumb, onToggleDevice, highContrast, Modifier.weight(1f))
+                    DeviceCard(kind, device, thumb, onToggleDevice, highContrast,
+                        Modifier.weight(1f).then(if (device == null) Modifier else Modifier.clickable { onOpenDevice(device.id) }))
                 }
             }
         }
