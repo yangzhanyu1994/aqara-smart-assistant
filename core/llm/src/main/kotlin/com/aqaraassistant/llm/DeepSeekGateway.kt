@@ -196,7 +196,7 @@ private fun encode(request: LlmRequest): String {
     return payload.toString().also { if (it.encodeToByteArray().size > MAX_REQUEST) badRequest() }
 }
 
-private suspend fun readEvents(channel: ByteReadChannel, consume: suspend (String) -> Boolean) {
+internal suspend fun readEvents(channel: ByteReadChannel, consume: suspend (String) -> Boolean) {
     var total = 0
     var lines = 0
     val data = StringBuilder()
@@ -232,7 +232,7 @@ private suspend fun readEvents(channel: ByteReadChannel, consume: suspend (Strin
 }
 
 /** Bound nesting before delegating to the JSON parser; braces inside quoted strings do not count. */
-private fun parseObject(raw: String): JsonObject {
+internal fun parseObject(raw: String): JsonObject {
     var depth = 0
     var quoted = false
     var escaped = false
