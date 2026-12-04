@@ -46,6 +46,8 @@ import com.aqaraassistant.app.assistant.V3AssistantUiState
 import com.aqaraassistant.app.home.*
 import com.aqaraassistant.app.voice.AndroidPcmMicrophone
 import com.aqaraassistant.app.voice.AndroidPcmPlayback
+import com.aqaraassistant.app.voice.VoiceStartDecision
+import com.aqaraassistant.app.voice.decideVoiceStart
 import com.aqaraassistant.voice.DeviceExecutor
 import com.aqaraassistant.voice.DeviceOutcome
 import com.aqaraassistant.voice.DoubaoRealtimeAsr
@@ -141,6 +143,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private val micFinished = MutableStateFlow(false)
     internal val voiceInputFinished = micFinished.asStateFlow()
     private var micTurn: AndroidPcmMicrophone.Turn? = null
+    private var voicePrepare: Job? = null
+    private var voiceStartEpoch = 0L
+    private val preparingVoice = MutableStateFlow(false)
+    internal val voicePreparing = preparingVoice.asStateFlow()
     private var lightJob: Job? = null
     private var writeJob: Job? = null
     private var session: LightSession? = null
@@ -176,18 +182,43 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         getApplication<Application>().checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
 
-    internal fun startVoice() {
-        val current = state.value
-        if (!foreground || !hasMicrophonePermission() || !current.voiceConfigured() ||
-            voiceState.value.isVoiceRunning() || assistantTurn?.isActive == true ||
-            voiceChanges.values.any { it.isActive }
-        ) return
-        val turn = azMicrophone.newTurn()
-        micTurn = turn
-        micFinished.value = false
-        showVoice.value = true
-        mutable.update { it.copy(assistantText = null, assistantHint = null) }
-        azVoice.start(turn.frames)
+    private fun voiceStartDecision(confirmed: Boolean, checkPreparing: Boolean): VoiceStartDecision =
+        decideVoiceStart(
+            confirmed = confirmed,
+            foreground = foreground,
+            micPermission = hasMicrophonePermission(),
+            keyConfiguration = state.value.voiceConfigured(),
+            busy = voiceState.value.isVoiceRunning() || assistantTurn?.isActive == true ||
+                voiceChanges.values.any { it.isActive } || (checkPreparing && voicePrepare?.isActive == true),
+        )
+
+    internal fun startVoice(confirmed: Boolean) {
+        if (voiceStartDecision(confirmed, checkPreparing = true) != VoiceStartDecision.Ready) return
+        val epoch = ++voiceStartEpoch
+        preparingVoice.value = true
+        voicePrepare = viewModelScope.launch {
+            try {
+                val credentialsAvailable = listOf(VOICE_STT, VOICE_TTS, "deepseek")
+                    .all { provider -> !localSpeechKey(provider).isNullOrBlank() }
+                ensureActive()
+                if (voiceStartEpoch != epoch ||
+                    voiceStartDecision(confirmed, checkPreparing = false) != VoiceStartDecision.Ready
+                ) return@launch
+                if (!credentialsAvailable) {
+                    showVoice.value = false
+                    mutable.update { it.copy(assistantHint = "本机语音凭证不可用，请到「我的」检查配置。") }
+                    return@launch
+                }
+                val turn = azMicrophone.newTurn()
+                micTurn = turn
+                micFinished.value = false
+                showVoice.value = true
+                mutable.update { it.copy(assistantText = null, assistantHint = null) }
+                azVoice.start(turn.frames)
+            } finally {
+                if (voiceStartEpoch == epoch) preparingVoice.value = false
+            }
+        }
     }
 
     internal fun finishOrInterruptVoice() {
@@ -198,6 +229,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     internal fun interruptVoice() {
+        ++voiceStartEpoch
+        voicePrepare?.cancel()
+        voicePrepare = null
+        preparingVoice.value = false
         azVoice.interrupt()
         micTurn = null
         micFinished.value = false
@@ -511,7 +546,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     fun sendDeepSeek(input: String) {
         val prompt = input.trim()
-        if (assistantTurn?.isActive == true || voiceState.value.isVoiceRunning()) return
+        if (assistantTurn?.isActive == true || voiceState.value.isVoiceRunning() || voicePrepare?.isActive == true) return
         showVoice.value = false
         if (prompt.isBlank() || prompt.length > 2000 ||
             Regex("(?i)sk-[a-z0-9_-]{12,}").containsMatchIn(prompt)) {
@@ -666,6 +701,7 @@ class MainActivity : ComponentActivity() {
                 val voice by model.voiceState.collectAsState()
                 val voiceVisible by model.voiceVisible.collectAsState()
                 val inputFinished by model.voiceInputFinished.collectAsState()
+                val voicePreparing by model.voicePreparing.collectAsState()
                 val voiceActive = voiceVisible && voice.isVoiceRunning()
                 var voiceNotice by remember { mutableStateOf(false) }
                 val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -702,7 +738,7 @@ class MainActivity : ComponentActivity() {
                         text = { Text("麦克风音频发给豆包识别，转写发给 DeepSeek 生成回复，回复再发给豆包播报。不附带家庭数据，不执行设备操作。退出页面即停止。") },
                         confirmButton = { TextButton(onClick = {
                             voiceNotice = false
-                            model.startVoice()
+                            model.startVoice(confirmed = true)
                         }) { Text("开始录音") } },
                         dismissButton = { TextButton(onClick = { voiceNotice = false }) { Text("取消") } },
                     )
@@ -744,7 +780,9 @@ class MainActivity : ComponentActivity() {
                             headline = if (voiceVisible) null
                                 else if (screen.assistantMode == V3AssistantMode.Processing) "正在回复" else "智能助手",
                             detail = if (voiceVisible) (voice as? VoiceState.Listening)?.interim else screen.assistantText,
-                            statusLabel = if (!voiceVisible) {
+                            statusLabel = if (voicePreparing) {
+                                "正在核对本机语音配置"
+                            } else if (!voiceVisible) {
                                 screen.assistantHint ?: "仅发送你输入的文字，不附带家庭数据"
                             } else when (voice) {
                                 is VoiceState.Interrupted -> "语音已停止"
@@ -754,11 +792,12 @@ class MainActivity : ComponentActivity() {
                                 is VoiceState.Listening -> if (inputFinished) "正在等待最终转写" else "豆包实时转写"
                                 else -> "不附带家庭数据，不控制设备"
                             },
-                            voiceEnabled = screen.voiceConfigured() && screen.assistantMode != V3AssistantMode.Processing,
+                            voiceEnabled = !voicePreparing && screen.voiceConfigured() &&
+                                screen.assistantMode != V3AssistantMode.Processing,
                             microphonePermissionGranted = microphoneGranted,
                             voiceSessionActive = voiceActive,
                             voiceEndLabel = if (voice is VoiceState.Listening && !inputFinished) "结束录音" else "打断",
-                            textEntryEnabled = !voiceActive && screen.assistantMode != V3AssistantMode.Processing &&
+                            textEntryEnabled = !voiceActive && !voicePreparing && screen.assistantMode != V3AssistantMode.Processing &&
                                 screen.deepSeek in usableVoiceCredentials,
                         ),
                         roomBackdrop = backdrop,
