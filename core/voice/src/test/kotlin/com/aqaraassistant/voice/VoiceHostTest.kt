@@ -151,6 +151,37 @@ class VoiceHostTest {
     }
 
     @Test
+    fun ordinaryStreamingReplySpeaksBeforeModelFinishAndCancelsWithTurn() = runTest {
+        val prompts = mutableListOf<String>()
+        val output = Output()
+        var cancelled = false
+        val host = VoiceHost(
+            this, recognized,
+            VoiceResolver { VoiceResolution.StreamingReply(flow {
+                try {
+                    emit("第一句。")
+                    awaitCancellation()
+                } finally {
+                    cancelled = true
+                }
+            }) },
+            DeviceExecutor { error("ordinary conversation must not execute a tool") },
+            StreamingTts { prompts.add(it); flowOf(frame) },
+            output,
+        )
+        val id = host.start(emptyFlow())
+        runCurrent()
+        assertEquals(listOf("第一句。"), prompts)
+        assertEquals(1, output.sinks.single().enqueued)
+        assertEquals(VoiceState.Speaking(id, null), host.state.value)
+        host.interrupt()
+        runCurrent()
+        assertTrue(cancelled)
+        assertTrue(output.sinks.single().aborted)
+        assertEquals(VoiceState.Interrupted(id), host.state.value)
+    }
+
+    @Test
     fun interruptListeningCancelsRecognition() = runTest {
         var closed = false
         val host = VoiceHost(

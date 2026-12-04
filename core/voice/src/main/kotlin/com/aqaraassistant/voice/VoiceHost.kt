@@ -9,7 +9,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import kotlin.coroutines.coroutineContext
@@ -48,6 +50,11 @@ fun interface PlaybackOutput {
 
 sealed interface VoiceResolution {
     data class Reply(val text: String) : VoiceResolution { override fun toString() = "VoiceResolution.Reply([redacted])" }
+
+    /** Ordinary dialogue only; never use unconfirmed tool or device results here. */
+    class StreamingReply(val sentences: Flow<String>) : VoiceResolution {
+        override fun toString() = "VoiceResolution.StreamingReply([redacted])"
+    }
 
     /** This is a request description, not proof that a device changed state. */
     data class DeviceRequest(val commandId: String) : VoiceResolution
@@ -182,8 +189,9 @@ class VoiceHost(
             phase = VoiceState.Phase.RESOLUTION
             if (!transition(turn, VoiceState.Resolving(turn.id))) return
             val resolution = resolver.resolve(transcript)
-            val reply = when (resolution) {
-                is VoiceResolution.Reply -> resolution.text
+            val replies = when (resolution) {
+                is VoiceResolution.Reply -> flowOf(resolution.text)
+                is VoiceResolution.StreamingReply -> resolution.sentences.buffer(1)
                 is VoiceResolution.DeviceRequest -> {
                     if (!transition(turn, VoiceState.AwaitingDeviceResult(turn.id))) return
                     coroutineContext.ensureActive()
@@ -195,30 +203,38 @@ class VoiceHost(
                         DeviceOutcome.UNKNOWN
                     }
                     outcome = reported
-                    when (reported) {
+                    flowOf(when (reported) {
                         DeviceOutcome.CONFIRMED -> deviceSpeech.confirmed
                         DeviceOutcome.REJECTED -> deviceSpeech.rejected
                         DeviceOutcome.UNKNOWN -> deviceSpeech.unknown
-                    }
+                    })
                 }
             }
 
-            phase = VoiceState.Phase.PLAYBACK
-            val sink = synchronized(lock) {
-                if (active !== turn || !turn.job.isActive) return
-                output.open().also {
-                    turn.playback = it
-                    mutableState.value = VoiceState.Speaking(turn.id, outcome)
-                }
-            }
-            tts.synthesize(reply).collect { frame ->
-                synchronized(lock) {
-                    if (active !== turn || turn.playback !== sink || !turn.job.isActive) {
+            var playback: PlaybackOutput.Session? = null
+            replies.collect { reply ->
+                check(reply.isNotBlank())
+                phase = VoiceState.Phase.PLAYBACK
+                val sink = playback ?: synchronized(lock) {
+                    if (active !== turn || !turn.job.isActive) {
                         throw CancellationException("Playback turn no longer active")
                     }
-                    sink.enqueue(frame)
+                    output.open().also {
+                        turn.playback = it
+                        playback = it
+                        mutableState.value = VoiceState.Speaking(turn.id, outcome)
+                    }
+                }
+                tts.synthesize(reply).collect { frame ->
+                    synchronized(lock) {
+                        if (active !== turn || turn.playback !== sink || !turn.job.isActive) {
+                            throw CancellationException("Playback turn no longer active")
+                        }
+                        sink.enqueue(frame)
+                    }
                 }
             }
+            val sink = checkNotNull(playback) { "No completed speech segment" }
             coroutineContext.ensureActive()
             sink.drain()
             coroutineContext.ensureActive()

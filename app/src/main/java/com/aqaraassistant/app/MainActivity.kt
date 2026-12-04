@@ -53,6 +53,7 @@ import com.aqaraassistant.voice.DeviceExecutor
 import com.aqaraassistant.voice.DeviceOutcome
 import com.aqaraassistant.voice.DoubaoRealtimeAsr
 import com.aqaraassistant.voice.DoubaoStreamingTts
+import com.aqaraassistant.voice.SpokenSentenceBuffer
 import com.aqaraassistant.voice.VoiceHost
 import com.aqaraassistant.voice.VoiceResolution
 import com.aqaraassistant.voice.VoiceResolver
@@ -90,6 +91,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -300,7 +302,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         coroutineContext.ensureActive()
         val requested = heard.removePrefix("请")
         val isLightCommand = requested.startsWith("打开") || requested.startsWith("关闭")
-        if (!isLightCommand) return VoiceResolution.Reply(resolveVoiceReply(heard))
+        if (!isLightCommand) return VoiceResolution.StreamingReply(streamVoiceReply(heard))
         // Only the final transcript is examined together with local catalog names. No tool,
         // household data, or recognized local command is passed to the language model.
         val candidates = lightTargets.mapNotNull { (key, binding) ->
@@ -379,35 +381,34 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private suspend fun resolveVoiceReply(heard: String): String = withTimeout(25_000) {
-        require(heard.length in 1..2000 && !Regex("(?i)sk-[a-z0-9_-]{12,}").containsMatchIn(heard))
-        val key = localSpeechKey("deepseek") ?: error("Voice text provider is not configured")
-        val model = DeepSeekGateway { key }
-        try {
-            val reply = StringBuilder()
-            var complete = false
-            model.stream(LlmRequest(
-                model = "deepseek-flash",
-                messages = listOf(
-                    LlmMessage.System("你是纯对话助手。此语音模式无权查看或操作家居设备，绝不声称已执行任何设备命令。回复简短，适合朗读。"),
-                    LlmMessage.User(heard),
-                ),
-            )).collect { event ->
-                when (event) {
-                    is LlmEvent.TextDelta -> {
-                        val remaining = 1200 - reply.length
-                        if (event.text.length > remaining) error("Voice response exceeds its permitted size")
-                        reply.append(event.text)
+    private fun streamVoiceReply(heard: String) = channelFlow {
+        withTimeout(25_000) {
+            require(heard.length in 1..2000 && !Regex("(?i)sk-[a-z0-9_-]{12,}").containsMatchIn(heard))
+            val key = localSpeechKey("deepseek") ?: error("Voice text provider is not configured")
+            val model = DeepSeekGateway { key }
+            try {
+                val reply = SpokenSentenceBuffer()
+                var complete = false
+                model.stream(LlmRequest(
+                    model = "deepseek-flash",
+                    messages = listOf(
+                        LlmMessage.System("你是纯对话助手。此语音模式无权查看或操作家居设备，绝不声称已执行任何设备命令。回复简短，适合朗读。"),
+                        LlmMessage.User(heard),
+                    ),
+                )).collect { event ->
+                    check(!complete) { "Unexpected voice data after completion" }
+                    when (event) {
+                        is LlmEvent.TextDelta -> for (sentence in reply.add(event.text)) send(sentence)
+                        is LlmEvent.Finished -> complete = true
+                        is LlmEvent.ToolProposed -> error("Tools are not permitted in voice chat")
                     }
-                    is LlmEvent.Finished -> complete = true
-                    is LlmEvent.ToolProposed -> error("Tools are not permitted in voice chat")
                 }
+                coroutineContext.ensureActive()
+                check(complete) { "Voice text response was not complete" }
+                for (sentence in reply.finish()) send(sentence)
+            } finally {
+                model.close()
             }
-            coroutineContext.ensureActive()
-            reply.toString().trim().takeIf { complete && it.isNotEmpty() }
-                ?: error("Voice text response was not complete")
-        } finally {
-            model.close()
         }
     }
 
