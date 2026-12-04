@@ -44,11 +44,18 @@ jobs:
             app/build/reports/tests/testDebugUnitTest/
           if-no-files-found: error
           retention-days: 14
-      - name: Build Debug APK
-        run: ./gradlew --no-daemon :app:assembleDebug --stacktrace
+      - name: Build APK for this branch
+        run: |
+          variant=Debug
+          if [[ "$GITHUB_REF" == "refs/heads/integration/handset-feature-batch" ]]; then variant=Preview; fi
+          ./gradlew --no-daemon ":app:assemble${variant}" --stacktrace
       - name: Verify APK signature
-        run: '"${ANDROID_HOME}/build-tools/35.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk'
+        run: |
+          variant=debug
+          if [[ "$GITHUB_REF" == "refs/heads/integration/handset-feature-batch" ]]; then variant=preview; fi
+          "${ANDROID_HOME}/build-tools/35.0.0/apksigner" verify --verbose "app/build/outputs/apk/$variant/app-$variant.apk"
       - name: Upload Debug APK
+        if: ${{ !(github.ref == 'refs/heads/integration/handset-feature-batch') }}
         uses: actions/upload-artifact@v4
         with:
           name: aqara-smart-assistant-debug
@@ -56,10 +63,21 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Upload V3 Preview APK
+        if: ${{ github.ref == 'refs/heads/integration/handset-feature-batch' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: aqara-smart-assistant-v3-preview
+          path: app/build/outputs/apk/preview/app-preview.apk
+          if-no-files-found: error
+          retention-days: 14
+
   emulator-smoke:
     name: Android 35 emulator launch
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/m1/') || startsWith(github.head_ref, 'm1/') || startsWith(github.ref, 'refs/heads/m2/') || startsWith(github.head_ref, 'm2/') || github.ref == 'refs/heads/prep/m3-on-v3' || github.ref == 'refs/heads/prep/m4-voice-v3' || github.ref == 'refs/heads/integration/v3-voice-offline' || github.ref == 'refs/heads/integration/handset-acceptance' || github.ref == 'refs/heads/prep/gemini-text-selection' || github.ref == 'refs/heads/integration/handset-feature-batch'
     needs: build
+    env:
+      AQARA_TEST_PACKAGE: ${{ (github.ref == 'refs/heads/integration/handset-feature-batch') && 'com.aqaraassistant.app.v3preview' || 'com.aqaraassistant.app.m1check' }}
     runs-on: ubuntu-latest
     timeout-minutes: 18
     steps:
@@ -68,7 +86,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: aqara-smart-assistant-debug
+          name: ${{ (github.ref == 'refs/heads/integration/handset-feature-batch') && 'aqara-smart-assistant-v3-preview' || 'aqara-smart-assistant-debug' }}
           path: apk
       - uses: android-actions/setup-android@v3
         with:
@@ -114,6 +132,7 @@ jobs:
           echo 'Android emulator boot did not complete'
           exit 1
       - name: Install and launch the protected diagnostic screen
+        if: ${{ !(github.ref == 'refs/heads/integration/handset-feature-batch') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -131,17 +150,33 @@ jobs:
           if adb logcat --pid="$pid" -d -v brief | grep -F 'FATAL EXCEPTION'; then exit 1; fi
           echo 'Emulator verified APK installation and activity launch; no credentials or device actions used.'
 
+      - name: Install V3 Preview and verify only its desktop launcher is present
+        if: ${{ github.ref == 'refs/heads/integration/handset-feature-batch' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          adb shell input keyevent 82
+          adb install apk/app-preview.apk
+          mapfile -t activities < <(adb shell cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$AQARA_TEST_PACKAGE" | tr -d '\r' | grep -F "$AQARA_TEST_PACKAGE/")
+          test "${#activities[@]}" -eq 1
+          [[ "${activities[0]}" =~ MainActivity$ ]]
+          if adb shell dumpsys package "$AQARA_TEST_PACKAGE" | grep -F AqaraMcpSmokeActivity; then exit 1; fi
+
       - name: Verify normal V3 home startup without credentials
         shell: bash
         run: |
           set -euo pipefail
-          package=com.aqaraassistant.app.m1check
+          package="$AQARA_TEST_PACKAGE"
           adb shell am force-stop "$package"
           adb shell settings put global window_animation_scale 0
           adb shell settings put global transition_animation_scale 0
           adb shell settings put global animator_duration_scale 0
           adb logcat -c
-          adb shell am start -W -n "$package/com.aqaraassistant.app.MainActivity" | tee "$RUNNER_TEMP/aqara-v3-launch.log"
+          if [[ "$package" == "com.aqaraassistant.app.v3preview" ]]; then
+            adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$package" | tee "$RUNNER_TEMP/aqara-v3-launch.log"
+          else
+            adb shell am start -W -n "$package/com.aqaraassistant.app.MainActivity" | tee "$RUNNER_TEMP/aqara-v3-launch.log"
+          fi
           grep -F 'Status: ok' "$RUNNER_TEMP/aqara-v3-launch.log"
           adb shell dumpsys activity activities | grep -E '(mResumedActivity|topResumedActivity).*MainActivity'
           python3 scripts/verify-v3-android.py --cold-start-only

@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 SERIAL = "emulator-5554"
-PACKAGE = "com.aqaraassistant.app.m1check"
+PACKAGE = os.environ.get("AQARA_TEST_PACKAGE", "com.aqaraassistant.app.m1check")
 REMOTE = "/sdcard/aqara-navigation-ci.xml"
 PICKERS = frozenset({"com.android.documentsui", "com.google.android.documentsui"})
 
