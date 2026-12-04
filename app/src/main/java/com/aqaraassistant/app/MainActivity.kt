@@ -70,6 +70,7 @@ import com.aqaraassistant.llm.LocalDeviceKind
 import com.aqaraassistant.llm.LocalDeviceTarget
 import com.aqaraassistant.llm.LocalLightPower
 import com.aqaraassistant.app.voice.VoiceLightConsent
+import com.aqaraassistant.app.voice.voiceStatusForDisplay
 import com.aqaraassistant.app.voice.runVoiceLightWithReadback
 import com.aqaraassistant.llm.LlmEvent
 import com.aqaraassistant.llm.LlmException
@@ -936,15 +937,7 @@ class MainActivity : ComponentActivity() {
                                 "正在核对本机语音配置"
                             } else if (!voiceVisible) {
                                 screen.assistantHint ?: "仅发送你输入的文字，不附带家庭数据"
-                            } else when (voice) {
-                                is VoiceState.Interrupted -> "语音已停止"
-                                is VoiceState.NoSpeech -> "没有识别到可用语音"
-                                is VoiceState.Completed -> "已完成本次播报"
-                                is VoiceState.Failed -> "本次语音未完成，请检查权限、服务配置或网络"
-                                is VoiceState.Listening -> if (inputFinished) "正在等待最终转写" else "豆包实时转写"
-                                is VoiceState.AwaitingDeviceResult -> "灯具操作需确认；结果以独立读取为准"
-                                else -> "不附带家庭数据"
-                            },
+                            } else voiceStatusForDisplay(voice, inputFinished),
                             voiceEnabled = !voicePreparing && screen.voiceConfigured() &&
                                 screen.assistantMode != V3AssistantMode.Processing,
                             microphonePermissionGranted = microphoneGranted,
