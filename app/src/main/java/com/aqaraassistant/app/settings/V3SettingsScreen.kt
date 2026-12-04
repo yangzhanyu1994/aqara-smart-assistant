@@ -1,8 +1,11 @@
 package com.aqaraassistant.app.settings
 
+import android.net.Uri
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -37,6 +40,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,6 +68,12 @@ import com.aqaraassistant.app.R
 import com.aqaraassistant.designsystem.V3Destination
 import com.aqaraassistant.designsystem.V3Glass
 import host.LocalExecutionEntry
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import skills.LocalSkillCatalog
+import skills.LocalSkillImportResult
 import host.LocalExecutionStatus
 import java.net.URI
 import java.time.ZoneId
@@ -93,6 +103,7 @@ private enum class Pane(val title: String, val subtitle: String) {
     HomeConnection("家庭连接", "MCP 服务与设备工具"),
     Voice("声音", "让对话更自然"),
     Execution("执行记录", "真实设备反馈 · 仅本次会话"),
+    Skills("本地技能", "只读目录 · 本次设置会话"),
 }
 
 private enum class Provider(val label: String) {
@@ -122,6 +133,34 @@ fun V3SettingsScreen(
 ) {
     var pane by remember { mutableStateOf(Pane.Profile) }
     var editor by remember { mutableStateOf<Provider?>(null) }
+    var skills by remember { mutableStateOf(LocalSkillCatalog()) }
+    var skillNotice by remember { mutableStateOf<String?>(null) }
+    var skillImporting by remember { mutableStateOf(false) }
+    val skillContext = LocalContext.current.applicationContext
+    val skillScope = rememberCoroutineScope()
+    val skillPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && !skillImporting) {
+            skillImporting = true
+            skillNotice = null
+            val previous = skills
+            skillScope.launch {
+                try {
+                    when (val imported = withContext(Dispatchers.IO) { readSkillDocument(skillContext, uri, previous) }) {
+                        is LocalSkillImportResult.Added -> {
+                            skills = imported.catalog
+                            skillNotice = "已加入只读目录，未执行技能。"
+                        }
+                        LocalSkillImportResult.Duplicate -> skillNotice = "此文档已加入目录。"
+                        LocalSkillImportResult.Conflict -> skillNotice = "相同名称和版本已有不同文档，未覆盖。"
+                        LocalSkillImportResult.Full -> skillNotice = "本次目录已达到上限。"
+                        LocalSkillImportResult.Invalid -> skillNotice = "请选择符合格式的 UTF-8 SKILL.md（最多 32 KB）。"
+                    }
+                } finally {
+                    skillImporting = false
+                }
+            }
+        }
+    }
     val onBack: () -> Unit = {
         editor = null
         if (pane == Pane.Profile) onSelectDestination(V3Destination.Home) else pane = Pane.Profile
@@ -168,6 +207,7 @@ fun V3SettingsScreen(
                                 SettingRow("声音与语音识别", "豆包 TTS · 流式 STT") { pane = Pane.Voice }
                                 SettingRow("权限与安全", "敏感操作确认 · 设置暂不可用")
                                 SettingRow("执行记录", "手动设备操作 · 仅本次会话") { pane = Pane.Execution }
+                                SettingRow("本地技能", "导入 SKILL.md · 不执行脚本") { pane = Pane.Skills }
                             }
                             Pane.Models -> {
                                 SettingRow("DeepSeek", "默认模型 · ${uiState.deepSeek.label}") { editor = Provider.DeepSeek }
@@ -187,6 +227,9 @@ fun V3SettingsScreen(
                                         "已发现工具 · 本页不执行设备操作" else "尚未验证可用的设备工具",
                                 )
                                 SettingRow("门锁与安防", "本页不可操作")
+                            }
+                            Pane.Skills -> LocalSkillsContent(skills, skillImporting, skillNotice) {
+                                if (!skillImporting) skillPicker.launch(SkillDocumentMimeTypes.copyOf())
                             }
                             Pane.Execution -> {
                                 if (uiState.manualExecutionEntries.isEmpty()) {
@@ -214,7 +257,7 @@ fun V3SettingsScreen(
                     }
                     if (pane != Pane.Profile) Spacer(Modifier.height(87.dp))
                     when (pane) {
-                        Pane.Profile, Pane.Execution -> Unit
+                        Pane.Profile, Pane.Execution, Pane.Skills -> Unit
                         Pane.Models -> SettingAction("＋  添加模型服务", "目前仅可配置 DeepSeek") {
                             editor = Provider.DeepSeek
                         }
@@ -268,6 +311,40 @@ fun V3SettingsScreen(
                 }
             },
         )
+    }
+}
+
+private val SkillDocumentMimeTypes = arrayOf("text/markdown", "text/x-markdown", "text/plain")
+
+private fun readSkillDocument(context: Context, uri: Uri, existing: LocalSkillCatalog): LocalSkillImportResult {
+    if (uri.scheme != "content") return LocalSkillImportResult.Invalid
+    return try {
+        val resolver = context.contentResolver
+        if (resolver.getType(uri) !in SkillDocumentMimeTypes) return LocalSkillImportResult.Invalid
+        resolver.openInputStream(uri)?.use(existing::importMarkdown) ?: LocalSkillImportResult.Invalid
+    } catch (_: IOException) {
+        LocalSkillImportResult.Invalid
+    } catch (_: SecurityException) {
+        LocalSkillImportResult.Invalid
+    } catch (_: IllegalArgumentException) {
+        LocalSkillImportResult.Invalid
+    }
+}
+
+@Composable
+private fun LocalSkillsContent(
+    catalog: LocalSkillCatalog,
+    importing: Boolean,
+    notice: String?,
+    onChooseFile: () -> Unit,
+) {
+    SettingRow("选择 SKILL.md", "仅显示名称和版本，不执行或发送给模型", onChooseFile.takeUnless { importing })
+    if (importing) SettingText("正在读取文档…", 13, 20)
+    if (notice != null) SettingText(notice, 13, 20)
+    if (catalog.entries.isEmpty()) {
+        SettingRow("暂无已导入技能", "仅本次设置会话保留目录。")
+    } else {
+        for (entry in catalog.entries) SettingRow(entry.id, "版本 ${entry.version} · 不可执行")
     }
 }
 

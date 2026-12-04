@@ -142,6 +142,19 @@ def check_empty_execution_history(profile):
     return wait_for("AI 模型与 API")
 
 
+def check_empty_local_skills():
+    profile = reveal_home_label("本地技能")
+    tap_label(profile, "本地技能")
+    pane = wait_for("暂无已导入技能", exact=True)
+    if not matching(pane, "选择 SKILL.md", exact=True):
+        raise SystemExit("The app did not expose a local skill picker.")
+    if matching(pane, "运行技能", exact=True):
+        raise SystemExit("The offline catalog unexpectedly exposed execution.")
+    shell("input", "keyevent", "4")
+    print("Verified the empty inert skills directory and return.")
+    return wait_for("AI 模型与 API")
+
+
 def capture_png(expected=None):
     deadline = time.monotonic() + 16
     info = None
@@ -180,6 +193,7 @@ def main():
     parser.add_argument("--check-voice-deny", action="store_true")
     parser.add_argument("--check-scenes", action="store_true")
     parser.add_argument("--check-settings", action="store_true")
+    parser.add_argument("--check-skills", action="store_true")
     options = parser.parse_args()
     if shell("getprop", "ro.kernel.qemu") != "1":
         raise SystemExit("This check must run on the isolated Android emulator.")
@@ -223,6 +237,8 @@ def main():
         if options.check_settings:
             settings = check_empty_credential_editor(settings)
             settings = check_empty_execution_history(settings)
+        if options.check_skills:
+            settings = check_empty_local_skills()
         tap_label(settings, "家")
         home = wait_for("未连接家庭", exact=True)
         tap_label(home, "AI")
