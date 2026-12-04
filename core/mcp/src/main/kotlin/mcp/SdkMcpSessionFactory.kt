@@ -18,6 +18,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 
 /**
  * One SDK client and one HTTP engine per registered service.
@@ -26,7 +29,10 @@ import kotlinx.serialization.json.JsonObject
 class SdkMcpSessionFactory internal constructor(
     private val makeHttp: () -> HttpClient,
 ) : McpSessionFactory {
-    constructor() : this({
+    constructor() : this(true)
+
+    /** Keep the optional inbound stream enabled for general MCP, but allow a POST-only probe. */
+    constructor(receiveServerEvents: Boolean) : this({
         HttpClient(OkHttp) {
             followRedirects = false
             install(SSE)
@@ -35,6 +41,7 @@ class SdkMcpSessionFactory internal constructor(
                     followRedirects(false)
                     followSslRedirects(false)
                     retryOnConnectionFailure(false)
+                    if (!receiveServerEvents) addInterceptor(DisableStandaloneMcpStream)
                 }
             }
         }
@@ -96,4 +103,19 @@ private suspend fun closeSdk(client: Client, http: HttpClient): Unit = withConte
         http.close()
     }
     Unit
+}
+
+/** GET is optional in Streamable HTTP. POST JSON (and POST SSE responses) still use the SDK. */
+internal object DisableStandaloneMcpStream : okhttp3.Interceptor {
+    override fun intercept(chain: okhttp3.Interceptor.Chain): Response {
+        val request = chain.request()
+        if (request.method != "GET") return chain.proceed(request)
+        return Response.Builder()
+            .request(request)
+            .protocol(Protocol.HTTP_1_1)
+            .code(405)
+            .message("Optional standalone MCP stream is disabled for this probe")
+            .body(ByteArray(0).toResponseBody())
+            .build()
+    }
 }

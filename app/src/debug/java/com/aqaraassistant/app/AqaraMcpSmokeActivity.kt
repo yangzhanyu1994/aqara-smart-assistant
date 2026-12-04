@@ -1,5 +1,7 @@
 package com.aqaraassistant.app
 
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.os.Bundle
 import android.view.View
 import android.view.WindowManager
@@ -61,6 +63,7 @@ class AqaraMcpSmokeActivity : ComponentActivity() {
 
     // Do not use rememberSaveable, SavedStateHandle, or a persistent store for these values.
     private var tokenInput by mutableStateOf("")
+    private var priorExitHint by mutableStateOf<String?>(null)
     private var safeNames by mutableStateOf(emptyList<String>())
     private var namesTotal by mutableStateOf(0)
     private var allowedReads by mutableStateOf(emptySet<ReadCheck>())
@@ -73,6 +76,7 @@ class AqaraMcpSmokeActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         enableEdgeToEdge()
+        priorExitHint = recentExitHint()
         window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         setContent {
             MaterialTheme {
@@ -81,7 +85,7 @@ class AqaraMcpSmokeActivity : ComponentActivity() {
                         Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        Text("Aqara MCP 验证", style = MaterialTheme.typography.headlineSmall)
+                        Text("Aqara MCP 验证 R2", style = MaterialTheme.typography.headlineSmall)
                         Text("仅 Debug。Token 只在本次连接期间保留在内存；不会保存、记录或显示家庭数据。切到后台会断开。")
                         if (!connected && !busy && !closing) {
                             OutlinedTextField(
@@ -103,6 +107,7 @@ class AqaraMcpSmokeActivity : ComponentActivity() {
                                 Text("断开")
                             }
                         }
+                        priorExitHint?.let { Text(it) }
                         Text(status)
                         if (connected) {
                             Text("发现工具：$namesTotal")
@@ -132,7 +137,7 @@ class AqaraMcpSmokeActivity : ComponentActivity() {
         val secret = SmokeSecret(chars)
         credential = secret
         val runtime = McpRuntime(
-            factory = SdkMcpSessionFactory(),
+            factory = SdkMcpSessionFactory(receiveServerEvents = false),
             credentials = McpCredentialProvider { id ->
                 check(id == AqaraMcp.serverId) { "Unexpected MCP credential request" }
                 secret.read()
@@ -148,7 +153,12 @@ class AqaraMcpSmokeActivity : ComponentActivity() {
         status = "正在连接 Aqara 并发现工具…"
         running = work.launch {
             try {
-                val tools = runtime.discoverServer(AqaraMcp.serverId)
+                val tools = try {
+                    runtime.discoverServer(AqaraMcp.serverId)
+                } finally {
+                    // This diagnostic does not need a live background session while the user reads the page.
+                    runtime.unregister(AqaraMcp.serverId)
+                }
                 if (client !== runtime) return@launch
                 namesTotal = tools.size
                 // Tool/server content is not assumed safe; render only known public names.
@@ -159,7 +169,7 @@ class AqaraMcpSmokeActivity : ComponentActivity() {
                 }.toSet()
                 connected = true
                 status = if (allowedReads.isNotEmpty()) {
-                    "工具发现成功。仅启用官方文档与 SDK 可见定义都允许的空参数只读查询。"
+                    "工具发现成功。验证页保持打开；每次点击才建立短连接并发出只读查询。"
                 } else {
                     "工具发现成功，但未发现符合空参数条件的受支持工具；未启用查询。"
                 }
@@ -188,13 +198,14 @@ class AqaraMcpSmokeActivity : ComponentActivity() {
         status = "正在向 Aqara 发送一次只读${check.label}查询…"
         running = work.launch {
             try {
-                val label = when (val reply = runtime.invoke(check.toolId, "{}")) {
+                val label = when (val reply = readOnce(runtime, check)) {
                     is ToolResult.Success -> withContext(Dispatchers.Default) {
                         recognizeList(reply.contentJson, check)
                     }
                     is ToolResult.Failure -> when (reply.code) {
                         "outcome_unknown", "timeout" -> "查询超时或结果未确认；未执行设备控制。"
                         "tool_error" -> "Aqara 返回只读查询错误；未展示服务原文。"
+                        "schema_changed" -> "工具定义已变化；未发送查询。请断开后重新发现。"
                         else -> "未能确认${check.label}查询结果。"
                     }
                 }
@@ -206,6 +217,38 @@ class AqaraMcpSmokeActivity : ComponentActivity() {
             } finally {
                 if (client === runtime) busy = false
             }
+        }
+    }
+
+    private suspend fun readOnce(runtime: McpRuntime, check: ReadCheck): ToolResult {
+        runtime.register(AqaraMcp.config())
+        return try {
+            val currentSchema = runtime.discoverServer(AqaraMcp.serverId)
+                .singleOrNull { it.id == check.toolId }?.inputSchemaJson
+            if (currentSchema == null || !explicitlyAllowsEmptyObject(currentSchema, check.optionalParameters)) {
+                ToolResult.Failure("schema_changed", "The current tool no longer accepts this test.")
+            } else {
+                runtime.invoke(check.toolId, "{}")
+            }
+        } finally {
+            runtime.unregister(AqaraMcp.serverId)
+        }
+    }
+
+    private fun recentExitHint(): String? {
+        val exit = runCatching {
+            getSystemService(ActivityManager::class.java)
+                ?.getHistoricalProcessExitReasons(packageName, 0, 1)
+                ?.firstOrNull()
+        }.getOrNull() ?: return null
+        val ageMillis = System.currentTimeMillis() - exit.timestamp
+        if (ageMillis !in 0..600_000) return null
+        return when (exit.reason) {
+            ApplicationExitInfo.REASON_CRASH -> "诊断：Android 记录到最近一次运行崩溃（A1）。"
+            ApplicationExitInfo.REASON_CRASH_NATIVE -> "诊断：Android 记录到最近一次原生进程崩溃（A2）。"
+            ApplicationExitInfo.REASON_ANR -> "诊断：Android 记录到最近一次应用无响应（A3）。"
+            ApplicationExitInfo.REASON_LOW_MEMORY -> "诊断：Android 因内存不足结束了最近一次进程（A4）。"
+            else -> null
         }
     }
 
