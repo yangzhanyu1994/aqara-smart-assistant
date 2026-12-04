@@ -65,6 +65,11 @@ import com.aqaraassistant.designsystem.V3Destination
 import host.LocalExecutionAttempt
 import host.LocalExecutionHistory
 import com.aqaraassistant.llm.DeepSeekGateway
+import com.aqaraassistant.llm.GeminiTextGateway
+import com.aqaraassistant.llm.LlmGateway
+import com.aqaraassistant.llm.LlmFinishReason
+import com.aqaraassistant.app.security.GeminiTextCredential
+import com.aqaraassistant.app.settings.TextProvider
 import com.aqaraassistant.llm.ExactChineseLightCommand
 import com.aqaraassistant.llm.LocalDeviceKind
 import com.aqaraassistant.llm.LocalDeviceTarget
@@ -114,6 +119,8 @@ data class V3LocalHomeState(
     val home: V3HomeUiState = V3HomeUiState(),
     val aqara: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val deepSeek: V3CredentialStatus = V3CredentialStatus.NotConfigured,
+    val gemini: V3CredentialStatus = V3CredentialStatus.NotConfigured,
+    val textProvider: TextProvider = TextProvider.DeepSeek,
     val voiceStt: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val voiceTts: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val connectionHint: String? = null,
@@ -136,6 +143,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     internal val sceneShapeStatus = sceneShape.asStateFlow()
     private var aqaraChange: Job? = null
     private var deepSeekChange: Job? = null
+    private var geminiChange: Job? = null
     private var assistantTurn: Job? = null
     private val voiceChanges = mutableMapOf<String, Job>()
 
@@ -562,11 +570,15 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
         viewModelScope.launch {
             val initial = withContext(Dispatchers.IO) {
-                credentialStatus(secrets.load("aqara")) to credentialStatus(secrets.load("deepseek"))
+                Triple(credentialStatus(secrets.load("aqara")), credentialStatus(secrets.load("deepseek")),
+                    credentialStatus(secrets.load("gemini")))
             }
             mutable.update { current ->
-                if (aqaraChange == null && deepSeekChange == null) current.copy(aqara = initial.first, deepSeek = initial.second)
-                else current
+                current.copy(
+                    aqara = if (aqaraChange == null) initial.first else current.aqara,
+                    deepSeek = if (deepSeekChange == null) initial.second else current.deepSeek,
+                    gemini = if (geminiChange == null) initial.third else current.gemini,
+                )
             }
         }
     }
@@ -583,6 +595,40 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     fun saveDeepSeek(key: String) = changeCredential("deepseek", key)
     fun removeAqara() = changeCredential("aqara", null)
     fun removeDeepSeek() = changeCredential("deepseek", null)
+
+    fun saveGemini(model: String, key: String) {
+        val entry = GeminiTextCredential.create(model, key) ?: return
+        updateGemini(entry)
+    }
+
+    fun removeGemini() = updateGemini(null)
+
+    internal fun chooseTextProvider(provider: TextProvider) {
+        if (!foreground || (provider == TextProvider.Gemini &&
+            (state.value.gemini !in usableVoiceCredentials || geminiChange?.isActive == true))
+        ) return
+        cancelAssistant()
+        mutable.update { it.copy(textProvider = provider) }
+    }
+
+    private fun updateGemini(entry: GeminiTextCredential?) {
+        if (geminiChange?.isActive == true) return
+        cancelAssistant()
+        geminiChange = viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                if (entry == null) secrets.remove("gemini") else secrets.save("gemini", entry.encode())
+            }
+            val status = when (result) {
+                ProviderSecretStore.WriteResult.Saved -> V3CredentialStatus.SavedLocally
+                ProviderSecretStore.WriteResult.Removed -> V3CredentialStatus.NotConfigured
+                else -> V3CredentialStatus.Unavailable
+            }
+            mutable.update {
+                it.copy(gemini = status, textProvider = if (status == V3CredentialStatus.SavedLocally)
+                    it.textProvider else TextProvider.DeepSeek)
+            }
+        }
+    }
     fun saveVoiceStt(key: String) = changeVoiceCredential(VOICE_STT, key)
     fun saveVoiceTts(key: String) = changeVoiceCredential(VOICE_TTS, key)
     fun removeVoiceStt() = changeVoiceCredential(VOICE_STT, null)
@@ -718,63 +764,80 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun sendDeepSeek(input: String) {
+    fun sendText(input: String) {
         val prompt = input.trim()
-        if (assistantTurn?.isActive == true || voiceState.value.isVoiceRunning() || voicePrepare?.isActive == true) return
+        if (!foreground || assistantTurn?.isActive == true || voiceState.value.isVoiceRunning() ||
+            voicePrepare?.isActive == true
+        ) return
+        val selected = state.value.textProvider
+        if (state.value.textCredential() !in usableVoiceCredentials ||
+            (selected == TextProvider.Gemini && geminiChange?.isActive == true) ||
+            (selected == TextProvider.DeepSeek && deepSeekChange?.isActive == true)
+        ) return
         showVoice.value = false
         if (prompt.isBlank() || prompt.length > 2000 ||
-            Regex("(?i)sk-[a-z0-9_-]{12,}").containsMatchIn(prompt)) {
+            Regex("(?i)(sk-[a-z0-9_-]{12,}|AIza[a-z0-9_-]{20,})").containsMatchIn(prompt)) {
             mutable.update { it.copy(assistantMode = V3AssistantMode.Error, assistantText = null,
                 assistantHint = "请输入不含密钥、且不超过 2000 字的消息。") }
             return
         }
         assistantTurn = viewModelScope.launch {
-            mutable.update { it.copy(assistantMode = V3AssistantMode.Processing, assistantText = null, assistantHint = "正在向 DeepSeek 发送你输入的文字…") }
-            val stored = withContext(Dispatchers.IO) { secrets.load("deepseek") }
-            if (stored !is ProviderSecretStore.ReadResult.Available) {
-                mutable.update { it.copy(deepSeek = credentialStatus(stored), assistantMode = V3AssistantMode.Error,
-                    assistantHint = "请到「我的」保存 DeepSeek Key。") }
+            mutable.update { it.copy(assistantMode = V3AssistantMode.Processing, assistantText = null,
+                assistantHint = "正在向 ${selected.label} 发送你输入的文字…") }
+            val stored = withContext(Dispatchers.IO) { secrets.load(selected.storageKey) }
+            ensureActive()
+            val secret = (stored as? ProviderSecretStore.ReadResult.Available)?.value
+            val gemini = if (selected == TextProvider.Gemini) secret?.let { GeminiTextCredential.decode(it) } else null
+            if (secret == null || (selected == TextProvider.Gemini && gemini == null)) {
+                mutable.update { it.copy(assistantMode = V3AssistantMode.Error,
+                    assistantHint = "请到「我的」重新保存 ${selected.label} 配置。") }
                 return@launch
             }
-            var gateway: DeepSeekGateway? = null
+            var owned: AutoCloseable? = null
             try {
-                val client = DeepSeekGateway { stored.value }
-                gateway = client
+                val client: LlmGateway = if (gemini != null) GeminiTextGateway { gemini.key }.also { owned = it }
+                else DeepSeekGateway { secret }.also { owned = it }
                 val buffer = StringBuilder()
-                var finished = false
-                var proposedIgnored = false
-                client.stream(LlmRequest(model = "deepseek-flash", messages = listOf(LlmMessage.User(prompt)))).collect { event ->
+                var finish: LlmFinishReason? = null
+                client.stream(LlmRequest(model = gemini?.model ?: "deepseek-flash",
+                    messages = listOf(LlmMessage.User(prompt)))).collect { event ->
                     when (event) {
                         is LlmEvent.TextDelta -> {
                             val remaining = 4000 - buffer.length
                             if (remaining > 0) buffer.append(event.text.take(remaining))
                             mutable.update { it.copy(assistantText = buffer.toString()) }
                         }
-                        is LlmEvent.ToolProposed -> proposedIgnored = true
-                        is LlmEvent.Finished -> finished = true
+                        is LlmEvent.ToolProposed -> error("Tools are not enabled in text chat")
+                        is LlmEvent.Finished -> finish = event.reason
                     }
                 }
                 ensureActive()
-                if (finished && (buffer.isNotEmpty() || proposedIgnored)) {
-                    mutable.update { it.copy(deepSeek = V3CredentialStatus.Verified, assistantMode = V3AssistantMode.Idle,
-                        assistantHint = if (proposedIgnored) "模型提出了工具建议，App 没有执行。" else "只发送了你输入的文字。") }
+                if (finish == LlmFinishReason.STOP && buffer.isNotBlank()) {
+                    mutable.update {
+                        val verified = if (selected == TextProvider.Gemini) it.copy(gemini = V3CredentialStatus.Verified)
+                            else it.copy(deepSeek = V3CredentialStatus.Verified)
+                        verified.copy(assistantMode = V3AssistantMode.Idle, assistantHint = "只发送了你输入的文字。")
+                    }
                 } else {
-                    mutable.update { it.copy(assistantMode = V3AssistantMode.Error, assistantHint = "未收到完整的模型回复，请重试。") }
+                    mutable.update { it.copy(assistantMode = V3AssistantMode.Error,
+                        assistantHint = if (finish == LlmFinishReason.FILTERED) "模型未返回可显示的回复。"
+                        else "模型回复未完整结束，请手动重试。",
+                        assistantText = if (finish == LlmFinishReason.FILTERED) null else it.assistantText) }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: LlmException) {
                 val hint = when (e.httpStatus) {
-                    401, 403 -> "DeepSeek 未接受这枚 Key，请到「我的」确认配置。"
-                    402 -> "DeepSeek 提示当前账号余额或额度不足。"
-                    429 -> "DeepSeek 请求受限，请稍后手动重试。"
-                    else -> "模型回复未完成，请检查连接后手动重试。"
+                    401, 403 -> "${selected.label} 未接受这枚 Key，请检查本机配置。"
+                    402 -> "${selected.label} 提示额度不足。"
+                    429 -> "${selected.label} 请求受限，请稍后手动重试。"
+                    else -> "模型回复未完成，请检查连接和模型名称后手动重试。"
                 }
                 mutable.update { it.copy(assistantMode = V3AssistantMode.Error, assistantHint = hint) }
             } catch (_: Exception) {
                 mutable.update { it.copy(assistantMode = V3AssistantMode.Error, assistantHint = "模型回复未完成。") }
             } finally {
-                gateway?.close()
+                owned?.close()
             }
         }
     }
@@ -838,6 +901,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 }
 
 private val usableVoiceCredentials = setOf(V3CredentialStatus.SavedLocally, V3CredentialStatus.Verified)
+
+private fun V3LocalHomeState.textCredential() = if (textProvider == TextProvider.Gemini) gemini else deepSeek
 
 private fun V3LocalHomeState.voiceConfigured(): Boolean =
     deepSeek in usableVoiceCredentials && voiceStt in usableVoiceCredentials && voiceTts in usableVoiceCredentials
@@ -954,6 +1019,7 @@ class MainActivity : ComponentActivity() {
                         uiState = V3SettingsUiState(
                             homeLabel = screen.home.home?.name,
                             aqara = screen.aqara, deepSeek = screen.deepSeek,
+                            gemini = screen.gemini, textProvider = screen.textProvider,
                             voiceStt = screen.voiceStt, voiceTts = screen.voiceTts,
                             aqaraToolsVerified = screen.aqara == V3CredentialStatus.Verified,
                             manualExecutionEntries = history.entries,
@@ -961,6 +1027,8 @@ class MainActivity : ComponentActivity() {
                         onSelectDestination = navigate,
                         onSaveAqara = model::saveAqara, onRemoveAqara = model::removeAqara,
                         onSaveDeepSeek = model::saveDeepSeek, onRemoveDeepSeek = model::removeDeepSeek,
+                        onSaveGemini = model::saveGemini, onRemoveGemini = model::removeGemini,
+                        onChooseTextProvider = model::chooseTextProvider,
                         onSaveVoiceStt = model::saveVoiceStt, onRemoveVoiceStt = model::removeVoiceStt,
                         onSaveVoiceTts = model::saveVoiceTts, onRemoveVoiceTts = model::removeVoiceTts,
                         onTestAqara = if (screen.loading) null else model::refreshAqara,
@@ -974,10 +1042,10 @@ class MainActivity : ComponentActivity() {
                                 is VoiceState.Failed -> V3AssistantMode.Error
                                 else -> V3AssistantMode.Idle
                             },
-                            connectionLabel = when (screen.deepSeek) {
-                                V3CredentialStatus.Verified -> "DeepSeek 已验证"
-                                V3CredentialStatus.SavedLocally -> "DeepSeek Key 已保存"
-                                else -> "DeepSeek 尚未配置"
+                            connectionLabel = if (voiceVisible) "语音对话 · DeepSeek" else when (screen.textCredential()) {
+                                V3CredentialStatus.Verified -> "${screen.textProvider.label} 已验证"
+                                V3CredentialStatus.SavedLocally -> "${screen.textProvider.label} Key 已保存"
+                                else -> "${screen.textProvider.label} 尚未配置"
                             },
                             headline = if (voiceVisible) null
                                 else if (screen.assistantMode == V3AssistantMode.Processing) "正在回复" else "智能助手",
@@ -993,7 +1061,7 @@ class MainActivity : ComponentActivity() {
                             voiceSessionActive = voiceActive,
                             voiceEndLabel = if (voice is VoiceState.Listening && !inputFinished) "结束录音" else "打断",
                             textEntryEnabled = !voiceActive && !voicePreparing && screen.assistantMode != V3AssistantMode.Processing &&
-                                screen.deepSeek in usableVoiceCredentials,
+                                screen.textCredential() in usableVoiceCredentials,
                         ),
                         roomBackdrop = backdrop,
                         orb = painterResource(R.drawable.v3_orb),
@@ -1002,7 +1070,7 @@ class MainActivity : ComponentActivity() {
                         onEndVoice = model::finishOrInterruptVoice,
                         onSetMuted = {},
                         onInterruptVoice = model::interruptVoice,
-                        onSendMessage = model::sendDeepSeek,
+                        onSendMessage = model::sendText,
                     )
                     selectedDevice?.second?.kind == V3HomeDeviceKind.AirConditioner -> V3ThermostatPanel(
                         assets = V3ThermostatAssets(

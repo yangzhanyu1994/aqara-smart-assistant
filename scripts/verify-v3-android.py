@@ -142,6 +142,21 @@ def check_empty_execution_history(profile):
     return wait_for("AI 模型与 API")
 
 
+def check_empty_gemini_editor(profile):
+    tap_label(profile, "AI 模型与 API")
+    pane = wait_for("当前文字模型：DeepSeek", exact=True)
+    tap_label(pane, "Gemini")
+    dialog = wait_for("配置 Gemini", exact=True)
+    if not matching(dialog, "Gemini 模型 ID") or not matching(dialog, "API Key"):
+        raise SystemExit("Gemini editor does not expose model and local credential fields.")
+    require_disabled(dialog, "保存到本机")
+    tap_label(dialog, "取消")
+    wait_for("当前文字模型：DeepSeek", exact=True)
+    shell("input", "keyevent", "4")
+    print("Verified an empty Gemini editor cannot save or switch the active text provider.")
+    return wait_for("AI 模型与 API")
+
+
 def capture_png(expected=None):
     deadline = time.monotonic() + 16
     info = None
@@ -229,6 +244,7 @@ def main():
         if options.check_settings:
             settings = check_empty_credential_editor(settings)
             settings = check_empty_execution_history(settings)
+            settings = check_empty_gemini_editor(settings)
         tap_label(settings, "家")
         home = wait_for("未连接家庭", exact=True)
         tap_label(home, "AI")

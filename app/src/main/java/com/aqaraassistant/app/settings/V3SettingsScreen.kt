@@ -61,6 +61,7 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.aqaraassistant.app.R
+import com.aqaraassistant.app.security.GeminiTextCredential
 import com.aqaraassistant.designsystem.V3Destination
 import com.aqaraassistant.designsystem.V3Glass
 import host.LocalExecutionEntry
@@ -77,10 +78,16 @@ enum class V3CredentialStatus(internal val label: String) {
 }
 
 /** Pass only display data and verified capability facts, never credential values. */
+enum class TextProvider(val label: String, val storageKey: String) {
+    DeepSeek("DeepSeek", "deepseek"), Gemini("Gemini", "gemini"),
+}
+
 data class V3SettingsUiState(
     val homeLabel: String? = null,
     val aqara: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val deepSeek: V3CredentialStatus = V3CredentialStatus.NotConfigured,
+    val gemini: V3CredentialStatus = V3CredentialStatus.NotConfigured,
+    val textProvider: TextProvider = TextProvider.DeepSeek,
     val aqaraToolsVerified: Boolean = false,
     val voiceStt: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val voiceTts: V3CredentialStatus = V3CredentialStatus.NotConfigured,
@@ -96,7 +103,7 @@ private enum class Pane(val title: String, val subtitle: String) {
 }
 
 private enum class Provider(val label: String) {
-    Aqara("Aqara MCP"), DeepSeek("DeepSeek"), VoiceStt("豆包实时语音识别"), VoiceTts("豆包流式语音合成"),
+    Aqara("Aqara MCP"), DeepSeek("DeepSeek"), Gemini("Gemini"), VoiceStt("豆包实时语音识别"), VoiceTts("豆包流式语音合成"),
 }
 private val SecondaryText = Color(0xFFD4E0E7)
 private val ExecutionTime = DateTimeFormatter.ofPattern("HH:mm")
@@ -113,6 +120,9 @@ fun V3SettingsScreen(
     onRemoveAqara: () -> Unit,
     onSaveDeepSeek: (apiKey: String) -> Unit,
     onRemoveDeepSeek: () -> Unit,
+    onSaveGemini: (String, String) -> Unit,
+    onRemoveGemini: () -> Unit,
+    onChooseTextProvider: (TextProvider) -> Unit,
     onSaveVoiceStt: (String) -> Unit,
     onRemoveVoiceStt: () -> Unit,
     onSaveVoiceTts: (String) -> Unit,
@@ -170,10 +180,16 @@ fun V3SettingsScreen(
                                 SettingRow("执行记录", "手动设备操作 · 仅本次会话") { pane = Pane.Execution }
                             }
                             Pane.Models -> {
-                                SettingRow("DeepSeek", "默认模型 · ${uiState.deepSeek.label}") { editor = Provider.DeepSeek }
+                                SettingRow("DeepSeek", "语音回复使用 · ${uiState.deepSeek.label}") { editor = Provider.DeepSeek }
+                                SettingRow("Gemini", "仅文字 · ${uiState.gemini.label}") { editor = Provider.Gemini }
+                                SettingRow("当前文字模型：${uiState.textProvider.label}", "选择只应用于文字对话")
+                                SettingAction("切换文字模型为 Gemini", "请先保存 Gemini 配置",
+                                    { onChooseTextProvider(TextProvider.Gemini) }.takeIf {
+                                        uiState.gemini in setOf(V3CredentialStatus.SavedLocally, V3CredentialStatus.Verified)
+                                    })
+                                SettingRow("切换文字模型为 DeepSeek", "不会改变语音配置") { onChooseTextProvider(TextProvider.DeepSeek) }
                                 SettingRow("OpenAI", "API Key · 暂不支持配置")
                                 SettingRow("Claude", "API Key · 暂不支持配置")
-                                SettingRow("Gemini", "API Key · 暂不支持配置")
                                 SettingRow("自定义服务", "Base URL / Model ID · 暂不支持配置")
                             }
                             Pane.HomeConnection -> {
@@ -245,6 +261,7 @@ fun V3SettingsScreen(
             status = when (provider) {
                 Provider.Aqara -> uiState.aqara
                 Provider.DeepSeek -> uiState.deepSeek
+                Provider.Gemini -> uiState.gemini
                 Provider.VoiceStt -> uiState.voiceStt
                 Provider.VoiceTts -> uiState.voiceTts
             },
@@ -254,6 +271,7 @@ fun V3SettingsScreen(
                 when (provider) {
                     Provider.Aqara -> onSaveAqara(endpoint, secret)
                     Provider.DeepSeek -> onSaveDeepSeek(secret)
+                    Provider.Gemini -> onSaveGemini(endpoint, secret)
                     Provider.VoiceStt -> onSaveVoiceStt(secret)
                     Provider.VoiceTts -> onSaveVoiceTts(secret)
                 }
@@ -263,6 +281,7 @@ fun V3SettingsScreen(
                 when (provider) {
                     Provider.Aqara -> onRemoveAqara()
                     Provider.DeepSeek -> onRemoveDeepSeek()
+                    Provider.Gemini -> onRemoveGemini()
                     Provider.VoiceStt -> onRemoveVoiceStt()
                     Provider.VoiceTts -> onRemoveVoiceTts()
                 }
@@ -384,6 +403,7 @@ private fun CredentialEditor(
     } else {
         val needsEndpoint = provider == Provider.Aqara
         val validEndpoint = !needsEndpoint || isHttpsEndpoint(endpoint.trim())
+        val validGemini = provider != Provider.Gemini || GeminiTextCredential.create(endpoint, secret) != null
         AlertDialog(
             onDismissRequest = close,
             properties = secure,
@@ -394,6 +414,15 @@ private fun CredentialEditor(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text("仅保存到本机，不会自动连接。替换配置时需重新填写。")
+                    if (provider == Provider.Gemini) {
+                        OutlinedTextField(
+                            value = endpoint,
+                            onValueChange = { endpoint = it },
+                            label = { Text("Gemini 模型 ID") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                        )
+                    }
                     if (needsEndpoint) {
                         OutlinedTextField(
                             value = endpoint,
@@ -423,7 +452,7 @@ private fun CredentialEditor(
             },
             confirmButton = {
                 TextButton(
-                    enabled = validEndpoint && secret.isNotBlank(),
+                    enabled = validEndpoint && secret.isNotBlank() && validGemini,
                     onClick = {
                         val currentEndpoint = endpoint.trim()
                         val currentSecret = secret.trim()
