@@ -15,4 +15,10 @@
 
 ## 当前状态
 
-项目初始化。技术栈和开源协议暂不选定。
+Android 优先的智能家居 AI Host，原生 MCP 与 Agent Skills。Kotlin + Jetpack Compose，Android 13+，本地优先、可选远程执行节点。开源协议暂不设置。
+
+M0 工程骨架，尚未完成构建验证或真实服务接入。
+
+- [架构](docs/ARCHITECTURE.md)
+- [构建](docs/BUILD.md)
+
