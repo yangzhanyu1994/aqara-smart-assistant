@@ -64,6 +64,36 @@ def tap_label(root, label):
     shell("input", "tap", str(x), str(y))
 
 
+def reveal_assistant_card():
+    # Reacquire the accessibility tree after the viewport and after each scroll.
+    # Some emulator runs already show this card without scrolling on a tall viewport.
+    for attempt in range(5):
+        try:
+            root = snapshot()
+            if matching(root, "和家聊聊"):
+                return root
+            scrolls = []
+            for node in root.iter("node"):
+                if node.get("package") != PACKAGE or node.get("scrollable") != "true":
+                    continue
+                edges = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
+                if edges:
+                    left, top, right, bottom = map(int, edges.groups())
+                    if right - left > 180 and bottom - top > 300:
+                        scrolls.append((left, top, right, bottom))
+            if not scrolls:
+                time.sleep(1)
+                continue
+            left, top, right, bottom = max(scrolls, key=lambda box: box[3] - box[1])
+            x = (left + right) // 2
+            span = bottom - top
+            shell("input", "swipe", str(x), str(bottom - span // 6), str(top + span // 5), "520")
+        except (subprocess.SubprocessError, ET.ParseError):
+            pass
+        time.sleep(1)
+    raise SystemExit("V3 assistant card not visible after scrolling the primary home pane.")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--assistant", choices=("placeholder", "deepseek"), required=True)
@@ -81,8 +111,7 @@ def main():
         if not png.startswith(b"\x89PNG\r\n\x1a\n") or png[16:24] != b"\x00\x00\x01\x86\x00\x00\x03\x5c":
             raise SystemExit("No 390 × 860 PNG returned by the emulator.")
         Path(os.environ["RUNNER_TEMP"], "aqara-v3-home-390x860.png").write_bytes(png)
-        shell("input", "swipe", "160", "695", "160", "388", "420")
-        home = wait_for("和家聊聊")
+        home = reveal_assistant_card()
         tap_label(home, "我的")
         settings = wait_for("AI 模型与 API")
         tap_label(settings, "家")
