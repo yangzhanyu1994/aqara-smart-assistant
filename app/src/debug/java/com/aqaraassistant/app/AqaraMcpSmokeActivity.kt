@@ -5,6 +5,8 @@ import android.app.ApplicationExitInfo
 import android.os.Bundle
 import android.view.View
 import android.view.WindowManager
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -77,6 +79,8 @@ class AqaraMcpSmokeActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         enableEdgeToEdge()
         priorExitHint = recentExitHint()
+        installCrashMarker(File(noBackupFilesDir, "mcp-r2-exit"))
+        probeStage = "idle"
         window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         setContent {
             MaterialTheme {
@@ -150,6 +154,7 @@ class AqaraMcpSmokeActivity : ComponentActivity() {
         runtime.register(AqaraMcp.config())
         client = runtime
         busy = true
+        probeStage = "discover"
         status = "正在连接 Aqara 并发现工具…"
         running = work.launch {
             try {
@@ -167,6 +172,7 @@ class AqaraMcpSmokeActivity : ComponentActivity() {
                     tools.singleOrNull { it.id == check.toolId }?.inputSchemaJson
                         ?.let { explicitlyAllowsEmptyObject(it, check.optionalParameters) } == true
                 }.toSet()
+                probeStage = "ready"
                 connected = true
                 status = if (allowedReads.isNotEmpty()) {
                     "工具发现成功。验证页保持打开；每次点击才建立短连接并发出只读查询。"
@@ -195,6 +201,7 @@ class AqaraMcpSmokeActivity : ComponentActivity() {
         val runtime = client ?: return
         if (!connected || check !in allowedReads || busy || closing) return
         busy = true
+        probeStage = "read"
         status = "正在向 Aqara 发送一次只读${check.label}查询…"
         running = work.launch {
             try {
@@ -215,7 +222,10 @@ class AqaraMcpSmokeActivity : ComponentActivity() {
             } catch (_: Exception) {
                 if (client === runtime) status = "未能确认${check.label}查询结果。"
             } finally {
-                if (client === runtime) busy = false
+                if (client === runtime) {
+                    probeStage = "ready"
+                    busy = false
+                }
             }
         }
     }
@@ -242,9 +252,12 @@ class AqaraMcpSmokeActivity : ComponentActivity() {
                 ?.firstOrNull()
         }.getOrNull() ?: return null
         val ageMillis = System.currentTimeMillis() - exit.timestamp
-        if (ageMillis !in 0..600_000) return null
+        if (ageMillis !in 0L..600_000L) return null
         return when (exit.reason) {
-            ApplicationExitInfo.REASON_CRASH -> "诊断：Android 记录到最近一次运行崩溃（A1）。"
+            ApplicationExitInfo.REASON_CRASH -> {
+                val code = readCrashMarker(File(noBackupFilesDir, "mcp-r2-exit"), exit.timestamp)
+                "诊断：Android 记录到最近一次运行崩溃（${code ?: "A1"}）。"
+            }
             ApplicationExitInfo.REASON_CRASH_NATIVE -> "诊断：Android 记录到最近一次原生进程崩溃（A2）。"
             ApplicationExitInfo.REASON_ANR -> "诊断：Android 记录到最近一次应用无响应（A3）。"
             ApplicationExitInfo.REASON_LOW_MEMORY -> "诊断：Android 因内存不足结束了最近一次进程（A4）。"
@@ -254,6 +267,7 @@ class AqaraMcpSmokeActivity : ComponentActivity() {
 
     private suspend fun closeAfterFailure(runtime: McpRuntime, message: String) {
         status = message
+        probeStage = "idle"
         credential?.clear()
         credential = null
         allowedReads = emptySet()
@@ -272,6 +286,7 @@ class AqaraMcpSmokeActivity : ComponentActivity() {
     }
 
     private fun disconnect() {
+        probeStage = "idle"
         tokenInput = ""
         credential?.clear()
         credential = null
@@ -328,6 +343,43 @@ class AqaraMcpSmokeActivity : ComponentActivity() {
     }
 
     private companion object {
+        private val markerInstalled = AtomicBoolean(false)
+        @Volatile private var probeStage = "idle"
+        private val validMarker = Regex("A1-(idle|discover|ready|read)-(ui|runtime|sdk|http|other)-[0-9]{1,5}")
+
+        // Debug-only breadcrumb: never serialize throwables, messages, input, or stack traces.
+        private fun installCrashMarker(file: File) {
+            val prior = Thread.getDefaultUncaughtExceptionHandler() ?: return
+            if (!markerInstalled.compareAndSet(false, true)) return
+            Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+                try {
+                    val frame = throwable.stackTrace.firstOrNull()
+                    val owner = frame?.className.orEmpty()
+                    val category = when {
+                        owner.startsWith("com.aqaraassistant.app.") || owner.startsWith("androidx.compose.") -> "ui"
+                        owner.startsWith("mcp.") -> "runtime"
+                        owner.startsWith("io.modelcontextprotocol.") -> "sdk"
+                        owner.startsWith("okhttp3.") || owner.startsWith("io.ktor.") -> "http"
+                        else -> "other"
+                    }
+                    val line = frame?.lineNumber?.takeIf { it in 1..99999 } ?: 0
+                    file.writeText("${System.currentTimeMillis()}|A1-$probeStage-$category-$line")
+                } catch (_: Exception) {
+                    // Let Android's original crash handler run even if the breadcrumb cannot be written.
+                } finally {
+                    prior.uncaughtException(thread, throwable)
+                }
+            }
+        }
+
+        private fun readCrashMarker(file: File, exitTimestamp: Long): String? = runCatching {
+            if (file.length() !in 1L..100L) return@runCatching null
+            val parts = file.readText().split('|', limit = 2)
+            val markerTime = parts.getOrNull(0)?.toLongOrNull() ?: return@runCatching null
+            val code = parts.getOrNull(1) ?: return@runCatching null
+            code.takeIf { validMarker.matches(it) && kotlin.math.abs(exitTimestamp - markerTime) < 60_000 }
+        }.getOrNull()
+
         val PUBLIC_READ_TOOLS = setOf(
             "all_homes_inquiry", "position_base_inquiry", "device_base_inquiry",
             "device_status_inquiry", "scene_base_inquiry", "automation_base_inquiry",
