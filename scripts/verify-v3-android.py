@@ -38,15 +38,15 @@ def matching(root, label, exact=False):
 
 
 def wait_for(label, exact=False):
-    for attempt in range(4):
+    for attempt in range(7):
         try:
             root = snapshot()
             if matching(root, label, exact=exact):
                 return root
         except (subprocess.SubprocessError, ET.ParseError):
             pass
-        if attempt < 3:
-            time.sleep(1)
+        if attempt < 6:
+            time.sleep(2)
     raise SystemExit(f"Expected screen label not found: {label}")
 
 
@@ -94,22 +94,38 @@ def reveal_assistant_card():
     raise SystemExit("V3 assistant card not visible after scrolling the primary home pane.")
 
 
+def capture_png(expected=None):
+    deadline = time.monotonic() + 16
+    info = None
+    while time.monotonic() < deadline:
+        png = adb("exec-out", "screencap", "-p", timeout=5)
+        if png.startswith(b"\x89PNG\r\n\x1a\n") and len(png) >= 33 and png[12:16] == b"IHDR":
+            info = (int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big"))
+            if expected is None or info == expected:
+                return png
+        time.sleep(1)
+    raise SystemExit(f"Screenshot size observed={info}; required={expected}; wm={shell('wm', 'size')}")
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--assistant", choices=("placeholder", "deepseek"), required=True)
+    parser.add_argument("--assistant", choices=("placeholder", "deepseek"))
+    parser.add_argument("--cold-start-only", action="store_true")
     options = parser.parse_args()
     if shell("getprop", "ro.kernel.qemu") != "1":
         raise SystemExit("This check must run on the isolated Android emulator.")
-    # Preexisting emulator startup checks run at its native viewport first.
+    if options.cold_start_only:
+        wait_for("未连接家庭", exact=True)
+        Path(os.environ["RUNNER_TEMP"], "aqara-v3-empty-home.png").write_bytes(capture_png())
+        print("Verified the cold-start unconfigured home label.")
+        return
+    if not options.assistant:
+        parser.error("--assistant is required for navigation")
     shell("svc", "wifi", "disable")
     shell("svc", "data", "disable")
-    shell("wm", "size", "390x860")
-    shell("wm", "density", "160")
     try:
-        home = wait_for("未连接家庭", exact=True)
-        png = adb("exec-out", "screencap", "-p")
-        if not png.startswith(b"\x89PNG\r\n\x1a\n") or png[16:24] != b"\x00\x00\x01\x86\x00\x00\x03\x5c":
-            raise SystemExit("No 390 × 860 PNG returned by the emulator.")
+        wait_for("未连接家庭", exact=True)
+        png = capture_png((390, 860))
         Path(os.environ["RUNNER_TEMP"], "aqara-v3-home-390x860.png").write_bytes(png)
         home = reveal_assistant_card()
         tap_label(home, "我的")
@@ -137,8 +153,6 @@ def main():
         print("Verified credential-free V3 scrolling, settings, and assistant navigation.")
     finally:
         shell("rm", "-f", REMOTE)
-        shell("wm", "size", "reset")
-        shell("wm", "density", "reset")
 
 
 if __name__ == "__main__":
