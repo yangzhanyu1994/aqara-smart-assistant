@@ -69,7 +69,19 @@ jobs:
           set -euo pipefail
           test -c /dev/kvm || { echo 'KVM is required for Android emulator smoke'; exit 1; }
           sudo chmod a+rw /dev/kvm
-          echo no | avdmanager create avd -n aqara-ci -k 'system-images;android-35;google_apis;x86_64' --force
+          export ANDROID_USER_HOME="$RUNNER_TEMP/aqara-android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          avd_path="$ANDROID_AVD_HOME/aqara-ci.avd"
+          avdmanager create avd -n aqara-ci -k 'system-images;android-35;google_apis;x86_64' --path "$avd_path" --force <<< no
+          test -s "$avd_path/config.ini"
+          if [ ! -s "$ANDROID_AVD_HOME/aqara-ci.ini" ]; then
+            printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-35\n' "$avd_path" > "$ANDROID_AVD_HOME/aqara-ci.ini"
+          fi
+          test -s "$ANDROID_AVD_HOME/aqara-ci.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds > "$RUNNER_TEMP/aqara-avds.txt"
+          grep -Fx aqara-ci "$RUNNER_TEMP/aqara-avds.txt"
           adb start-server
           "$ANDROID_HOME/emulator/emulator" -accel-check
           log="$RUNNER_TEMP/aqara-emulator.log"
