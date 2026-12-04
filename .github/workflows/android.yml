@@ -8,16 +8,41 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify Gradle Wrapper JAR
+        run: echo '498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17  gradle/wrapper/gradle-wrapper.jar' | sha256sum --check
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
-      - run: gradle :core:host:test :app:assembleDebug --stacktrace
+      - name: Run Host Core unit tests
+        run: ./gradlew --no-daemon :core:host:test --stacktrace
+      - name: Upload Host Core test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: host-core-test-results
+          path: |
+            core/host/build/test-results/test/
+            core/host/build/reports/tests/test/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Build Debug APK
+        run: ./gradlew --no-daemon :app:assembleDebug --stacktrace
+      - name: Verify APK signature
+        run: '"${ANDROID_HOME}/build-tools/35.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk'
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: aqara-smart-assistant-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
