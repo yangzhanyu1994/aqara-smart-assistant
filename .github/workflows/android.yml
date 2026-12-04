@@ -24,7 +24,7 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
       - name: Run JVM unit tests
-        run: ./gradlew --no-daemon :core:host:test :core:mcp:test :core:voice:test --stacktrace
+        run: ./gradlew --no-daemon :core:host:test :core:mcp:test :core:voice:test :app:testDebugUnitTest --stacktrace
       - name: Upload JVM test results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -37,6 +37,8 @@ jobs:
             core/mcp/build/reports/tests/test/
             core/voice/build/test-results/test/
             core/voice/build/reports/tests/test/
+            app/build/test-results/testDebugUnitTest/
+            app/build/reports/tests/testDebugUnitTest/
           if-no-files-found: error
           retention-days: 14
       - name: Build Debug APK
