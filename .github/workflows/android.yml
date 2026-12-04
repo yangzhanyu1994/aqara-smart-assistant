@@ -1,7 +1,7 @@
 name: Android CI
 on:
   push:
-    branches: [main, 'm0/**', 'm1/**', 'm2/**', 'prep/m3-on-v3', 'prep/m4-voice-v3']
+    branches: [main, 'm0/**', 'm1/**', 'm2/**', 'prep/m3-on-v3', 'prep/m4-voice-v3', 'integration/v3-voice-offline']
   pull_request:
 permissions:
   contents: read
