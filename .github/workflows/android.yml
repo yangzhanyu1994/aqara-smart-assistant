@@ -81,25 +81,7 @@ jobs:
               echo 'Android emulator process exited before boot'
               exit 1
             fi
-            if adb -s emulator-5554 get-state 2>/dev/null | grep -q '^device
-      - name: Install and launch the protected diagnostic screen
-        shell: bash
-        run: |
-          set -euo pipefail
-          adb shell input keyevent 82
-          adb install apk/app-debug.apk
-          adb logcat -c
-          package=com.aqaraassistant.app.m1check
-          activity=com.aqaraassistant.app.AqaraMcpSmokeActivity
-          adb shell am start -W -n "$package/$activity" | tee "$RUNNER_TEMP/aqara-launch.log"
-          grep -F 'Status: ok' "$RUNNER_TEMP/aqara-launch.log"
-          sleep 3
-          pid="$(adb shell pidof "$package" | tr -d '\r')"
-          test -n "$pid"
-          adb shell dumpsys activity activities | grep -E '(mResumedActivity|topResumedActivity).*AqaraMcpSmokeActivity'
-          if adb logcat --pid="$pid" -d -v brief | grep -F 'FATAL EXCEPTION'; then exit 1; fi
-          echo 'Emulator verified APK installation and activity launch; no credentials or device actions used.'
- &&
+            if [ "$(adb -s emulator-5554 get-state 2>/dev/null || true)" = 'device' ] &&
                [ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d '\r')" = '1' ]; then
               exit 0
             fi
