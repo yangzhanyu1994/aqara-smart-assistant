@@ -14,6 +14,7 @@ dependencies {
     implementation(project(":core:host"))
     implementation(project(":core:mcp"))
     implementation(project(":designsystem"))
+    implementation(project(":core:llm"))
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-svg:2.7.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.7")

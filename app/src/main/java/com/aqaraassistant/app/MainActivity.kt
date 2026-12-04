@@ -4,6 +4,7 @@ import android.app.Application
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
@@ -35,6 +36,9 @@ import androidx.lifecycle.viewModelScope
 import coil.ImageLoader
 import coil.compose.rememberAsyncImagePainter
 import coil.decode.SvgDecoder
+import com.aqaraassistant.app.assistant.V3AssistantMode
+import com.aqaraassistant.app.assistant.V3AssistantScreen
+import com.aqaraassistant.app.assistant.V3AssistantUiState
 import com.aqaraassistant.app.home.*
 import com.aqaraassistant.app.security.ProviderSecretStore
 import com.aqaraassistant.app.settings.V3CredentialStatus
@@ -42,7 +46,12 @@ import com.aqaraassistant.app.settings.V3SettingsScreen
 import com.aqaraassistant.app.settings.V3SettingsUiState
 import com.aqaraassistant.designsystem.V3BottomNavigation
 import com.aqaraassistant.designsystem.V3Destination
-import com.aqaraassistant.designsystem.V3Orb
+import com.aqaraassistant.llm.DeepSeekGateway
+import com.aqaraassistant.llm.LlmEvent
+import com.aqaraassistant.llm.LlmException
+import com.aqaraassistant.llm.LlmMessage
+import com.aqaraassistant.llm.LlmRequest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -66,6 +75,9 @@ data class V3LocalHomeState(
     val deepSeek: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val connectionHint: String? = null,
     val loading: Boolean = false,
+    val assistantMode: V3AssistantMode = V3AssistantMode.Idle,
+    val assistantText: String? = null,
+    val assistantHint: String? = null,
 ) {
     override fun toString() = "V3LocalHomeState(redacted)"
 }
@@ -77,6 +89,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private var refresh: Job? = null
     private var aqaraChange: Job? = null
     private var deepSeekChange: Job? = null
+    private var assistantTurn: Job? = null
 
     init {
         viewModelScope.launch {
@@ -108,7 +121,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             refresh?.cancel()
             aqaraChange?.cancel()
             mutable.update { it.copy(home = V3HomeUiState(), loading = false, connectionHint = null) }
-        } else deepSeekChange?.cancel()
+        } else {
+            deepSeekChange?.cancel()
+            cancelAssistant()
+        }
         val job = viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 if (secret == null) secrets.remove(provider) else secrets.save(provider, secret.trim())
@@ -161,6 +177,71 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 }
             }
         }
+    }
+
+    fun sendDeepSeek(input: String) {
+        val prompt = input.trim()
+        if (assistantTurn?.isActive == true) return
+        if (prompt.isBlank() || prompt.length > 2000 ||
+            Regex("(?i)sk-[a-z0-9_-]{12,}").containsMatchIn(prompt)) {
+            mutable.update { it.copy(assistantMode = V3AssistantMode.Error, assistantText = null,
+                assistantHint = "请输入不含密钥、且不超过 2000 字的消息。") }
+            return
+        }
+        assistantTurn = viewModelScope.launch {
+            mutable.update { it.copy(assistantMode = V3AssistantMode.Processing, assistantText = null, assistantHint = "正在向 DeepSeek 发送你输入的文字…") }
+            val stored = withContext(Dispatchers.IO) { secrets.load("deepseek") }
+            if (stored !is ProviderSecretStore.ReadResult.Available) {
+                mutable.update { it.copy(deepSeek = credentialStatus(stored), assistantMode = V3AssistantMode.Error,
+                    assistantHint = "请到「我的」保存 DeepSeek Key。") }
+                return@launch
+            }
+            var gateway: DeepSeekGateway? = null
+            try {
+                val client = DeepSeekGateway { stored.value }
+                gateway = client
+                val buffer = StringBuilder()
+                var finished = false
+                var proposedIgnored = false
+                client.stream(LlmRequest(model = "deepseek-flash", messages = listOf(LlmMessage.User(prompt)))).collect { event ->
+                    when (event) {
+                        is LlmEvent.TextDelta -> {
+                            val remaining = 4000 - buffer.length
+                            if (remaining > 0) buffer.append(event.text.take(remaining))
+                            mutable.update { it.copy(assistantText = buffer.toString()) }
+                        }
+                        is LlmEvent.ToolProposed -> proposedIgnored = true
+                        is LlmEvent.Finished -> finished = true
+                    }
+                }
+                if (finished && (buffer.isNotEmpty() || proposedIgnored)) {
+                    mutable.update { it.copy(deepSeek = V3CredentialStatus.Verified, assistantMode = V3AssistantMode.Idle,
+                        assistantHint = if (proposedIgnored) "模型提出了工具建议，App 没有执行。" else "只发送了你输入的文字。") }
+                } else {
+                    mutable.update { it.copy(assistantMode = V3AssistantMode.Error, assistantHint = "未收到完整的模型回复，请重试。") }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: LlmException) {
+                val hint = when (e.httpStatus) {
+                    401, 403 -> "DeepSeek 未接受这枚 Key，请到「我的」确认配置。"
+                    402 -> "DeepSeek 提示当前账号余额或额度不足。"
+                    429 -> "DeepSeek 请求受限，请稍后手动重试。"
+                    else -> "模型回复未完成，请检查连接后手动重试。"
+                }
+                mutable.update { it.copy(assistantMode = V3AssistantMode.Error, assistantHint = hint) }
+            } catch (_: Exception) {
+                mutable.update { it.copy(assistantMode = V3AssistantMode.Error, assistantHint = "模型回复未完成。") }
+            } finally {
+                gateway?.close()
+            }
+        }
+    }
+
+    fun cancelAssistant() {
+        assistantTurn?.cancel()
+        assistantTurn = null
+        mutable.update { it.copy(assistantMode = V3AssistantMode.Idle, assistantText = null, assistantHint = null) }
     }
 
     fun selectRoom(id: String) {
@@ -216,14 +297,21 @@ class MainActivity : ComponentActivity() {
                     ImageLoader.Builder(context).components { add(SvgDecoder.Factory()) }.build()
                 }
                 DisposableEffect(loader) { onDispose { loader.shutdown() } }
-                val protect = destination == V3Destination.Profile || screen.home.home != null
+                val protect = destination != V3Destination.Home || screen.home.home != null
                 DisposableEffect(protect) {
                     if (protect) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
                 }
                 val thumb = rememberAsyncImagePainter("file:///android_asset/v3_switch_thumb.svg", imageLoader = loader)
-                val navigate: (V3Destination) -> Unit = { openedDevice = null; destination = it }
+                val navigate: (V3Destination) -> Unit = {
+                    if (destination == V3Destination.Assistant && it != V3Destination.Assistant) model.cancelAssistant()
+                    openedDevice = null
+                    destination = it
+                }
+                BackHandler(enabled = destination != V3Destination.Home || openedDevice != null) {
+                    navigate(V3Destination.Home)
+                }
                 val selectedDevice = screen.home.home?.rooms?.flatMap { room ->
                     room.devices.map { room.name to it }
                 }?.singleOrNull { it.second.id == openedDevice }
@@ -240,17 +328,28 @@ class MainActivity : ComponentActivity() {
                         onSaveDeepSeek = model::saveDeepSeek, onRemoveDeepSeek = model::removeDeepSeek,
                         onTestAqara = if (screen.loading) null else model::refreshAqara,
                     )
-                    destination == V3Destination.Assistant -> Column(
-                        Modifier.fillMaxSize().background(Color(0xFF10151B)).safeDrawingPadding().padding(20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        Spacer(Modifier.weight(1f))
-                        V3Orb()
-                        Text("AI 对话与语音服务尚未接入")
-                        Spacer(Modifier.weight(1f))
-                        V3BottomNavigation(selected = destination, onSelect = navigate, icon = {}, modifier = Modifier.fillMaxWidth())
-                    }
+                    destination == V3Destination.Assistant -> V3AssistantScreen(
+                        state = V3AssistantUiState(
+                            mode = screen.assistantMode,
+                            connectionLabel = when (screen.deepSeek) {
+                                V3CredentialStatus.Verified -> "DeepSeek 已验证"
+                                V3CredentialStatus.SavedLocally -> "DeepSeek Key 已保存"
+                                else -> "DeepSeek 尚未配置"
+                            },
+                            headline = if (screen.assistantMode == V3AssistantMode.Processing) "正在回复" else "智能助手",
+                            detail = screen.assistantText,
+                            statusLabel = screen.assistantHint ?: "仅发送你输入的文字，不附带家庭数据",
+                            textEntryEnabled = screen.assistantMode != V3AssistantMode.Processing &&
+                                screen.deepSeek in setOf(V3CredentialStatus.SavedLocally, V3CredentialStatus.Verified),
+                        ),
+                        roomBackdrop = backdrop,
+                        orb = painterResource(R.drawable.v3_orb),
+                        onStartVoice = {},
+                        onRequestMicrophonePermission = {},
+                        onEndVoice = {},
+                        onSetMuted = {},
+                        onSendMessage = model::sendDeepSeek,
+                    )
                     selectedDevice?.second?.kind == V3HomeDeviceKind.AirConditioner -> V3ThermostatPanel(
                         assets = V3ThermostatAssets(
                             background = backdrop,
