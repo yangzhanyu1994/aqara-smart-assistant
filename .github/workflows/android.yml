@@ -1,7 +1,7 @@
 name: Android CI
 on:
   push:
-    branches: [main, 'm0/**']
+    branches: [main, 'm0/**', 'm1/**']
   pull_request:
 permissions:
   contents: read
@@ -14,7 +14,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify Gradle Wrapper JAR
-        run: echo '498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17  gradle/wrapper/gradle-wrapper.jar' | sha256sum --check
+        run: echo '2db75c40782f5e8ba1fc278a5574bab070adccb2d21ca5a6e5ed840888448046  gradle/wrapper/gradle-wrapper.jar' | sha256sum --check
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -23,9 +23,9 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
-      - name: Run Host Core unit tests
-        run: ./gradlew --no-daemon :core:host:test --stacktrace
-      - name: Upload Host Core test results
+      - name: Run JVM unit tests
+        run: ./gradlew --no-daemon :core:host:test :core:mcp:test --stacktrace
+      - name: Upload JVM test results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
@@ -33,6 +33,8 @@ jobs:
           path: |
             core/host/build/test-results/test/
             core/host/build/reports/tests/test/
+            core/mcp/build/test-results/test/
+            core/mcp/build/reports/tests/test/
           if-no-files-found: error
           retention-days: 14
       - name: Build Debug APK
