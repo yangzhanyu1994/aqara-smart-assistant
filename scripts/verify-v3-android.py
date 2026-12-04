@@ -133,8 +133,14 @@ def check_empty_credential_editor(profile):
             raise SystemExit("The Aqara fixture did not populate both input fields.")
         shell("input", "keyevent", "3")
         time.sleep(1)
+        components = [line.strip() for line in shell(
+            "cmd", "package", "query-activities", "--brief", "-a", "android.intent.action.MAIN",
+            "-c", "android.intent.category.LAUNCHER", "-p", PACKAGE,
+        ).splitlines() if line.strip().startswith(PACKAGE + "/")]
+        if len(components) != 1 or not components[0].endswith("MainActivity"):
+            raise SystemExit("V3 Preview did not resolve to a single desktop launcher on resume.")
         shell("am", "start", "-W", "-a", "android.intent.action.MAIN",
-              "-c", "android.intent.category.LAUNCHER", "-p", PACKAGE)
+              "-c", "android.intent.category.LAUNCHER", "-n", components[0])
         dialog = wait_for("配置 Aqara MCP", exact=True)
         require_disabled(dialog, "保存到本机")
         tap_label(dialog, "Bearer Token")

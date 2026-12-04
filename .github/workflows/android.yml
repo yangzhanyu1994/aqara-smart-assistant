@@ -173,7 +173,12 @@ jobs:
           adb shell settings put global animator_duration_scale 0
           adb logcat -c
           if [[ "$package" == "com.aqaraassistant.app.v3preview" ]]; then
-            adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$package" | tee "$RUNNER_TEMP/aqara-v3-launch.log"
+            # The Android launcher queries the LAUNCHER filter, then opens its component.
+            # A package-only ActivityManager intent additionally requires CATEGORY_DEFAULT.
+            mapfile -t launchers < <(adb shell cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$package" | tr -d '\r' | grep -F "$package/")
+            test "${#launchers[@]}" -eq 1
+            [[ "${launchers[0]}" =~ MainActivity$ ]]
+            adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "${launchers[0]}" | tee "$RUNNER_TEMP/aqara-v3-launch.log"
           else
             adb shell am start -W -n "$package/com.aqaraassistant.app.MainActivity" | tee "$RUNNER_TEMP/aqara-v3-launch.log"
           fi
