@@ -1,7 +1,7 @@
 name: Android CI
 on:
   push:
-    branches: [main, 'm0/**', 'm1/**', 'm2/**', 'prep/m3-on-v3', 'prep/m4-voice-v3', 'integration/v3-voice-offline']
+    branches: [main, 'm0/**', 'm1/**', 'm2/**', 'prep/m3-on-v3', 'prep/m4-voice-v3', 'integration/v3-voice-offline', 'integration/handset-acceptance']
   pull_request:
 permissions:
   contents: read
@@ -57,7 +57,7 @@ jobs:
 
   emulator-smoke:
     name: Android 35 emulator launch
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/m1/') || startsWith(github.head_ref, 'm1/') || startsWith(github.ref, 'refs/heads/m2/') || startsWith(github.head_ref, 'm2/') || github.ref == 'refs/heads/prep/m3-on-v3' || github.ref == 'refs/heads/prep/m4-voice-v3' || github.ref == 'refs/heads/integration/v3-voice-offline'
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/m1/') || startsWith(github.head_ref, 'm1/') || startsWith(github.ref, 'refs/heads/m2/') || startsWith(github.head_ref, 'm2/') || github.ref == 'refs/heads/prep/m3-on-v3' || github.ref == 'refs/heads/prep/m4-voice-v3' || github.ref == 'refs/heads/integration/v3-voice-offline' || github.ref == 'refs/heads/integration/handset-acceptance'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 18
