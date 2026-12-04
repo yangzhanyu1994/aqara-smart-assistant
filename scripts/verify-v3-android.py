@@ -94,6 +94,41 @@ def reveal_home_label(label="和家聊聊"):
     raise SystemExit(f"Expected home entry not visible after scrolling: {label}")
 
 
+def require_disabled(root, label):
+    # Compose may expose the text and its disabled button as separate accessibility nodes.
+    parents = {child: node for node in root.iter("node") for child in node}
+    controls = matching(root, label, exact=True)
+    if not controls:
+        raise SystemExit(f"Missing control: {label}")
+    for control in controls:
+        node = control
+        while node is not None and node.get("package") == PACKAGE:
+            if node.get("enabled") == "false":
+                break
+            node = parents.get(node)
+        else:
+            raise SystemExit(f"Control is enabled when it should be disabled: {label}")
+
+
+def check_empty_credential_editor(profile):
+    tap_label(profile, "家庭连接 · MCP")
+    pane = wait_for("家庭连接", exact=True)
+    wait_for("Streamable HTTP · 未配置", exact=True)
+    tap_label(pane, "Aqara MCP")
+    dialog = wait_for("配置 Aqara MCP", exact=True)
+    if not matching(dialog, "HTTPS 服务地址") or not matching(dialog, "Bearer Token"):
+        raise SystemExit("Aqara credential editor does not expose both fields.")
+    require_disabled(dialog, "保存到本机")
+    tap_label(dialog, "取消")
+    pane = wait_for("Streamable HTTP · 未配置", exact=True)
+    if matching(pane, "配置 Aqara MCP", exact=True):
+        raise SystemExit("The credential editor stayed open after cancellation.")
+    shell("input", "keyevent", "4")
+    profile = wait_for("AI 模型与 API")
+    print("Verified blank Aqara credentials cannot be saved and cancellation leaves the provider unconfigured.")
+    return profile
+
+
 def capture_png(expected=None):
     deadline = time.monotonic() + 16
     info = None
@@ -112,6 +147,7 @@ def main():
     parser.add_argument("--assistant", choices=("placeholder", "deepseek"))
     parser.add_argument("--cold-start-only", action="store_true")
     parser.add_argument("--check-scenes", action="store_true")
+    parser.add_argument("--check-settings", action="store_true")
     options = parser.parse_args()
     if shell("getprop", "ro.kernel.qemu") != "1":
         raise SystemExit("This check must run on the isolated Android emulator.")
@@ -152,6 +188,8 @@ def main():
         home = reveal_home_label()
         tap_label(home, "我的")
         settings = wait_for("AI 模型与 API")
+        if options.check_settings:
+            settings = check_empty_credential_editor(settings)
         tap_label(settings, "家")
         home = wait_for("未连接家庭", exact=True)
         tap_label(home, "AI")
