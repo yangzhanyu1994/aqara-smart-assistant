@@ -100,7 +100,13 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private var writeJob: Job? = null
     private var session: LightSession? = null
 
-    private data class LightBinding(val target: V3LightTarget, val id: AqaraCatalogId, val home: AqaraCatalogId?)
+    private data class LightBinding(
+        val target: V3LightTarget,
+        val light: AqaraCatalogLight,
+        val homeIds: Set<AqaraCatalogId>,
+    ) {
+        override fun toString() = "LightBinding(redacted)"
+    }
 
     private class LightSession(
         val controller: AqaraLightPowerController,
@@ -130,12 +136,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         val catalog = AqaraHomeCatalog(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
         return try {
             val snapshot = (catalog.refresh() as? AqaraCatalogResult.Ready)?.snapshot ?: return false
-            if (binding.home != null && snapshot.currentHome?.id != binding.home) return false
-            val match = snapshot.lights.singleOrNull {
-                it.deviceName == binding.target.name && it.endpointName == binding.target.endpoint &&
-                    it.room?.name == binding.target.room
-            }
-            match?.id == binding.id
+            snapshot.stillContainsLight(binding.homeIds, binding.light)
         } finally {
             withContext(NonCancellable) { catalog.close() }
         }
@@ -167,7 +168,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 val discovered = active.discover()
                 ensureActive()
                 val endpoint = (discovered as? AqaraLightDiscovery.Ready)?.endpoints
-                    ?.let(binding.target::match)?.takeIf { it.matchesCatalogId(binding.id) }
+                    ?.let(binding.target::match)?.takeIf { it.matchesCatalogId(binding.light.id) }
                 if (endpoint == null) {
                     val hint = when {
                         discovered is AqaraLightDiscovery.Ready -> "灯具名称、端点和房间未能唯一匹配，不可控制。"
@@ -359,6 +360,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         if (snapshot.homes.isEmpty()) return V3HomeUiState() to emptyMap()
         val home = snapshot.currentHome
         val targets = mutableMapOf<String, LightBinding>()
+        val homeIds = snapshot.homes.map { it.id }.toSet()
         val rooms = snapshot.rooms.mapIndexed { roomIndex, room ->
             val devices = snapshot.devices.filter { it.room?.id == room.id }.mapIndexedNotNull { i, device ->
                 val kind = when (device.deviceType.lowercase().filter(Char::isLetterOrDigit)) {
@@ -371,7 +373,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 val key = "room-$roomIndex-device-$i"
                 if (device is AqaraCatalogLight && device.deviceName.isNotBlank() &&
                     device.endpointName.isNotBlank() && room.name.isNotBlank()
-                ) targets[key] = LightBinding(V3LightTarget(device.deviceName, device.endpointName, room.name), device.id, home?.id)
+                ) targets[key] = LightBinding(
+                    V3LightTarget(device.deviceName, device.endpointName, room.name), device, homeIds,
+                )
                 V3HomeDevice(id = key, kind = kind, name = device.deviceName,
                     status = "未读取实时状态")
             }
