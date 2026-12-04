@@ -46,9 +46,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import mcp.AqaraMcp
+import mcp.AqaraReadReply
 import mcp.McpAuthorization
 import mcp.McpCredentialProvider
 import mcp.McpDiscoveryException
@@ -79,7 +79,7 @@ class AqaraMcpSmokeActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         enableEdgeToEdge()
         priorExitHint = recentExitHint()
-        installCrashMarker(File(noBackupFilesDir, "mcp-r2-exit"))
+        installCrashMarker(File(noBackupFilesDir, "mcp-debug-exit"))
         probeStage = "idle"
         window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         setContent {
@@ -89,7 +89,7 @@ class AqaraMcpSmokeActivity : ComponentActivity() {
                         Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        Text("Aqara MCP 验证 R2", style = MaterialTheme.typography.headlineSmall)
+                        Text("Aqara MCP 验证 R3", style = MaterialTheme.typography.headlineSmall)
                         Text("仅 Debug。Token 只在本次连接期间保留在内存；不会保存、记录或显示家庭数据。切到后台会断开。")
                         if (!connected && !busy && !closing) {
                             OutlinedTextField(
@@ -255,7 +255,7 @@ class AqaraMcpSmokeActivity : ComponentActivity() {
         if (ageMillis !in 0L..600_000L) return null
         return when (exit.reason) {
             ApplicationExitInfo.REASON_CRASH -> {
-                val code = readCrashMarker(File(noBackupFilesDir, "mcp-r2-exit"), exit.timestamp)
+                val code = readCrashMarker(File(noBackupFilesDir, "mcp-debug-exit"), exit.timestamp)
                 "诊断：Android 记录到最近一次运行崩溃（${code ?: "A1"}）。"
             }
             ApplicationExitInfo.REASON_CRASH_NATIVE -> "诊断：Android 记录到最近一次原生进程崩溃（A2）。"
@@ -331,13 +331,12 @@ class AqaraMcpSmokeActivity : ComponentActivity() {
     }
 
     private enum class ReadCheck(
-        val label: String, val toolName: String, val listKey: String,
-        val idKeys: List<String>, val nameKeys: List<String>,
+        val label: String, val toolName: String, val kind: AqaraReadReply.Kind,
         val optionalParameters: Set<String> = emptySet(),
     ) {
-        HOME("家庭", "all_homes_inquiry", "homes", listOf("home_id", "homeId"), listOf("home_name", "homeName")),
-        ROOM("房间", "position_base_inquiry", "positions", listOf("position_id", "positionId", "roomId"), listOf("position_name", "positionName", "roomName")),
-        DEVICE("设备", "device_base_inquiry", "devices", listOf("device_id", "deviceId", "did"), listOf("device_name", "deviceName"), setOf("position_ids", "device_types"));
+        HOME("家庭", "all_homes_inquiry", AqaraReadReply.Kind.HOME),
+        ROOM("房间", "position_base_inquiry", AqaraReadReply.Kind.ROOM),
+        DEVICE("设备", "device_base_inquiry", AqaraReadReply.Kind.DEVICE, setOf("position_ids", "device_types"));
 
         val toolId: ToolId get() = ToolId(AqaraMcp.serverId, toolName)
     }
@@ -399,36 +398,18 @@ class AqaraMcpSmokeActivity : ComponentActivity() {
             return schema["\$defs"]?.let { it is JsonObject && it.isEmpty() } ?: true
         }
 
-        // The SDK returns a CallToolResult envelope. Never unpack arbitrary data into the UI.
-        fun recognizeList(source: String, check: ReadCheck): String {
-            val unknown = "已收到工具响应，但无法识别${check.label}列表结构；未确认数据读取。"
-            if (source.length > 1_000_000) return unknown
-            val envelope = runCatching { Json.parseToJsonElement(source) as? JsonObject }.getOrNull() ?: return unknown
-            val structured = envelope["structuredContent"]
-            val candidate = when (structured) {
-                is JsonArray -> structured
-                is JsonObject -> (structured[check.listKey] ?: structured["data"]) as? JsonArray
-                else -> null
-            } ?: run {
-                val first = (envelope["content"] as? JsonArray)?.singleOrNull() as? JsonObject
-                val raw = (first?.get("text") as? JsonPrimitive)?.takeIf { it.isString }?.content
-                if (first?.get("type") != JsonPrimitive("text") || raw == null) return unknown
-                when (val parsed = runCatching { Json.parseToJsonElement(raw) }.getOrNull()) {
-                    is JsonArray -> parsed
-                    is JsonObject -> (parsed[check.listKey] ?: parsed["data"]) as? JsonArray
-                    else -> null
-                }
-            } ?: return unknown
-            if (candidate.isEmpty()) return "已识别为空的${check.label}列表；未确认能读取非空数据。"
-            val isRecognizedList = candidate.all { row ->
-                if (row !is JsonObject) false else {
-                    val id = check.idKeys.firstNotNullOfOrNull { row[it] }
-                    val name = check.nameKeys.firstNotNullOfOrNull { row[it] }
-                    id is JsonPrimitive && id != JsonNull && id.content.isNotBlank() &&
-                        name is JsonPrimitive && name != JsonNull && name.isString && name.content.isNotBlank()
-                }
+        private fun recognizeList(source: String, check: ReadCheck): String {
+            val outcome = AqaraReadReply.recognize(source, check.kind)
+            return when (outcome.outcome) {
+                AqaraReadReply.Outcome.RECOGNIZED ->
+                    "已识别${check.label}列表；未显示任何详情，未执行设备控制。"
+                AqaraReadReply.Outcome.EMPTY ->
+                    "已识别为空的${check.label}列表（${outcome.code}）；未确认能读取非空数据。"
+                AqaraReadReply.Outcome.SERVICE_ERROR ->
+                    "服务返回错误（${outcome.code}）；未显示服务原文。"
+                AqaraReadReply.Outcome.UNRECOGNIZED ->
+                    "收到工具响应但仍无法识别${check.label}列表（${outcome.code}）。这个代码不含家庭数据。"
             }
-            return if (isRecognizedList) "已收到可识别的${check.label}列表；未显示任何详情，未执行设备控制。" else unknown
         }
     }
 }

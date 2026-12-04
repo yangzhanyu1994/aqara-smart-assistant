@@ -24,3 +24,9 @@
 R2 诊断入口关闭独立 GET/SSE 监听，保留 SDK 的 Streamable HTTP POST（包括服务端对 POST 返回的 SSE）。发现和每次只读请求使用短连接，结束后释放；页面不会调用 `finish()`。运行时生产默认行为不变。真机退出根因尚无设备日志证实。
 
 重新打开入口时，只会展示 Android 记录的安全分类码：A1（应用崩溃，可能附有阶段/模块/行号分类）、A2（原生崩溃）、A3（无响应）、A4（内存不足）。应用不保存堆栈、异常文字、Token 或家庭数据；仅 Debug 崩溃时尝试写入固定分类码及时间。如果仍退出，重开后报告分类码或「没有诊断码」即可。
+
+### R3：兼容只读响应的封装
+
+R2 真机能收到三项工具响应，但未识别出列表。Aqara 的[官方 MCP 工具说明](https://github.com/aqara/aqara-mcp-server)描述了返回内容的含义，未给出远程 MCP 的完整原始实例。[Aqara 开放平台设备文档](https://opendoc.aqara.com/en/docs/developmanual/apiDocument/DeviceManagement.html)示例说明部分服务使用嵌套的 `result.data`；不能据此假定真实 MCP 一定相同。
+
+R3 在手机本地识别 MCP 的结构化内容和文本 JSON（支持多块、JSON 围栏与常见嵌套封装），并区分非空列表、空列表、服务错误及不识别。诊断如 `H-T-J` 只表示家庭工具收到 JSON 文本但没有识别到匹配列表，不包含实际键名、数量、设备号、Token 或内容。对照样例测试并非真实家庭数据验证。
