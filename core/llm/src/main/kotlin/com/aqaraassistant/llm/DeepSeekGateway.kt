@@ -352,6 +352,15 @@ private class PendingProposal {
         }
     }
 
-    fun build(): LlmToolProposal =
-        LlmToolProposal(id ?: badStream(), name ?: badStream(), parseObject(arguments.toString()))
+    fun build(): LlmToolProposal {
+        val toolName = name ?: badStream()
+        val raw = arguments.toString()
+        val parsed = if (toolName == LocalLightIntentGate.TOOL_NAME) {
+            // Validate at the provider boundary, before JSON parsing can erase duplicate keys.
+            LocalLightIntentGate.strictArguments(raw) ?: badStream()
+        } else {
+            parseObject(raw)
+        }
+        return LlmToolProposal(id ?: badStream(), toolName, parsed)
+    }
 }
