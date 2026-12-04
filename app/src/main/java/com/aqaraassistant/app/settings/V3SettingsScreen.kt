@@ -378,7 +378,10 @@ private fun LocalSkillsContent(
     if (catalog.entries.isEmpty()) {
         SettingRow("暂无已导入技能", "仅本次设置会话保留目录。")
     } else {
-        for (entry in catalog.entries) SettingRow(entry.id, "版本 ${entry.version} · 不可执行")
+        for (entry in catalog.entries) {
+            val version = entry.version?.let { "版本 $it" } ?: "未声明版本"
+            SettingRow(entry.id, "$version · 不可执行")
+        }
     }
 }
 

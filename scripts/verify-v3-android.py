@@ -154,21 +154,26 @@ def check_empty_local_skills(import_fixture=False):
         raise SystemExit("The offline catalog unexpectedly exposed execution.")
     if import_fixture:
         import_local_skill_through_documents_ui(pane)
+        pane = wait_for("aqara-ci-test", exact=True)
+        import_local_skill_through_documents_ui(pane, unversioned=True)
     shell("input", "keyevent", "4")
     print("Verified the skills directory and return.")
     return wait_for("AI 模型与 API")
 
 
-def import_local_skill_through_documents_ui(pane):
+def import_local_skill_through_documents_ui(pane, unversioned=False):
     if shell("getprop", "ro.kernel.qemu") != "1":
         raise SystemExit("The synthetic document must only be seeded on the isolated emulator.")
     # .txt requests text/plain reliably across the Android sample document providers.
     # The document itself uses the app's admitted SKILL.md metadata format.
-    name = "aqara-ci-skill-fixture.txt"
+    name = "aqara-ci-preview-fixture.txt" if unversioned else "aqara-ci-skill-fixture.txt"
     remote = "/sdcard/Download/" + name
     fixture = ("---\nname: aqara-ci-test\nversion: 1.0.0\n"
                "description: Synthetic offline fixture\n---\n"
                "This text is not executed or sent anywhere.\n")
+    if unversioned:
+        fixture = ('---\nname: ci-preview\n'
+                   'description: "Multiline metadata\nwith no version."\n---\nInert preview.\n')
     try:
         with tempfile.TemporaryDirectory() as directory:
             local = Path(directory, name)
@@ -184,6 +189,12 @@ def import_local_skill_through_documents_ui(pane):
             tap_label(drawer, "Downloads", packages=PICKERS)
             picker = wait_for(name, exact=True, packages=PICKERS)
         tap_label(picker, name, packages=PICKERS)
+        if unversioned:
+            imported = wait_for("ci-preview", exact=True)
+            if not matching(imported, "未声明版本 · 不可执行", exact=True):
+                raise SystemExit("Unversioned preview was not clearly marked non-executable.")
+            print("Verified an unversioned multiline skill previews without runtime permission.")
+            return
         imported = wait_for("aqara-ci-test", exact=True)
         if not matching(imported, "版本 1.0.0 · 不可执行", exact=True):
             raise SystemExit("An imported document did not produce an inert versioned listing.")

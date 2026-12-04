@@ -3,6 +3,7 @@ package skills
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
+import java.security.MessageDigest
 
 /** A bounded, session-only registry: no raw Markdown, resources, permissions, or execution. */
 class LocalSkillCatalog private constructor(private val listings: List<LocalSkillEntry>) {
@@ -19,26 +20,34 @@ class LocalSkillCatalog private constructor(private val listings: List<LocalSkil
             size += count
         }
         if (size == bytes.size) return LocalSkillImportResult.Invalid
-        val skill = try {
-            SkillImport.parse(Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes, 0, size)).toString())
+        val text = try {
+            Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes, 0, size)).toString()
         } catch (_: CharacterCodingException) {
             return LocalSkillImportResult.Invalid
-        } catch (_: InvalidSkill) {
-            return LocalSkillImportResult.Invalid
         }
-        val found = listings.firstOrNull { it.id == skill.id && it.version == skill.version }
+        val entry = try {
+            val skill = SkillImport.parse(text)
+            LocalSkillEntry(skill.id, skill.version, skill.fingerprint)
+        } catch (_: InvalidSkill) {
+            val id = UnversionedSkillPreview.nameOf(text) ?: return LocalSkillImportResult.Invalid
+            // No InstalledSkill, ImportedSkill, description or source identity is produced.
+            val digest = MessageDigest.getInstance("SHA-256")
+            digest.update(bytes, 0, size)
+            val fingerprint = digest.digest().joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
+            LocalSkillEntry(id, null, fingerprint)
+        }
+        val found = listings.firstOrNull { it.id == entry.id && it.version == entry.version }
         if (found != null) {
-            return if (found.hasFingerprint(skill.fingerprint)) LocalSkillImportResult.Duplicate
+            return if (found.sameDocument(entry)) LocalSkillImportResult.Duplicate
                 else LocalSkillImportResult.Conflict
         }
         if (listings.size == 16) return LocalSkillImportResult.Full
-        return LocalSkillImportResult.Added(LocalSkillCatalog(listings +
-            LocalSkillEntry(skill.id, skill.version, skill.fingerprint)))
+        return LocalSkillImportResult.Added(LocalSkillCatalog(listings + entry))
     }
 }
 
-class LocalSkillEntry internal constructor(val id: String, val version: String, private val fingerprint: String) {
-    internal fun hasFingerprint(expected: String) = fingerprint == expected
+class LocalSkillEntry internal constructor(val id: String, val version: String?, private val fingerprint: String) {
+    internal fun sameDocument(other: LocalSkillEntry) = fingerprint == other.fingerprint
 }
 
 sealed interface LocalSkillImportResult {
