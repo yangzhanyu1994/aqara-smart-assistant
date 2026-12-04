@@ -52,6 +52,23 @@ class AqaraReadReplyTest {
             AqaraReadReply.recognize(response, kind))
     }
 
+    @Test fun recognizesTheObservedAqaraOutputsTableWithoutReturningHomeCells() {
+        val shape = """{"structuredContent":{"message":"Tool execution succeeded","outputs":[["home name","home id"],["local fixture","fixture-private-id"]],"trace_id":"fixture"},"content":[],"isError":false}"""
+        val result = AqaraReadReply.recognize(shape, AqaraReadReply.Kind.HOME)
+        assertEquals(AqaraReadReply.Result(AqaraReadReply.Outcome.RECOGNIZED, "H-S-L"), result)
+        assertFalse(result.toString().contains("fixture-private-id"))
+        assertEquals(AqaraReadReply.Outcome.UNRECOGNIZED,
+            AqaraReadReply.recognize(shape, AqaraReadReply.Kind.ROOM).outcome)
+    }
+
+    @Test fun recognizesMultipleHomeChoiceInsteadOfTreatingItAsAnUnrecognizedList() {
+        val shape = """{"structuredContent":{"result":{"message":"Tool call failed","outputs":{"code":"ERROR.MultiHomesNeedChoice","message":"fixture"}}},"isError":false}"""
+        assertEquals(AqaraReadReply.Result(AqaraReadReply.Outcome.HOME_SELECTION_REQUIRED, "R-S-C"),
+            AqaraReadReply.recognize(shape, AqaraReadReply.Kind.ROOM))
+        assertEquals(AqaraReadReply.Result(AqaraReadReply.Outcome.HOME_SELECTION_REQUIRED, "D-S-C"),
+            AqaraReadReply.recognize(shape, AqaraReadReply.Kind.DEVICE))
+    }
+
     private fun text(vararg blocks: String): String = buildJsonObject {
         put("isError", false)
         put("content", JsonArray(blocks.map { block -> buildJsonObject {

@@ -30,3 +30,9 @@ R2 诊断入口关闭独立 GET/SSE 监听，保留 SDK 的 Streamable HTTP POST
 R2 真机能收到三项工具响应，但未识别出列表。Aqara 的[官方 MCP 工具说明](https://github.com/aqara/aqara-mcp-server)描述了返回内容的含义，未给出远程 MCP 的完整原始实例。[Aqara 开放平台设备文档](https://opendoc.aqara.com/en/docs/developmanual/apiDocument/DeviceManagement.html)示例说明部分服务使用嵌套的 `result.data`；不能据此假定真实 MCP 一定相同。
 
 R3 在手机本地识别 MCP 的结构化内容和文本 JSON（支持多块、JSON 围栏与常见嵌套封装），并区分非空列表、空列表、服务错误及不识别。诊断如 `H-T-J` 只表示家庭工具收到 JSON 文本但没有识别到匹配列表，不包含实际键名、数量、设备号、Token 或内容。对照样例测试并非真实家庭数据验证。
+
+### R4：真实远程响应核对
+
+经用户授权，仅在虚拟机对 Aqara 官方端点验证工具发现和三项只读。实际家庭结果为 `outputs` 二维表格，表头是 `home name` 和 `home id`；R4 解析并验证行，不显示单元格。房间和设备在协议层返回响应，但业务层报告 `ERROR.MultiHomesNeedChoice`。这不是单纯的解析错误；必须先明确选择家庭才能继续验证。
+
+工具发现可见 `switch_home`（参数 `home`）。文档及已发现描述未说明切换是否会影响账号的默认家庭，因此本阶段不会自动执行切换。用合成占位样例防回归，不能把尚未选定家庭的两项记作读取通过。

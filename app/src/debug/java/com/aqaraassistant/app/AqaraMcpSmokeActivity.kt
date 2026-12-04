@@ -89,7 +89,7 @@ class AqaraMcpSmokeActivity : ComponentActivity() {
                         Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        Text("Aqara MCP 验证 R3", style = MaterialTheme.typography.headlineSmall)
+                        Text("Aqara MCP 验证 R4", style = MaterialTheme.typography.headlineSmall)
                         Text("仅 Debug。Token 只在本次连接期间保留在内存；不会保存、记录或显示家庭数据。切到后台会断开。")
                         if (!connected && !busy && !closing) {
                             OutlinedTextField(
@@ -405,6 +405,8 @@ class AqaraMcpSmokeActivity : ComponentActivity() {
                     "已识别${check.label}列表；未显示任何详情，未执行设备控制。"
                 AqaraReadReply.Outcome.EMPTY ->
                     "已识别为空的${check.label}列表（${outcome.code}）；未确认能读取非空数据。"
+                AqaraReadReply.Outcome.HOME_SELECTION_REQUIRED ->
+                    "Aqara 检测到多个家庭，需要先选择家庭（${outcome.code}）。此测试入口不会更改家庭设置。"
                 AqaraReadReply.Outcome.SERVICE_ERROR ->
                     "服务返回错误（${outcome.code}）；未显示服务原文。"
                 AqaraReadReply.Outcome.UNRECOGNIZED ->
