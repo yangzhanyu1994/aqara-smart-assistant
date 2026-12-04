@@ -8,8 +8,8 @@ class VoiceStartDecisionTest {
         val flags = listOf(false, true)
         for (confirmed in flags) for (foreground in flags) for (permission in flags)
             for (configured in flags) for (busy in flags) {
-                val allowed = decideVoiceStart(confirmed, foreground, permission, configured, busy)
-                    == VoiceStartDecision.Ready
+                val decision = decideVoiceStart(confirmed, foreground, permission, configured, busy)
+                val allowed = decision == VoiceStartDecision.Ready
                 assertEquals(confirmed && foreground && permission && configured && !busy, allowed)
             }
     }
