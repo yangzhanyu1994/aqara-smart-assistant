@@ -1,7 +1,7 @@
 name: Android CI
 on:
   push:
-    branches: [main, 'm0/**', 'm1/**', 'm2/**', 'prep/m3-on-v3', 'prep/m4-voice-v3', 'integration/v3-voice-offline', 'integration/handset-acceptance', 'prep/gemini-text-selection']
+    branches: [main, 'm0/**', 'm1/**', 'm2/**', 'prep/m3-on-v3', 'prep/m4-voice-v3', 'integration/v3-voice-offline', 'integration/handset-acceptance', 'prep/gemini-text-selection', 'integration/handset-feature-batch']
   pull_request:
 permissions:
   contents: read
@@ -24,7 +24,7 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
       - name: Run JVM unit tests
-        run: ./gradlew --no-daemon :core:host:test :core:mcp:test :core:llm:test :core:voice:test :app:testDebugUnitTest --stacktrace
+        run: ./gradlew --no-daemon :core:host:test :core:mcp:test :core:llm:test :core:voice:test :core:skills:test :app:testDebugUnitTest --stacktrace
       - name: Upload JVM test results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -38,6 +38,7 @@ jobs:
             core/llm/build/test-results/test/
             core/llm/build/reports/tests/test/
             core/voice/build/test-results/test/
+            core/skills/build/test-results/test/
             core/voice/build/reports/tests/test/
             app/build/test-results/testDebugUnitTest/
             app/build/reports/tests/testDebugUnitTest/
@@ -57,7 +58,7 @@ jobs:
 
   emulator-smoke:
     name: Android 35 emulator launch
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/m1/') || startsWith(github.head_ref, 'm1/') || startsWith(github.ref, 'refs/heads/m2/') || startsWith(github.head_ref, 'm2/') || github.ref == 'refs/heads/prep/m3-on-v3' || github.ref == 'refs/heads/prep/m4-voice-v3' || github.ref == 'refs/heads/integration/v3-voice-offline' || github.ref == 'refs/heads/integration/handset-acceptance' || github.ref == 'refs/heads/prep/gemini-text-selection'
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/m1/') || startsWith(github.head_ref, 'm1/') || startsWith(github.ref, 'refs/heads/m2/') || startsWith(github.head_ref, 'm2/') || github.ref == 'refs/heads/prep/m3-on-v3' || github.ref == 'refs/heads/prep/m4-voice-v3' || github.ref == 'refs/heads/integration/v3-voice-offline' || github.ref == 'refs/heads/integration/handset-acceptance' || github.ref == 'refs/heads/prep/gemini-text-selection' || github.ref == 'refs/heads/integration/handset-feature-batch'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 18
@@ -161,6 +162,8 @@ jobs:
           extra=()
           if [[ "$GITHUB_REF" == "refs/heads/prep/gemini-text-selection" ]]; then
             extra+=(--check-gemini-fixture)
+          elif [[ "$GITHUB_REF" == "refs/heads/integration/handset-feature-batch" ]]; then
+            extra+=(--check-gemini-fixture --check-skills --import-skill-fixture)
           fi
           python3 scripts/verify-v3-android.py --assistant deepseek --check-voice-deny --check-scenes --check-settings "${extra[@]}"
       - name: Upload reference-size V3 home screenshot

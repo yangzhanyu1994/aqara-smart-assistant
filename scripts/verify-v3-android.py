@@ -3,6 +3,7 @@ import argparse
 import os
 import re
 import subprocess
+import tempfile
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -10,6 +11,7 @@ from pathlib import Path
 SERIAL = "emulator-5554"
 PACKAGE = "com.aqaraassistant.app.m1check"
 REMOTE = "/sdcard/aqara-navigation-ci.xml"
+PICKERS = frozenset({"com.android.documentsui", "com.google.android.documentsui"})
 
 
 def adb(*args, timeout=18):
@@ -26,10 +28,10 @@ def snapshot():
     return ET.fromstring(adb("exec-out", "cat", REMOTE, timeout=5))
 
 
-def matching(root, label, exact=False):
+def matching(root, label, exact=False, packages=(PACKAGE,)):
     result = []
     for node in root.iter("node"):
-        if node.get("package") != PACKAGE:
+        if node.get("package") not in packages:
             continue
         names = [node.get("text", "").strip(), node.get("content-desc", "").strip()]
         if any(value == label if exact else label in value for value in names):
@@ -37,11 +39,11 @@ def matching(root, label, exact=False):
     return result
 
 
-def wait_for(label, exact=False):
+def wait_for(label, exact=False, packages=(PACKAGE,)):
     for attempt in range(7):
         try:
             root = snapshot()
-            if matching(root, label, exact=exact):
+            if matching(root, label, exact=exact, packages=packages):
                 return root
         except (subprocess.SubprocessError, ET.ParseError):
             pass
@@ -50,9 +52,9 @@ def wait_for(label, exact=False):
     raise SystemExit(f"Expected screen label not found: {label}")
 
 
-def tap_label(root, label):
+def tap_label(root, label, packages=(PACKAGE,)):
     centers = set()
-    for node in matching(root, label, exact=True):
+    for node in matching(root, label, exact=True, packages=packages):
         edges = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
         if edges:
             left, top, right, bottom = map(int, edges.groups())
@@ -218,6 +220,79 @@ def check_gemini_fixture_selection(profile):
     return wait_for("AI 模型与 API")
 
 
+def check_empty_local_skills(import_fixture=False):
+    profile = reveal_home_label("本地技能")
+    tap_label(profile, "本地技能")
+    pane = wait_for("暂无已导入技能", exact=True)
+    if not matching(pane, "选择 SKILL.md", exact=True):
+        raise SystemExit("The app did not expose a local skill picker.")
+    if matching(pane, "运行技能", exact=True):
+        raise SystemExit("The offline catalog unexpectedly exposed execution.")
+    if import_fixture:
+        import_local_skill_through_documents_ui(pane)
+        pane = wait_for("aqara-ci-test", exact=True)
+        import_local_skill_through_documents_ui(pane, unversioned=True)
+    shell("input", "keyevent", "4")
+    print("Verified the skills directory and return.")
+    return wait_for("AI 模型与 API")
+
+
+def import_local_skill_through_documents_ui(pane, unversioned=False):
+    if shell("getprop", "ro.kernel.qemu") != "1":
+        raise SystemExit("The synthetic document must only be seeded on the isolated emulator.")
+    # .txt requests text/plain reliably across the Android sample document providers.
+    # The document itself uses the app's admitted SKILL.md metadata format.
+    name = "aqara-ci-preview-fixture.txt" if unversioned else "aqara-ci-skill-fixture.txt"
+    remote = "/sdcard/Download/" + name
+    fixture = ("---\nname: aqara-ci-test\nversion: 1.0.0\n"
+               "description: Synthetic offline fixture\n---\n"
+               "This text is not executed or sent anywhere.\n")
+    if unversioned:
+        fixture = ('---\nname: ci-preview\n'
+                   'description: "Multiline metadata\nwith no version."\n---\nInert preview.\n')
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            local = Path(directory, name)
+            local.write_text(fixture, encoding="utf-8")
+            adb("push", str(local), remote)
+        # The default Downloads root includes the file through the platform provider.
+        shell("am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE", "-d", "file://" + remote)
+        tap_label(pane, "选择 SKILL.md")
+        picker = wait_for("Show roots", exact=True, packages=PICKERS)
+        if not matching(picker, name, exact=True, packages=PICKERS):
+            tap_label(picker, "Show roots", packages=PICKERS)
+            drawer = wait_for("Downloads", exact=True, packages=PICKERS)
+            tap_label(drawer, "Downloads", packages=PICKERS)
+            picker = wait_for(name, exact=True, packages=PICKERS)
+        tap_label(picker, name, packages=PICKERS)
+        if unversioned:
+            imported = wait_for("ci-preview", exact=True)
+            if not matching(imported, "未声明版本 · 不可执行", exact=True):
+                raise SystemExit("Unversioned preview was not clearly marked non-executable.")
+            print("Verified an unversioned multiline skill previews without runtime permission.")
+            return
+        imported = wait_for("aqara-ci-test", exact=True)
+        if not matching(imported, "版本 1.0.0 · 不可执行", exact=True):
+            raise SystemExit("An imported document did not produce an inert versioned listing.")
+        if matching(imported, "This text is not executed or sent anywhere."):
+            raise SystemExit("Raw skill body was exposed in the metadata-only listing.")
+        print("Verified a real system document selection and inert metadata listing.")
+        tap_label(imported, "检查本机技能目录")
+        consent = wait_for("检查本机目录？", exact=True)
+        if matching(consent, "本机只读检查完成：1 条", exact=True):
+            raise SystemExit("The local capability was invoked without confirmation.")
+        tap_label(consent, "取消")
+        imported = wait_for("aqara-ci-test", exact=True)
+        if matching(imported, "本机只读检查完成：1 条", exact=True):
+            raise SystemExit("Cancelling permission still dispatched the read.")
+        tap_label(imported, "检查本机技能目录")
+        tap_label(wait_for("检查本机目录？", exact=True), "确认检查")
+        wait_for("本机只读检查完成：1 条", exact=True)
+        print("Verified a confirmed read-only capability and no dispatch on cancellation.")
+    finally:
+        shell("rm", "-f", remote)
+
+
 def capture_png(expected=None):
     deadline = time.monotonic() + 16
     info = None
@@ -257,6 +332,8 @@ def main():
     parser.add_argument("--check-scenes", action="store_true")
     parser.add_argument("--check-settings", action="store_true")
     parser.add_argument("--check-gemini-fixture", action="store_true")
+    parser.add_argument("--check-skills", action="store_true")
+    parser.add_argument("--import-skill-fixture", action="store_true")
     options = parser.parse_args()
     if shell("getprop", "ro.kernel.qemu") != "1":
         raise SystemExit("This check must run on the isolated Android emulator.")
@@ -313,6 +390,8 @@ def main():
             settings = check_empty_gemini_editor(settings)
         if options.check_gemini_fixture:
             settings = check_gemini_fixture_selection(settings)
+        if options.check_skills:
+            settings = check_empty_local_skills(import_fixture=options.import_skill_fixture)
         tap_label(settings, "家")
         home = wait_for("未连接家庭", exact=True)
         tap_label(home, "AI")

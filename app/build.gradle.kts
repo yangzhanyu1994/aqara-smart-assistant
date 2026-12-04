@@ -16,6 +16,7 @@ dependencies {
     implementation(project(":designsystem"))
     implementation(project(":core:llm"))
     implementation(project(":core:voice"))
+    implementation(project(":core:skills"))
     testImplementation(kotlin("test-junit"))
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
     implementation("io.coil-kt:coil-compose:2.7.0")
