@@ -20,7 +20,7 @@ object AqaraReadReply {
         ROOM(setOf("positions", "positionlist", "rooms", "roomlist", "positioninfos", "roominfos", "spaces"),
             setOf("positionid", "roomid", "spaceid"), setOf("positionname", "roomname", "spacename"), "R"),
         DEVICE(setOf("devices", "devicelist", "deviceinfos", "devicedata"),
-            setOf("deviceid", "did", "subjectid"), setOf("devicename", "subjectname"), "D"),
+            setOf("deviceid", "endpointid", "did", "subjectid"), setOf("devicename", "subjectname"), "D"),
     }
 
     enum class Outcome { RECOGNIZED, EMPTY, UNRECOGNIZED, HOME_SELECTION_REQUIRED, SERVICE_ERROR }

@@ -61,6 +61,12 @@ class AqaraReadReplyTest {
             AqaraReadReply.recognize(shape, AqaraReadReply.Kind.ROOM).outcome)
     }
 
+    @Test fun recognizesTheObservedEndpointIdDeviceTable() {
+        val wrapped = """{"result":{"message":"Tool execution succeeded","outputs":[["endpoint id","endpoint name","device name","device type","position name","position id"],["fixture-endpoint","fixture channel","fixture device","Light","fixture room","fixture room id"]]}}"""
+        val reply = AqaraReadReply.recognize(text(wrapped), AqaraReadReply.Kind.DEVICE)
+        assertEquals(AqaraReadReply.Result(AqaraReadReply.Outcome.RECOGNIZED, "D-T-L"), reply)
+    }
+
     @Test fun recognizesMultipleHomeChoiceInsteadOfTreatingItAsAnUnrecognizedList() {
         val shape = """{"structuredContent":{"result":{"message":"Tool call failed","outputs":{"code":"ERROR.MultiHomesNeedChoice","message":"fixture"}}},"isError":false}"""
         assertEquals(AqaraReadReply.Result(AqaraReadReply.Outcome.HOME_SELECTION_REQUIRED, "R-S-C"),
