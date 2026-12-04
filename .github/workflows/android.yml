@@ -151,7 +151,7 @@ jobs:
           retention-days: 14
 
       - name: Verify offline V3 navigation at Figma viewport
-        run: python3 scripts/verify-v3-android.py --assistant placeholder
+        run: python3 scripts/verify-v3-android.py --assistant placeholder --check-scenes
       - name: Upload reference-size V3 home screenshot
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -159,4 +159,12 @@ jobs:
           name: aqara-v3-home-390x860
           path: ${{ runner.temp }}/aqara-v3-home-390x860.png
           if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload empty scene preview screenshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: aqara-v3-scenes-390x860
+          path: ${{ runner.temp }}/aqara-v3-scenes-390x860.png
+          if-no-files-found: error
           retention-days: 14

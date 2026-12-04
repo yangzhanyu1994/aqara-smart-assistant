@@ -418,6 +418,7 @@ class MainActivity : ComponentActivity() {
                 val light by model.lightState.collectAsState()
                 var destination by remember { mutableStateOf(V3Destination.Home) }
                 var openedDevice by remember { mutableStateOf<String?>(null) }
+                var openedScenes by remember { mutableStateOf(false) }
                 val context = LocalContext.current.applicationContext
                 val loader = remember(context) {
                     ImageLoader.Builder(context).components { add(SvgDecoder.Factory()) }.build()
@@ -430,13 +431,27 @@ class MainActivity : ComponentActivity() {
                     onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
                 }
                 val thumb = rememberAsyncImagePainter("file:///android_asset/v3_switch_thumb.svg", imageLoader = loader)
-                val navigate: (V3Destination) -> Unit = { model.clearLight(); openedDevice = null; destination = it }
+                val navigate: (V3Destination) -> Unit = {
+                    model.clearLight()
+                    openedDevice = null
+                    openedScenes = false
+                    destination = it
+                }
                 val selectedDevice = screen.home.home?.rooms?.flatMap { room ->
                     room.devices.map { room.name to it }
                 }?.singleOrNull { it.second.id == openedDevice }
-                BackHandler(enabled = openedDevice != null) { model.clearLight(); openedDevice = null }
+                BackHandler(enabled = openedScenes || openedDevice != null) {
+                    model.clearLight()
+                    openedDevice = null
+                    openedScenes = false
+                }
                 val backdrop = painterResource(R.drawable.v3_room)
                 when {
+                    openedScenes -> V3SceneScreen(
+                        state = V3SceneUiState.AwaitingCatalog,
+                        onBack = { openedScenes = false },
+                        onSelectDestination = navigate,
+                    )
                     destination == V3Destination.Profile -> V3SettingsScreen(
                         uiState = V3SettingsUiState(
                             homeLabel = screen.home.home?.name,
@@ -515,7 +530,9 @@ class MainActivity : ComponentActivity() {
                     else -> V3HomeScreen(
                         uiState = screen.home, toggleThumb = thumb,
                         onSelectRoom = model::selectRoom, onToggleDevice = { _, _ -> },
-                        onSelectDestination = navigate, onOpenDevice = { key ->
+                        onSelectDestination = navigate,
+                        onOpenScenes = { model.clearLight(); openedDevice = null; openedScenes = true },
+                        onOpenDevice = { key ->
                             openedDevice = key
                             if (screen.home.home?.rooms?.flatMap { it.devices }?.singleOrNull { it.id == key }
                                     ?.kind == V3HomeDeviceKind.Light

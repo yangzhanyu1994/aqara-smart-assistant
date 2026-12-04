@@ -119,6 +119,7 @@ fun V3HomeScreen(
     modifier: Modifier = Modifier,
     highContrast: Boolean = false,
     onOpenDevice: (String) -> Unit = {},
+    onOpenScenes: (() -> Unit)? = null,
 ) {
     val home = uiState.home
     val room = home?.rooms?.firstOrNull { it.id == home.selectedRoomId }
@@ -176,7 +177,11 @@ fun V3HomeScreen(
                     Spacer(Modifier.height(13.dp))
                     DeviceGrid(room?.devices.orEmpty(), toggleThumb, onToggleDevice, onOpenDevice, highContrast)
                     Spacer(Modifier.height(18.dp))
-                    AssistantEntry(highContrast) { onSelectDestination(V3Destination.Assistant) }
+                    HomeEntry("✦   和家聊聊", highContrast) { onSelectDestination(V3Destination.Assistant) }
+                    onOpenScenes?.let {
+                        Spacer(Modifier.height(14.dp))
+                        HomeEntry("生活场景", highContrast, it)
+                    }
                 }
                 HomeNavigation(onSelectDestination, highContrast, Modifier.align(Alignment.CenterHorizontally))
             }
@@ -347,20 +352,20 @@ private fun DeviceSwitch(
 }
 
 @Composable
-private fun AssistantEntry(highContrast: Boolean, onClick: () -> Unit) {
+private fun HomeEntry(label: String, highContrast: Boolean, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 65.dp).homeGlass(30.dp, highContrast)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(start = 21.dp, end = 25.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        V3Text("✦   和家聊聊", 19, 27, Modifier.weight(1f))
+        V3Text(label, 19, 27, Modifier.weight(1f))
         V3Text("›", 24, 33)
     }
 }
 
 @Composable
-private fun HomeNavigation(
+internal fun HomeNavigation(
     onSelect: (V3Destination) -> Unit,
     highContrast: Boolean,
     modifier: Modifier,
@@ -396,7 +401,7 @@ private fun HomeNavigation(
     }
 }
 
-private fun Modifier.homeGlass(corner: Dp, highContrast: Boolean): Modifier {
+internal fun Modifier.homeGlass(corner: Dp, highContrast: Boolean): Modifier {
     val shape = RoundedCornerShape(corner)
     return shadow(6.dp, shape, ambientColor = V3Glass.Shadow, spotColor = V3Glass.Shadow)
         .clip(shape)
@@ -405,7 +410,7 @@ private fun Modifier.homeGlass(corner: Dp, highContrast: Boolean): Modifier {
 }
 
 @Composable
-private fun V3Text(
+internal fun V3Text(
     value: String,
     size: Int,
     lineHeight: Int,

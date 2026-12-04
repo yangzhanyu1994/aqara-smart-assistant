@@ -64,13 +64,13 @@ def tap_label(root, label):
     shell("input", "tap", str(x), str(y))
 
 
-def reveal_assistant_card():
+def reveal_home_label(label="和家聊聊"):
     # Reacquire the accessibility tree after the viewport and after each scroll.
     # Some emulator runs already show this card without scrolling on a tall viewport.
     for attempt in range(5):
         try:
             root = snapshot()
-            if matching(root, "和家聊聊"):
+            if matching(root, label):
                 return root
             scrolls = []
             for node in root.iter("node"):
@@ -91,7 +91,7 @@ def reveal_assistant_card():
         except (subprocess.SubprocessError, ET.ParseError):
             pass
         time.sleep(1)
-    raise SystemExit("V3 assistant card not visible after scrolling the primary home pane.")
+    raise SystemExit(f"Expected home entry not visible after scrolling: {label}")
 
 
 def capture_png(expected=None):
@@ -111,6 +111,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--assistant", choices=("placeholder", "deepseek"))
     parser.add_argument("--cold-start-only", action="store_true")
+    parser.add_argument("--check-scenes", action="store_true")
     options = parser.parse_args()
     if shell("getprop", "ro.kernel.qemu") != "1":
         raise SystemExit("This check must run on the isolated Android emulator.")
@@ -139,7 +140,16 @@ def main():
         wait_for("未连接家庭", exact=True)
         png = capture_png((390, 860))
         Path(os.environ["RUNNER_TEMP"], "aqara-v3-home-390x860.png").write_bytes(png)
-        home = reveal_assistant_card()
+        if options.check_scenes:
+            home = reveal_home_label("生活场景")
+            tap_label(home, "生活场景")
+            scene = wait_for("暂无已核验的场景数据", exact=True)
+            if any(matching(scene, title, exact=True) for title in ("回家模式", "睡眠模式", "夜间关灯", "离家提醒")):
+                raise SystemExit("The unconnected scene screen shows fake example rows.")
+            Path(os.environ["RUNNER_TEMP"], "aqara-v3-scenes-390x860.png").write_bytes(capture_png((390, 860)))
+            shell("input", "keyevent", "4")
+            wait_for("未连接家庭", exact=True)
+        home = reveal_home_label()
         tap_label(home, "我的")
         settings = wait_for("AI 模型与 API")
         tap_label(settings, "家")
