@@ -42,7 +42,7 @@ class McpRuntimeTest {
             ToolResult.Success("\"b\""),
             runtime.invoke(ToolId("beta", "status"), """{"x":{"y":[1,2]}}"""),
         )
-        assertEquals(mapOf("alpha" to "secret-alpha", "beta" to "secret-beta"), connected)
+        assertEquals(mapOf<String, String?>("alpha" to "secret-alpha", "beta" to "secret-beta"), connected.toMap())
         assertEquals("""{"x":{"y":[1,2]}}""", sessions.getValue("beta").lastArgs?.toString())
         assertEquals(1, sessions.getValue("alpha").callCount)
         assertEquals(1, sessions.getValue("beta").callCount)
