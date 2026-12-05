@@ -61,7 +61,10 @@ import com.aqaraassistant.app.automation.AutomationRuleStore
 import com.aqaraassistant.app.automation.AutomationConditionKind
 import com.aqaraassistant.app.automation.AutomationRuleCompat
 import com.aqaraassistant.app.automation.AutomationTriggerKind
+import com.aqaraassistant.app.automation.ManualAutomationForm
+import com.aqaraassistant.app.home.AutomationEditorCallbacks
 import com.aqaraassistant.app.home.AutomationSceneOption
+import com.aqaraassistant.app.home.V3AutomationEditorHost
 import com.aqaraassistant.app.automation.DeviceResolveHint
 import com.aqaraassistant.app.automation.LocalAutomationRule
 import com.aqaraassistant.app.automation.runtime.AutomationBootstrap
@@ -261,8 +264,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     internal val phoneAutoDraft = phoneAutoDraftMutable.asStateFlow()
     private val sensorAutoDraftMutable = MutableStateFlow<AutomationAiDraft?>(null)
     internal val sensorAutoDraft = sensorAutoDraftMutable.asStateFlow()
-    private val manualAutomationEditorMutable = MutableStateFlow<com.aqaraassistant.app.home.ManualAutomationEditorState?>(null)
-    internal val manualAutomationEditor = manualAutomationEditorMutable.asStateFlow()
+    private val automationEditorDraftMutable = MutableStateFlow<com.aqaraassistant.app.automation.AutomationEditorDraft?>(null)
+    internal val automationEditorDraft = automationEditorDraftMutable.asStateFlow()
+    private val automationEditorIsEditMutable = MutableStateFlow(false)
+    internal val automationEditorIsEdit = automationEditorIsEditMutable.asStateFlow()
     private val phoneAutoBusyMutable = MutableStateFlow(false)
     internal val phoneAutoBusy = phoneAutoBusyMutable.asStateFlow()
     private val sensorAutoBusyMutable = MutableStateFlow(false)
@@ -1941,45 +1946,50 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     )
 
     fun openManualPhoneAutomationEditor() {
-        manualAutomationEditorMutable.value = com.aqaraassistant.app.home.ManualAutomationEditorState(
-            com.aqaraassistant.app.home.ManualAutomationEditorMode.Phone,
-        )
+        automationEditorIsEditMutable.value = false
+        automationEditorDraftMutable.value = com.aqaraassistant.app.automation.AutomationEditorDraft.emptyPhone()
     }
 
     fun openManualSensorAutomationEditor() {
-        manualAutomationEditorMutable.value = com.aqaraassistant.app.home.ManualAutomationEditorState(
-            com.aqaraassistant.app.home.ManualAutomationEditorMode.Sensor,
-        )
+        automationEditorIsEditMutable.value = false
+        automationEditorDraftMutable.value = com.aqaraassistant.app.automation.AutomationEditorDraft().apply {
+            triggers.add(
+                ManualAutomationForm.ConditionLine(type = ManualAutomationForm.ConditionType.AQARA_SENSOR),
+            )
+            actions.add(ManualAutomationForm.ActionLine(type = ManualAutomationForm.ActionType.DEVICE))
+        }
     }
 
     fun editLocalAutomation(rule: LocalAutomationRule) {
-        val sensorRule = AutomationRuleCompat.resolvedConditions(rule)
-            .any { it.kind == AutomationConditionKind.AQARA_SENSOR }
-        val mode = if (sensorRule) {
-            com.aqaraassistant.app.home.ManualAutomationEditorMode.Sensor
-        } else {
-            com.aqaraassistant.app.home.ManualAutomationEditorMode.Phone
+        automationEditorIsEditMutable.value = true
+        automationEditorDraftMutable.value = com.aqaraassistant.app.automation.AutomationEditorDraft.fromRule(rule)
+    }
+
+    fun dismissAutomationEditor() {
+        automationEditorDraftMutable.value = null
+    }
+
+    fun saveAutomationEditorDraft(draft: com.aqaraassistant.app.automation.AutomationEditorDraft) {
+        val built = ManualAutomationForm.build(draft.toFormInput()).getOrElse { error ->
+            aiSceneFeedbackMutable.value = error.message ?: "保存失败"
+            return
         }
-        manualAutomationEditorMutable.value = com.aqaraassistant.app.home.ManualAutomationEditorState(mode, rule)
-    }
-
-    fun dismissManualAutomationEditor() {
-        manualAutomationEditorMutable.value = null
-    }
-
-    fun saveManualAutomationRule(rule: LocalAutomationRule) {
-        val prev = localAutomationStore.rules().firstOrNull { it.id == rule.id }
-        val toSave = if (prev != null) {
-            rule.copy(lastTriggeredAtMs = prev.lastTriggeredAtMs, lastSensorSnapshot = prev.lastSensorSnapshot)
-        } else rule
+        val prev = localAutomationStore.rules().firstOrNull { it.id == built.id }
+        val toSave = built.copy(
+            enabled = draft.enabled,
+            executeOnce = draft.executeOnce,
+            lastTriggeredAtMs = prev?.lastTriggeredAtMs,
+            lastSensorSnapshot = prev?.lastSensorSnapshot,
+        )
         localAutomationsMutable.value = localAutomationStore.upsert(toSave)
-        manualAutomationEditorMutable.value = null
+        automationEditorDraftMutable.value = null
         AutomationBootstrap.sync(getApplication())
-        aiSceneFeedbackMutable.value = "已保存自动化「${rule.name}」"
+        aiSceneFeedbackMutable.value = "已保存自动化「${toSave.name}」"
     }
 
-    fun trialManualAutomationRule(rule: LocalAutomationRule) {
+    fun trialAutomationEditorDraft(draft: com.aqaraassistant.app.automation.AutomationEditorDraft) {
         viewModelScope.launch {
+            val rule = ManualAutomationForm.build(draft.toFormInput()).getOrNull() ?: return@launch
             val steps = executeLocalAutomationSteps(rule, markTriggered = false)
             aiSceneFeedbackMutable.value = buildString {
                 append("试跑「${rule.name}」\n")
@@ -1994,6 +2004,12 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     fun automationSceneCatalog(): List<AutomationSceneOption> =
         syncedScenes.mapIndexed { idx, scene -> AutomationSceneOption("scene-$idx", scene.name) }
+
+    internal fun deviceResolveHintsForEditor(): List<DeviceResolveHint> = deviceResolveHints()
+
+    fun updateAutomationEditorDraft(draft: com.aqaraassistant.app.automation.AutomationEditorDraft) {
+        automationEditorDraftMutable.value = draft
+    }
 
     fun requestEditorCurrentLocation(onResult: (Double, Double) -> Unit) {
         viewModelScope.launch {
@@ -2194,8 +2210,15 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         return steps
     }
 
-    private suspend fun executeLocalAutomationRule(rule: LocalAutomationRule): String {
-        val steps = executeLocalAutomationSteps(rule)
+    private suspend fun executeLocalAutomationRule(
+        rule: LocalAutomationRule,
+        applyExecuteOnce: Boolean = false,
+    ): String {
+        val steps = executeLocalAutomationSteps(rule, markTriggered = applyExecuteOnce)
+        if (applyExecuteOnce && rule.executeOnce) {
+            localAutomationsMutable.value = localAutomationStore.toggle(rule.id, false)
+            AutomationBootstrap.sync(getApplication())
+        }
         return steps.joinToString("；") { "${it.label}：${it.detail}" }.ifBlank { "已完成" }
     }
 
@@ -2405,7 +2428,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     init {
         AutomationRuntimeBridge.handler = object : AutomationRuntimeHandler {
             override suspend fun executeRule(rule: LocalAutomationRule): String =
-                executeLocalAutomationRule(rule)
+                executeLocalAutomationRule(rule, applyExecuteOnce = true)
 
             override suspend fun readSensorAttributes(endpointId: String): Map<String, String>? {
                 val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
@@ -3610,7 +3633,8 @@ class MainActivity : ComponentActivity() {
                 val aiScenes by model.aiScenes.collectAsState()
                 val aiAutomations by model.aiAutomations.collectAsState()
                 val aiSceneFeedback by model.aiSceneFeedback.collectAsState()
-                val manualAutomationEditor by model.manualAutomationEditor.collectAsState()
+                val automationEditorDraft by model.automationEditorDraft.collectAsState()
+                val automationEditorIsEdit by model.automationEditorIsEdit.collectAsState()
                 val memoryTriples by model.memoryTriples.collectAsState()
                 val geofenceDefaults = remember { model.defaultGeofenceCoordinates() }
                 val proactiveRecs by model.proactiveCards.collectAsState()
@@ -3729,7 +3753,10 @@ class MainActivity : ComponentActivity() {
                     room.devices.map { room.name to it }
                 }?.singleOrNull { it.second.id == openedDevice }
 
-                BackHandler(enabled = openedScenes || openedDevice != null || destination != V3Destination.Home) {
+                BackHandler(enabled = automationEditorDraft != null) {
+                    model.dismissAutomationEditor()
+                }
+                BackHandler(enabled = automationEditorDraft == null && (openedScenes || openedDevice != null || destination != V3Destination.Home)) {
                     if (voiceCallMode && destination == V3Destination.Assistant) {
                         model.exitVoiceCall()
                     } else {
@@ -3783,15 +3810,7 @@ class MainActivity : ComponentActivity() {
                         onGenerateSensorAutomation = model::generateSensorAutomationFromText,
                         onManualCreatePhoneAutomation = model::openManualPhoneAutomationEditor,
                         onManualCreateSensorAutomation = model::openManualSensorAutomationEditor,
-                        manualAutomationEditor = manualAutomationEditor,
-                        onDismissManualAutomationEditor = model::dismissManualAutomationEditor,
-                        onSaveManualAutomationRule = model::saveManualAutomationRule,
-                        onTrialManualAutomationRule = model::trialManualAutomationRule,
                         onEditLocalAutomation = model::editLocalAutomation,
-                        defaultGeofenceLat = geofenceDefaults?.first,
-                        defaultGeofenceLon = geofenceDefaults?.second,
-                        automationSceneOptions = model.automationSceneCatalog(),
-                        onRequestEditorCurrentLocation = model::requestEditorCurrentLocation,
                     )
                     destination == V3Destination.Profile -> V3SettingsScreen(
                         uiState = V3SettingsUiState(
@@ -4040,6 +4059,24 @@ class MainActivity : ComponentActivity() {
                         updateBannerVersion = updateBannerVersion,
                         onUpdateBannerOpen = { showUpdateFlow = true },
                         onUpdateBannerDismiss = model::dismissUpdateBannerForSession,
+                    )
+                }
+                automationEditorDraft?.let { editorDraft ->
+                    V3AutomationEditorHost(
+                        draft = editorDraft,
+                        highContrast = false,
+                        callbacks = AutomationEditorCallbacks(
+                            onClose = model::dismissAutomationEditor,
+                            onSave = model::saveAutomationEditorDraft,
+                            onTrial = model::trialAutomationEditorDraft,
+                            onRequestCurrentLocation = model::requestEditorCurrentLocation,
+                            defaultLat = geofenceDefaults?.first,
+                            defaultLon = geofenceDefaults?.second,
+                            devices = model.deviceResolveHintsForEditor(),
+                            scenes = model.automationSceneCatalog(),
+                            isEdit = automationEditorIsEdit,
+                        ),
+                        onDraftChange = model::updateAutomationEditorDraft,
                     )
                 }
                 if (showUpdateFlow) {

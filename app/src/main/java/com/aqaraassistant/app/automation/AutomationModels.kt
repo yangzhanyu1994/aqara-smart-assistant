@@ -163,6 +163,8 @@ data class LocalAutomationRule(
     val debounceMs: Long = 30_000L,
     val lastTriggeredAtMs: Long? = null,
     val lastSensorSnapshot: String? = null,
+    /** When true, automatically set [enabled] to false after a successful automated run. */
+    val executeOnce: Boolean = false,
 )
 
 data class AutomationRuntimeConfig(

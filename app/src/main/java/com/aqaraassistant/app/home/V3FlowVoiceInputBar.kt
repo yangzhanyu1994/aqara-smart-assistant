@@ -76,11 +76,10 @@ import com.aqaraassistant.designsystem.V3OrbMode
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Trailing phone/orb control — row height anchor for home + chat bars. */
-private val FlowBarTrailingSize = 42.dp
-/** Vertical inset inside the aurora shell (≈6dp × 2 + 42dp ≈ 54dp compact). */
-private val FlowBarVerticalPad = 6.dp
-private val FlowBarCompactMinHeight = FlowBarTrailingSize + FlowBarVerticalPad * 2
-private val FlowBarCapsuleRadius = 28.dp
+private val FlowBarTrailingSize = V3BottomChrome.TrailingControlSize
+private val FlowBarVerticalPad = V3BottomChrome.VerticalPad
+private val FlowBarCompactMinHeight = V3BottomChrome.BarHeight
+private val FlowBarCapsuleRadius = V3BottomChrome.CornerRadius
 
 /** Home bottom bar: show work orb only while inline assist is active. */
 fun homeFlowTrailingOrb(active: Boolean, statusLine: String?): V3OrbExpression? {

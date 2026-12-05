@@ -29,6 +29,7 @@ object AutomationJsonCodec {
         put("debounceMs", rule.debounceMs)
         rule.lastTriggeredAtMs?.let { put("lastTriggeredAtMs", it) }
         rule.lastSensorSnapshot?.let { put("lastSensorSnapshot", it) }
+        put("executeOnce", rule.executeOnce)
     }
 
     fun decodeRule(obj: JsonObject): LocalAutomationRule? {
@@ -59,6 +60,7 @@ object AutomationJsonCodec {
             debounceMs = ((obj["debounceMs"] as? JsonPrimitive)?.longOrNull ?: 30_000L).coerceIn(0L, 600_000L),
             lastTriggeredAtMs = (obj["lastTriggeredAtMs"] as? JsonPrimitive)?.longOrNull,
             lastSensorSnapshot = (obj["lastSensorSnapshot"] as? JsonPrimitive)?.content,
+            executeOnce = (obj["executeOnce"] as? JsonPrimitive)?.booleanOrNull ?: false,
         )
     }
 

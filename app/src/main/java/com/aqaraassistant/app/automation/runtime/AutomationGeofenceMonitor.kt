@@ -25,7 +25,7 @@ object AutomationGeofenceMonitor : LocationListener {
     fun start(context: Context) {
         attachContext(context)
         if (started) return
-        val rules = AutomationRuleStore(context).rules()
+        val rules = AutomationRuleStore(context).rules().filter { it.enabled }
         if (!AutomationRuleMatchers.rulesWithConditionKind(rules, AutomationConditionKind.GEOFENCE).any()) return
         val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
         val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
