@@ -110,6 +110,7 @@ import mcp.AqaraLightProblem
 import mcp.AqaraCatalogProblem
 import mcp.AqaraCatalogResult
 import mcp.AqaraCatalogSnapshot
+import mcp.AqaraCatalogHome
 import mcp.AqaraHomeCatalog
 import mcp.AqaraMcp
 import mcp.McpCredentialProvider
@@ -127,6 +128,7 @@ data class V3LocalHomeState(
     val connectionHint: String? = null,
     val loading: Boolean = false,
     val savingAqara: Boolean = false,
+    val aqaraHomeChoices: List<AqaraCatalogHome> = emptyList(),
     val assistantMode: V3AssistantMode = V3AssistantMode.Idle,
     val assistantText: String? = null,
     val assistantHint: String? = null,
@@ -660,7 +662,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             clearLight()
             lightTargets = emptyMap()
             refresh?.cancel()
-            mutable.update { it.copy(home = V3HomeUiState(), loading = false, savingAqara = true, connectionHint = null) }
+            mutable.update { it.copy(home = V3HomeUiState(), loading = false, savingAqara = true, connectionHint = null, aqaraHomeChoices = emptyList()) }
         } else {
             deepSeekChange?.cancel()
             cancelAssistant()
@@ -724,13 +726,25 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun refreshAqara() {
+    fun refreshAqara() = refreshAqara(null)
+
+    fun selectAqaraHome(home: AqaraCatalogHome) {
+        if (foreground && home in state.value.aqaraHomeChoices) refreshAqara(home)
+    }
+
+    private fun refreshAqara(home: AqaraCatalogHome?) {
         if (refresh?.isActive == true || aqaraChange?.isActive == true) return
         closeSceneShape()
         clearLight()
         lightTargets = emptyMap()
         refresh = viewModelScope.launch {
-            mutable.update { it.copy(loading = true, connectionHint = "正在只读同步家庭…") }
+            mutable.update {
+                it.copy(
+                    loading = true,
+                    aqaraHomeChoices = emptyList(),
+                    connectionHint = if (home == null) "正在同步家庭…" else "正在选择家庭并同步…",
+                )
+            }
             val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
             if (stored !is ProviderSecretStore.ReadResult.Available) {
                 mutable.update { it.copy(aqara = credentialStatus(stored), loading = false, connectionHint = "请先在本机保存 Aqara Token。") }
@@ -741,6 +755,16 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 credentials = McpCredentialProvider { id -> if (id == AqaraMcp.serverId) stored.value else null },
             )
             val result = try {
+                if (home != null && !catalog.selectHome(home)) {
+                    mutable.update {
+                        it.copy(
+                            loading = false,
+                            aqara = V3CredentialStatus.SavedLocally,
+                            connectionHint = "未能确认家庭选择。请先测试连接，重新读取当前家庭。",
+                        )
+                    }
+                    return@launch
+                }
                 catalog.refresh()
             } finally {
                 withContext(NonCancellable) { catalog.close() }
@@ -759,8 +783,12 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     is AqaraCatalogResult.Unavailable -> old.copy(
                         home = V3HomeUiState(),
                         aqara = V3CredentialStatus.SavedLocally, loading = false,
+                        aqaraHomeChoices = if (result.problem == AqaraCatalogProblem.HOME_SELECTION_REQUIRED)
+                            result.homes else emptyList(),
                         connectionHint = when (result.problem) {
-                            AqaraCatalogProblem.HOME_SELECTION_REQUIRED -> "请先在 Aqara 中选择家庭，再测试连接。"
+                            AqaraCatalogProblem.HOME_SELECTION_REQUIRED -> if (result.homes.isEmpty())
+                                "Aqara 要求选择家庭，暂未返回家庭列表。请重试。"
+                            else "已读取家庭列表。请选择要连接的家庭。"
                             AqaraCatalogProblem.SERVICE_ERROR -> "Aqara 服务返回错误。请检查密钥是否有效后重试。"
                             AqaraCatalogProblem.UNRECOGNIZED_REPLY, AqaraCatalogProblem.INCONSISTENT_REPLY ->
                                 "Aqara 返回的家庭数据无法识别，可以重试。"
@@ -1025,6 +1053,7 @@ class MainActivity : ComponentActivity() {
                             voiceStt = screen.voiceStt, voiceTts = screen.voiceTts,
                             aqaraConnectionHint = screen.connectionHint,
                             aqaraBusy = screen.loading || screen.savingAqara,
+                            aqaraHomeChoices = screen.aqaraHomeChoices,
                             manualExecutionEntries = history.entries,
                         ),
                         onSelectDestination = navigate,
@@ -1034,6 +1063,7 @@ class MainActivity : ComponentActivity() {
                         onChooseTextProvider = model::chooseTextProvider,
                         onSaveVoiceStt = model::saveVoiceStt, onRemoveVoiceStt = model::removeVoiceStt,
                         onSaveVoiceTts = model::saveVoiceTts, onRemoveVoiceTts = model::removeVoiceTts,
+                        onChooseAqaraHome = model::selectAqaraHome,
                         onTestAqara = if (screen.loading) null else model::refreshAqara,
                     )
                     destination == V3Destination.Assistant -> V3AssistantScreen(

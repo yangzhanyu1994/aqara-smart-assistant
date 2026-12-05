@@ -70,6 +70,25 @@ class AqaraHomeCatalogTest {
         assertEquals(1, session.closes)
     }
 
+    @Test fun selectedHomeIsRevalidatedBeforeSwitchingOnce() = runTest {
+        val replies = standard()
+        val fixture = Fixture(replies)
+        val catalog = fixture.catalog()
+        val home = assertIs<AqaraCatalogResult.Ready>(catalog.refresh()).snapshot.homes.single()
+        fixture.calls.clear()
+
+        assertTrue(catalog.selectHome(home))
+        assertEquals(listOf(HOMES, "switch_home"), fixture.calls)
+        assertEquals(objectJson("""{"home":"Fixture Home"}"""), fixture.switchArguments)
+
+        replies[HOMES] = structured(
+            """[["home name","home id"],["Fixture Home","sensitive-home"],["Fixture Home","different-id"]]"""
+        )
+        fixture.calls.clear()
+        assertFalse(catalog.selectHome(home))
+        assertEquals(listOf(HOMES), fixture.calls)
+    }
+
     @Test fun multiHomeCatalogDoesNotInventCurrentHome() = runTest {
         val fixtures = standard()
         fixtures[HOMES] = structured("""[["home name","home id"],["Fixture A","a"],["Fixture B","b"]]""")
@@ -146,6 +165,7 @@ class AqaraHomeCatalogTest {
     private class Fixture(private val replies: Map<String, JsonObject>) : McpSession {
         val calls = mutableListOf<String>()
         var closes = 0
+        var switchArguments: JsonObject? = null
         fun catalog() = AqaraHomeCatalog(McpSessionFactory { config, token ->
             assertEquals(AqaraMcp.config(), config)
             assertNull(token)
@@ -160,8 +180,12 @@ class AqaraHomeCatalogTest {
         }
 
         override suspend fun callTool(name: String, arguments: JsonObject): McpToolReply {
-            assertTrue(arguments.isEmpty())
             calls += name
+            if (name == "switch_home") {
+                switchArguments = arguments
+                return McpToolReply(objectJson("""{"message":"success"}"""))
+            }
+            assertTrue(arguments.isEmpty())
             return McpToolReply(replies.getValue(name))
         }
 

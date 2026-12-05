@@ -77,6 +77,7 @@ import skills.LocalSkillInspection
 import skills.LocalSkillImportResult
 import com.aqaraassistant.app.security.AqaraCredentialPaste
 import host.LocalExecutionStatus
+import mcp.AqaraCatalogHome
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
@@ -100,6 +101,7 @@ data class V3SettingsUiState(
     val textProvider: TextProvider = TextProvider.DeepSeek,
     val aqaraConnectionHint: String? = null,
     val aqaraBusy: Boolean = false,
+    val aqaraHomeChoices: List<AqaraCatalogHome> = emptyList(),
     val voiceStt: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val voiceTts: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val manualExecutionEntries: List<LocalExecutionEntry> = emptyList(),
@@ -141,8 +143,10 @@ fun V3SettingsScreen(
     onRemoveVoiceTts: () -> Unit,
     modifier: Modifier = Modifier,
     onTestAqara: (() -> Unit)? = null,
+    onChooseAqaraHome: (AqaraCatalogHome) -> Unit = {},
 ) {
     var pane by remember { mutableStateOf(Pane.Profile) }
+    var pendingHome by remember { mutableStateOf<AqaraCatalogHome?>(null) }
     var editor by remember { mutableStateOf<Provider?>(null) }
     var skills by remember { mutableStateOf(LocalSkillCatalog()) }
     var skillNotice by remember { mutableStateOf<String?>(null) }
@@ -179,7 +183,7 @@ fun V3SettingsScreen(
         skillInspectionConfirm = false
         if (pane == Pane.Profile) onSelectDestination(V3Destination.Home) else pane = Pane.Profile
     }
-    BackHandler(enabled = editor == null && !skillInspectionConfirm, onBack = onBack)
+    BackHandler(enabled = editor == null && pendingHome == null && !skillInspectionConfirm, onBack = onBack)
     val scroll = androidx.compose.runtime.key(pane) { rememberScrollState() }
 
     Box(modifier.fillMaxSize().background(V3Glass.ContrastFill), contentAlignment = Alignment.TopCenter) {
@@ -240,6 +244,14 @@ fun V3SettingsScreen(
                                 val openAqara = { editor = Provider.Aqara }
                                 SettingRow("Aqara MCP", uiState.aqara.label, openAqara.takeUnless { uiState.aqaraBusy })
                                 uiState.aqaraConnectionHint?.let { SettingText(it, 13, 18, color = SecondaryText) }
+                                val nameCounts = uiState.aqaraHomeChoices.groupingBy { it.name }.eachCount()
+                                for (home in uiState.aqaraHomeChoices) {
+                                    if (nameCounts[home.name] == 1) {
+                                        SettingRow(home.name, "选择此家庭") { pendingHome = home }
+                                    } else {
+                                        SettingRow(home.name, "家庭重名，请先在 Aqara Home 区分名称")
+                                    }
+                                }
                             }
                             Pane.Skills -> LocalSkillsContent(
                                 catalog = skills,
@@ -318,6 +330,20 @@ fun V3SettingsScreen(
                 }
             }) { Text("确认检查") } },
             dismissButton = { TextButton(onClick = { skillInspectionConfirm = false }) { Text("取消") } },
+        )
+    }
+    pendingHome?.takeIf { it in uiState.aqaraHomeChoices }?.let { home ->
+        AlertDialog(
+            onDismissRequest = { pendingHome = null },
+            title = { Text("选择「${home.name}」？") },
+            text = { Text("此选择会在 Aqara 服务中保留，并可能影响该账号的其他 MCP 客户端。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingHome = null
+                    onChooseAqaraHome(home)
+                }) { Text("确认选择") }
+            },
+            dismissButton = { TextButton(onClick = { pendingHome = null }) { Text("取消") } },
         )
     }
     val provider = editor

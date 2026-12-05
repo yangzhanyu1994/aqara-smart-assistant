@@ -122,10 +122,7 @@ class AqaraHomeCatalog(
         try {
             var homes = emptyList<AqaraCatalogHome>()
             try {
-                homes = runtime.catalogRows(homeTool, homeColumns) { table, row ->
-                    val id = table.id(row, "homeid")
-                    id to AqaraCatalogHome(id, table.label(row, "homename"))
-                }.values.catalogList()
+                homes = runtime.readHomes()
                 if (homes.isEmpty()) {
                     return@withLock AqaraCatalogResult.Ready(AqaraCatalogSnapshot(homes, emptyList(), emptyList()))
                 }
@@ -160,12 +157,37 @@ class AqaraHomeCatalog(
         }
     }
 
+    /** Called after the user confirms a specific household. Never retries a switch. */
+    suspend fun selectHome(home: AqaraCatalogHome): Boolean = mutex.withLock {
+        if (closed) return@withLock false
+        val arguments = JsonObject(mapOf("home" to JsonPrimitive(home.name)))
+        val runtime = McpRuntime(factory, credentials, McpAuthorization { id, input ->
+            (id == homeTool && input.isEmpty()) || (id == switchTool && input == arguments)
+        }, timeoutMillis = timeoutMillis).apply { register(AqaraMcp.config()) }
+        try {
+            if (runtime.readHomes().singleOrNull { it.name == home.name } != home) return@withLock false
+            runtime.invoke(switchTool, arguments.toString()) is ToolResult.Success
+        } catch (_: CatalogFailure) {
+            false
+        } finally {
+            runtime.unregister(AqaraMcp.serverId)
+        }
+    }
+
     suspend fun close() = mutex.withLock { closed = true }
 }
 
 private fun <T> Collection<T>.catalogList(): List<T> = Collections.unmodifiableList(ArrayList(this))
 
 private val homeTool = ToolId(AqaraMcp.serverId, "all_homes_inquiry")
+private val switchTool = ToolId(AqaraMcp.serverId, "switch_home")
+
+private suspend fun McpRuntime.readHomes(): List<AqaraCatalogHome> =
+    catalogRows(homeTool, homeColumns) { table, row ->
+        val id = table.id(row, "homeid")
+        id to AqaraCatalogHome(id, table.label(row, "homename"))
+    }.values.catalogList()
+
 private val roomTool = ToolId(AqaraMcp.serverId, "position_base_inquiry")
 private val deviceTool = ToolId(AqaraMcp.serverId, "device_base_inquiry")
 private val catalogReadTools = setOf(homeTool, roomTool, deviceTool)
