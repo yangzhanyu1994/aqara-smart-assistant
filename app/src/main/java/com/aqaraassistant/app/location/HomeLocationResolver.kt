@@ -61,7 +61,7 @@ class HomeLocationResolver(
                 return null
             }
         }
-        return providers.firstNotNullOfOrNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }
+        return null
     }
 
     private fun Location.isStale(): Boolean {

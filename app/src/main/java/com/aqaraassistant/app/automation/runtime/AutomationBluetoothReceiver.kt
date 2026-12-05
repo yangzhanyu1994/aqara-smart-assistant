@@ -1,9 +1,12 @@
 package com.aqaraassistant.app.automation.runtime
 
+import android.Manifest
 import android.bluetooth.BluetoothDevice
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import com.aqaraassistant.app.automation.AutomationRuleStore
 import com.aqaraassistant.app.automation.AutomationTriggerKind
 
@@ -27,8 +30,21 @@ class AutomationBluetoothReceiver : BroadcastReceiver() {
                 context,
                 com.aqaraassistant.app.proactive.ProactiveTriggerKind.BLUETOOTH_CONNECTED,
                 bluetoothAddress = address,
-                bluetoothName = device?.name,
+                bluetoothName = device?.let { safeBluetoothDeviceName(context, it) },
             )
+        }
+    }
+
+    private fun safeBluetoothDeviceName(context: Context, device: BluetoothDevice): String? {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return null
+        }
+        return try {
+            device.name
+        } catch (_: SecurityException) {
+            null
         }
     }
 }
