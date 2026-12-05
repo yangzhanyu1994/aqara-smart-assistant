@@ -76,6 +76,15 @@ import com.aqaraassistant.designsystem.V3Glass
 
 enum class V3AssistantMode { Idle, Listening, Processing, Speaking, Error }
 
+/** Maps a chat/voice mode to the orb expression (same mapping as the voice call surface). */
+private fun orbExpressionFor(mode: V3AssistantMode): com.aqaraassistant.designsystem.V3OrbExpression = when (mode) {
+    V3AssistantMode.Idle -> com.aqaraassistant.designsystem.V3OrbExpression.Idle
+    V3AssistantMode.Listening -> com.aqaraassistant.designsystem.V3OrbExpression.Listening
+    V3AssistantMode.Processing -> com.aqaraassistant.designsystem.V3OrbExpression.Thinking
+    V3AssistantMode.Speaking -> com.aqaraassistant.designsystem.V3OrbExpression.Speaking
+    V3AssistantMode.Error -> com.aqaraassistant.designsystem.V3OrbExpression.Error
+}
+
 enum class V3ChatRole { User, Assistant, Tool }
 
 @Immutable
@@ -269,6 +278,10 @@ private fun V3ChatSurface(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.padding(horizontal = 20.dp),
                     ) {
+                        com.aqaraassistant.designsystem.V3Orb(
+                            mode = com.aqaraassistant.designsystem.V3OrbMode.Animated,
+                            expression = orbExpressionFor(state.mode),
+                        )
                         Text("有什么可以帮你？", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Medium)
                         Text(
                             "单击输入框打字发送，长按输入框直接语音转文字、松手发送；点击右侧电话图标可与豆包实时语音通话并控制智能家居。",
@@ -287,6 +300,20 @@ private fun V3ChatSurface(
                 ) {
                     items(state.messages, key = { it.id }) { msg ->
                         ChatBubble(msg)
+                    }
+                    if (state.mode == V3AssistantMode.Processing) {
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.Start,
+                            ) {
+                                com.aqaraassistant.designsystem.V3Orb(
+                                    mode = com.aqaraassistant.designsystem.V3OrbMode.Animated,
+                                    expression = com.aqaraassistant.designsystem.V3OrbExpression.Thinking,
+                                    size = 48.dp,
+                                )
+                            }
+                        }
                     }
                 }
             }
