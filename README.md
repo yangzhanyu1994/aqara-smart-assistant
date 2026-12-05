@@ -15,22 +15,23 @@
 
 ## 当前状态
 
-Android 优先的智能家居 AI Host v1.0.3。Kotlin + Jetpack Compose，minSdk 33。
+Android 优先的智能家居 AI Host v1.0.4。Kotlin + Jetpack Compose，minSdk 33。
 
 - [架构](docs/ARCHITECTURE.md)
 - [构建](docs/BUILD.md)
+- [v1.0.4 发行说明](RELEASE_NOTES_v1.0.4.md)
 - [v1.0.3 发行说明](RELEASE_NOTES_v1.0.3.md)
 - [v1.0.2 发行说明](RELEASE_NOTES_v1.0.2.md)
 
-## 必读（v1.0.3 验证记录）
+## 必读（v1.0.4 验证记录）
 
 | 项 | 内容 |
 | --- | --- |
 | 日期（UTC+8） | 2026-12-05 |
 | 更新人 | Grok Build 云端代理 |
 | 测试结果 | 本地/云端：`:app:assembleDebug`、`:app:lintRelease`、`:app:testDebugUnitTest` |
-| 来源 | 老板需求 v1.0.3（手动自动化编辑器多条件/地图/多动作、枢纽 UI、输入栏、定位工具、权限精简） |
-| 真机 | **未真机验证**（代理环境无真机；围栏地图为 osmdroid/OpenStreetMap，需网络拉瓦片） |
+| 来源 | 老板需求 v1.0.4（米家式全屏自动化编辑器、列表开关、执行一次、v1.0.3 规则运行时复用） |
+| 真机 | **未真机验证**（代理环境无真机/无模拟器截图 artifact） |
 
 ## 应用内更新清单（公开 HTTPS）
 

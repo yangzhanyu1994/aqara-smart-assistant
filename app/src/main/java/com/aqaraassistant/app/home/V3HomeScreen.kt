@@ -309,51 +309,61 @@ fun V3HomeScreen(
                         highContrast = highContrast,
                     )
                 }
+            }
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding(),
+                verticalArrangement = Arrangement.spacedBy(V3BottomChrome.BarGap),
+            ) {
                 onOpenScenes?.let {
-                    Spacer(Modifier.height(18.dp))
                     HomeEntry(
                         label = stringResource(R.string.hub_home_entry),
                         highContrast = highContrast,
                         semanticsLabel = stringResource(R.string.hub_home_entry_semantics),
                         onClick = it,
+                        modifier = Modifier.v3BottomChromeHorizontal(),
                     )
                 }
+                V3FlowVoiceInputBar(
+                    highContrast = highContrast,
+                    active = homeVoiceActive,
+                    onBarShortTap = onOpenVoiceCall,
+                    onLongPressStart = onStartHomeHoldToTalk,
+                    onLongPressRelease = onReleaseHomeHoldToTalk,
+                    trailingOrbExpression = homeFlowTrailingOrb(homeVoiceActive, homeVoiceStatus),
+                    onPhoneClick = onPhoneCallClick,
+                    phoneEnabled = true,
+                    barContentDescription = stringResource(R.string.flow_input_bar_semantics),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .v3BottomChromeHorizontal(),
+                    centerContent = {
+                        FlowVoiceInputLeadingStar(homeVoiceActive)
+                        val primary = homeVoiceTranscript?.takeIf { it.isNotBlank() }
+                            ?: homeVoiceStatus?.takeIf { it.isNotBlank() }
+                        if (homeVoiceActive && !primary.isNullOrBlank()) {
+                            FlowVoiceInputIdleHint(
+                                hint = stringResource(R.string.home_voice_active),
+                                hintColor = Color(0xFF38BDF8),
+                                subtitle = primary,
+                                subtitleColor = palette.onGlass,
+                            )
+                        } else {
+                            FlowVoiceInputIdleHint(
+                                hint = stringResource(R.string.input_hold_to_talk),
+                                hintColor = palette.secondaryText,
+                            )
+                        }
+                    },
+                )
+                HomeNavigation(
+                    onSelectDestination,
+                    highContrast,
+                    Modifier.fillMaxWidth().v3BottomChromeHorizontal(),
+                )
             }
-            V3FlowVoiceInputBar(
-                highContrast = highContrast,
-                active = homeVoiceActive,
-                onBarShortTap = onOpenVoiceCall,
-                onLongPressStart = onStartHomeHoldToTalk,
-                onLongPressRelease = onReleaseHomeHoldToTalk,
-                trailingOrbExpression = homeFlowTrailingOrb(homeVoiceActive, homeVoiceStatus),
-                onPhoneClick = onPhoneCallClick,
-                phoneEnabled = true,
-                barContentDescription = stringResource(R.string.flow_input_bar_semantics),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 22.dp, vertical = 8.dp)
-                    .navigationBarsPadding()
-                    .imePadding(),
-                centerContent = {
-                    FlowVoiceInputLeadingStar(homeVoiceActive)
-                    val primary = homeVoiceTranscript?.takeIf { it.isNotBlank() }
-                        ?: homeVoiceStatus?.takeIf { it.isNotBlank() }
-                    if (homeVoiceActive && !primary.isNullOrBlank()) {
-                        FlowVoiceInputIdleHint(
-                            hint = stringResource(R.string.home_voice_active),
-                            hintColor = Color(0xFF38BDF8),
-                            subtitle = primary,
-                            subtitleColor = palette.onGlass,
-                        )
-                    } else {
-                        FlowVoiceInputIdleHint(
-                            hint = stringResource(R.string.input_hold_to_talk),
-                            hintColor = palette.secondaryText,
-                        )
-                    }
-                },
-            )
-            HomeNavigation(onSelectDestination, highContrast, Modifier.align(Alignment.CenterHorizontally))
         }
     }
 }
@@ -378,32 +388,34 @@ private fun RoomSelector(
         rooms.forEach { room ->
             val selected = room.id == selectedId
             val pill = RoundedCornerShape(17.dp)
+            val textColor = if (selected) palette.chipSelectedText else palette.onGlass
             Box(
-                Modifier.widthIn(min = 84.dp, max = 150.dp).heightIn(min = 44.dp)
+                Modifier
+                    .widthIn(min = 84.dp, max = 150.dp)
+                    .height(44.dp)
                     .selectable(selected, role = Role.Tab, onClick = { onSelect(room.id) })
-                    .padding(vertical = 5.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                Box(
-                    Modifier.widthIn(min = 84.dp).heightIn(min = 34.dp)
-                        .background(
-                            when {
-                                selected -> palette.chipSelectedFill
-                                highContrast -> V3Glass.ContrastFill
-                                else -> palette.chipFill
-                            },
-                            pill,
-                        )
-                        .border(0.8.dp, if (selected) Color.Transparent else palette.cardBorder, pill)
-                        .padding(horizontal = 13.dp, vertical = 7.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    V3Text(
-                        room.name, 12, 17,
-                        color = if (selected) palette.chipSelectedText else palette.onGlass,
-                        maxLines = 1,
+                    .background(
+                        when {
+                            selected -> palette.chipSelectedFill
+                            highContrast -> V3Glass.ContrastFill
+                            else -> palette.chipFill
+                        },
+                        pill,
                     )
-                }
+                    .border(0.8.dp, if (selected) Color.Transparent else palette.cardBorder, pill)
+                    .padding(horizontal = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = room.name,
+                    modifier = Modifier.fillMaxWidth(),
+                    color = textColor,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                )
             }
         }
     }
@@ -691,25 +703,28 @@ private fun HomeEntry(
     highContrast: Boolean,
     semanticsLabel: String? = null,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Box(
-        Modifier.fillMaxWidth().heightIn(min = 64.dp).homeGlass(26.dp, highContrast)
+        modifier
+            .fillMaxWidth()
+            .v3BottomChromeBarShell(highContrast)
             .then(if (semanticsLabel != null) Modifier.semantics { contentDescription = semanticsLabel } else Modifier)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 22.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             label,
-            modifier = Modifier.fillMaxWidth().padding(end = 28.dp),
+            modifier = Modifier.fillMaxWidth().padding(end = 22.dp),
             color = LocalV3Glass.current.onGlass,
-            fontSize = 18.sp,
-            lineHeight = 25.sp,
+            fontSize = 15.sp,
+            lineHeight = 20.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
         )
-        Text("›", fontSize = 24.sp, lineHeight = 30.sp, modifier = Modifier.align(Alignment.CenterEnd))
+        Text("›", fontSize = 20.sp, lineHeight = 20.sp, modifier = Modifier.align(Alignment.CenterEnd))
     }
 }
 
@@ -718,11 +733,13 @@ internal fun HomeNavigation(
     onSelect: (V3Destination) -> Unit,
     highContrast: Boolean,
     modifier: Modifier,
+    selected: V3Destination = V3Destination.Home,
 ) {
     Row(
-        modifier.padding(horizontal = 22.dp, vertical = 8.dp)
-            .fillMaxWidth().heightIn(min = 56.dp)
-            .homeGlass(28.dp, highContrast).selectableGroup(),
+        modifier
+            .fillMaxWidth()
+            .v3BottomChromeBarShell(highContrast)
+            .selectableGroup(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         V3Destination.entries.forEach { tab ->
@@ -732,17 +749,18 @@ internal fun HomeNavigation(
                 V3Destination.Profile -> "我的"
             }
             val size = when (tab) {
-                V3Destination.Home -> 17
-                V3Destination.Assistant -> 19
-                V3Destination.Profile -> 16
+                V3Destination.Home -> 16
+                V3Destination.Assistant -> 17
+                V3Destination.Profile -> 15
             }
             Box(
-                Modifier.weight(1f).heightIn(min = 56.dp)
-                    .selectable(tab == V3Destination.Home, role = Role.Tab, onClick = { onSelect(tab) })
-                    .padding(vertical = 8.dp, horizontal = 4.dp),
+                Modifier
+                    .weight(1f)
+                    .height(V3BottomChrome.BarHeight)
+                    .selectable(tab == selected, role = Role.Tab, onClick = { onSelect(tab) }),
                 contentAlignment = Alignment.Center,
             ) {
-                V3Text(text, size, 26)
+                V3Text(text, size, 20)
             }
         }
     }

@@ -20,7 +20,13 @@ object AutomationScheduler {
     fun rescheduleAll(context: Context) {
         val store = AutomationRuleStore(context)
         val alarm = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        // Cancel existing time alarms by re-registering unique request codes per rule id hash
+        store.rules().forEach { rule ->
+            AutomationRuleCompat.resolvedConditions(rule).forEachIndexed { index, c ->
+                if (c.kind == AutomationConditionKind.TIME) {
+                    cancelTimeCondition(context, alarm, rule.id, index)
+                }
+            }
+        }
         store.rules().filter { it.enabled }.forEach { rule ->
             AutomationRuleCompat.resolvedConditions(rule).forEachIndexed { index, c ->
                 if (c.kind == AutomationConditionKind.TIME && c.time != null) {
@@ -28,6 +34,17 @@ object AutomationScheduler {
                 }
             }
         }
+    }
+
+    private fun cancelTimeCondition(context: Context, alarm: AlarmManager, ruleId: String, conditionIndex: Int) {
+        val intent = Intent(context, AutomationAlarmReceiver::class.java)
+        val pi = PendingIntent.getBroadcast(
+            context,
+            (ruleId + "#$conditionIndex").hashCode(),
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+        )
+        pi?.let { alarm.cancel(it) }
     }
 
     private fun scheduleTimeCondition(

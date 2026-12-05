@@ -33,7 +33,9 @@ import androidx.compose.ui.text.style.TextAlign
 import com.aqaraassistant.app.R
 import com.aqaraassistant.app.home.FlowVoiceInputChatField
 import com.aqaraassistant.app.home.FlowVoiceInputIdleHint
+import com.aqaraassistant.app.home.V3BottomChrome
 import com.aqaraassistant.app.home.V3FlowVoiceInputBar
+import com.aqaraassistant.app.home.v3BottomChromeHorizontal
 import com.aqaraassistant.app.home.assistantFlowTrailingOrb
 import androidx.compose.ui.res.stringResource
 import androidx.compose.material3.TextButton
@@ -370,7 +372,8 @@ private fun V3ChatSurface(
                 phoneEnabled = state.voiceEnabled,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 6.dp)
+                    .v3BottomChromeHorizontal()
+                    .padding(top = V3BottomChrome.BarGap)
                     .navigationBarsPadding()
                     .imePadding(),
                 alternateTrailing = if (draft.isNotBlank() && !state.holdToTalkActive) {

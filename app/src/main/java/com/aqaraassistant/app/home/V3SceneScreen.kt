@@ -31,6 +31,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
@@ -135,15 +136,7 @@ internal fun V3SceneScreen(
     onGenerateSensorAutomation: (String) -> Unit = {},
     onManualCreatePhoneAutomation: () -> Unit = {},
     onManualCreateSensorAutomation: () -> Unit = {},
-    manualAutomationEditor: ManualAutomationEditorState? = null,
-    onDismissManualAutomationEditor: () -> Unit = {},
-    onSaveManualAutomationRule: (LocalAutomationRule) -> Unit = {},
-    onTrialManualAutomationRule: (LocalAutomationRule) -> Unit = {},
     onEditLocalAutomation: (LocalAutomationRule) -> Unit = {},
-    defaultGeofenceLat: Double? = null,
-    defaultGeofenceLon: Double? = null,
-    automationSceneOptions: List<AutomationSceneOption> = emptyList(),
-    onRequestEditorCurrentLocation: ((onResult: (Double, Double) -> Unit) -> Unit)? = null,
 ) {
     val palette = LocalV3Glass.current
     val fold = rememberCollapsibleSectionState()
@@ -329,7 +322,15 @@ internal fun V3SceneScreen(
                     }
                 }
             }
-            HomeNavigation(onSelectDestination, highContrast, Modifier.align(Alignment.CenterHorizontally))
+            HomeNavigation(
+                onSelectDestination,
+                highContrast,
+                Modifier
+                    .fillMaxWidth()
+                    .v3BottomChromeHorizontal()
+                    .align(Alignment.CenterHorizontally),
+                selected = V3Destination.Home,
+            )
         }
     }
 
@@ -364,18 +365,6 @@ internal fun V3SceneScreen(
             onDismiss = onDismissSensorAutoDraft,
             onConfirm = onConfirmSensorAutoDraft,
             enabled = draft.rule != null && draft.parseError == null,
-        )
-    }
-    manualAutomationEditor?.let { editorState ->
-        V3ManualAutomationEditorDialog(
-            state = editorState,
-            defaultGeofenceLat = defaultGeofenceLat,
-            defaultGeofenceLon = defaultGeofenceLon,
-            sceneOptions = automationSceneOptions,
-            onRequestCurrentLocation = onRequestEditorCurrentLocation,
-            onDismiss = onDismissManualAutomationEditor,
-            onSave = onSaveManualAutomationRule,
-            onTrialRun = onTrialManualAutomationRule,
         )
     }
 }
@@ -534,11 +523,13 @@ private fun RuleRowShell(
     onDelete: () -> Unit,
     onEdit: (() -> Unit)? = null,
 ) {
+    val palette = LocalV3Glass.current
+    val contentAlpha = if (enabled) 1f else 0.42f
     Column(Modifier.fillMaxWidth().homeGlass(14.dp, highContrast).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f).alpha(contentAlpha)) {
                 V3Text(name, 14, 20, maxLines = 1)
-                V3Text(detail, 11, 15, color = LocalV3Glass.current.secondaryText)
+                V3Text(detail, 11, 15, color = palette.secondaryText)
             }
             Switch(checked = enabled, onCheckedChange = onToggle)
         }
