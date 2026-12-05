@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -60,8 +61,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.aqaraassistant.app.R
@@ -76,8 +75,8 @@ import kotlinx.coroutines.withContext
 import skills.LocalSkillCatalog
 import skills.LocalSkillInspection
 import skills.LocalSkillImportResult
+import com.aqaraassistant.app.security.AqaraCredentialPaste
 import host.LocalExecutionStatus
-import java.net.URI
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
@@ -99,7 +98,8 @@ data class V3SettingsUiState(
     val deepSeek: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val gemini: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val textProvider: TextProvider = TextProvider.DeepSeek,
-    val aqaraToolsVerified: Boolean = false,
+    val aqaraConnectionHint: String? = null,
+    val aqaraBusy: Boolean = false,
     val voiceStt: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val voiceTts: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val manualExecutionEntries: List<LocalExecutionEntry> = emptyList(),
@@ -128,7 +128,7 @@ private val ExecutionTime = DateTimeFormatter.ofPattern("HH:mm")
 fun V3SettingsScreen(
     uiState: V3SettingsUiState,
     onSelectDestination: (V3Destination) -> Unit,
-    onSaveAqara: (endpoint: String, bearerToken: String) -> Unit,
+    onSaveAqara: (bearerToken: String) -> Unit,
     onRemoveAqara: () -> Unit,
     onSaveDeepSeek: (apiKey: String) -> Unit,
     onRemoveDeepSeek: () -> Unit,
@@ -237,16 +237,9 @@ fun V3SettingsScreen(
                                 SettingRow("自定义服务", "Base URL / Model ID · 暂不支持配置")
                             }
                             Pane.HomeConnection -> {
-                                val openAqara: () -> Unit = { editor = Provider.Aqara }
-                                SettingRow("Aqara MCP", "Streamable HTTP · ${uiState.aqara.label}", openAqara)
-                                SettingRow("服务地址", "HTTPS · 点击填写，不显示已存地址", openAqara)
-                                SettingRow("身份认证", "Bearer Token · 点击填写", openAqara)
-                                SettingRow(
-                                    "设备查询与控制",
-                                    if (uiState.aqara == V3CredentialStatus.Verified && uiState.aqaraToolsVerified)
-                                        "已发现工具 · 本页不执行设备操作" else "尚未验证可用的设备工具",
-                                )
-                                SettingRow("门锁与安防", "本页不可操作")
+                                val openAqara = { editor = Provider.Aqara }
+                                SettingRow("Aqara MCP", uiState.aqara.label, openAqara.takeUnless { uiState.aqaraBusy })
+                                uiState.aqaraConnectionHint?.let { SettingText(it, 13, 18, color = SecondaryText) }
                             }
                             Pane.Skills -> LocalSkillsContent(
                                 catalog = skills,
@@ -292,11 +285,11 @@ fun V3SettingsScreen(
                             editor = Provider.DeepSeek
                         }
                         Pane.HomeConnection -> SettingAction(
-                            "测试连接 / 发现工具",
-                            if (onTestAqara == null) "此版本暂未启用" else "请先保存 Aqara 凭据",
+                            "测试连接",
+                            if (uiState.aqaraBusy) "正在处理…" else "请先保存 Aqara 凭据",
                             onTestAqara.takeIf {
-                                uiState.aqara == V3CredentialStatus.SavedLocally ||
-                                    uiState.aqara == V3CredentialStatus.Verified
+                                !uiState.aqaraBusy && (uiState.aqara == V3CredentialStatus.SavedLocally ||
+                                    uiState.aqara == V3CredentialStatus.Verified)
                             },
                         )
                         Pane.Voice -> SettingAction("测试麦克风与播报", "语音测试暂不可用")
@@ -342,7 +335,7 @@ fun V3SettingsScreen(
             onSave = { endpoint, secret ->
                 editor = null
                 when (provider) {
-                    Provider.Aqara -> onSaveAqara(endpoint, secret)
+                    Provider.Aqara -> onSaveAqara(secret)
                     Provider.DeepSeek -> onSaveDeepSeek(secret)
                     Provider.Gemini -> onSaveGemini(endpoint, secret)
                     Provider.VoiceStt -> onSaveVoiceStt(secret)
@@ -495,9 +488,6 @@ private fun CredentialEditor(
     val activity = LocalContext.current.findActivity()
     val onBackground by androidx.compose.runtime.rememberUpdatedState({
         if (provider == Provider.Aqara) {
-            // Switching apps to copy the key must not lose the address.
-            // The protected editor stays in composition, never persists the draft,
-            // and discards any already-entered token when the app leaves the foreground.
             secret = ""
             confirmingRemove = false
         } else close()
@@ -512,11 +502,9 @@ private fun CredentialEditor(
             clear()
         }
     }
-    val secure = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)
     if (confirmingRemove) {
         AlertDialog(
             onDismissRequest = close,
-            properties = secure,
             title = { Text("移除 ${provider.label} 凭据？") },
             text = { Text("此操作只清除本机保存的配置，不会在服务商处吊销密钥。") },
             confirmButton = { TextButton(onClick = { clear(); onRemove() }) { Text("移除") } },
@@ -524,18 +512,18 @@ private fun CredentialEditor(
         )
     } else {
         val needsEndpoint = provider == Provider.Aqara
-        val validEndpoint = !needsEndpoint || isHttpsEndpoint(endpoint.trim())
+        val clipboard = LocalClipboardManager.current
+        val aqara = remember(needsEndpoint, secret) { if (needsEndpoint) AqaraCredentialPaste.parse(secret) else null }
         val validGemini = provider != Provider.Gemini || GeminiTextCredential.create(endpoint, secret) != null
         AlertDialog(
             onDismissRequest = close,
-            properties = secure,
             title = { Text("配置 ${provider.label}") },
             text = {
                 Column(
                     Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(if (needsEndpoint) "可先填网址，再切换应用复制密钥。退出本页会丢弃未保存的网址，切到后台会清空未保存的密钥。" else "仅保存到本机，不会自动连接。替换配置时需重新填写。")
+                    Text(if (needsEndpoint) "粘贴 Aqara Agent 的整段 MCP 配置，或把服务地址和密钥一起粘贴。" else "仅保存到本机，不会自动连接。替换配置时需重新填写。")
                     if (provider == Provider.Gemini) {
                         OutlinedTextField(
                             value = endpoint,
@@ -545,28 +533,24 @@ private fun CredentialEditor(
                             singleLine = true,
                         )
                     }
-                    if (needsEndpoint) {
-                        OutlinedTextField(
-                            value = endpoint,
-                            onValueChange = { endpoint = it },
-                            label = { Text("HTTPS 服务地址") },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                            isError = endpoint.isNotBlank() && !validEndpoint,
-                            supportingText = { if (endpoint.isNotBlank() && !validEndpoint) Text("请输入有效的 HTTPS 地址") },
-                        )
-                    }
                     OutlinedTextField(
                         value = secret,
                         onValueChange = { secret = it },
-                        label = { Text(if (needsEndpoint) "Bearer Token" else "API Key") },
+                        label = { Text(if (needsEndpoint) "MCP 凭据" else "API Key") },
                         modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
+                        singleLine = !needsEndpoint,
+                        maxLines = if (needsEndpoint) 4 else 1,
+                        supportingText = {
+                            if (needsEndpoint && secret.isNotBlank()) {
+                                Text(if (aqara != null) "已识别服务地址和密钥" else "请粘贴官方 MCP 地址及有效密钥")
+                            }
+                        },
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     )
+                    if (needsEndpoint) {
+                        TextButton(onClick = { clipboard.getText()?.text?.let { secret = it } }) { Text("粘贴凭据") }
+                    }
                     if (status != V3CredentialStatus.NotConfigured) {
                         TextButton(onClick = { clear(); confirmingRemove = true }) { Text("移除本机凭据") }
                     }
@@ -574,10 +558,10 @@ private fun CredentialEditor(
             },
             confirmButton = {
                 TextButton(
-                    enabled = validEndpoint && secret.isNotBlank() && validGemini,
+                    enabled = if (needsEndpoint) aqara != null else secret.isNotBlank() && validGemini,
                     onClick = {
                         val currentEndpoint = endpoint.trim()
-                        val currentSecret = secret.trim()
+                        val currentSecret = aqara?.token ?: secret.trim()
                         // Clear the temporary Compose values before handing off to local storage.
                         clear()
                         onSave(currentEndpoint, currentSecret)
@@ -594,12 +578,6 @@ private tailrec fun Context.findActivity(): ComponentActivity? = when (this) {
     is ContextWrapper -> baseContext.findActivity()
     else -> null
 }
-
-// Full endpoint/header policy is enforced by the service owner before persistence or connection.
-private fun isHttpsEndpoint(value: String): Boolean = runCatching { URI(value) }.getOrNull()?.let {
-    it.scheme.equals("https", ignoreCase = true) && !it.host.isNullOrBlank() &&
-        it.userInfo == null && it.fragment == null && (it.port == -1 || it.port in 1..65535)
-} ?: false
 
 private fun Modifier.settingsGlass(corner: Dp): Modifier {
     val shape = RoundedCornerShape(corner)

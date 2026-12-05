@@ -115,47 +115,40 @@ def require_disabled(root, label):
 def check_empty_credential_editor(profile):
     tap_label(profile, "家庭连接 · MCP")
     pane = wait_for("家庭连接", exact=True)
-    wait_for("Streamable HTTP · 未配置", exact=True)
+    wait_for("未配置", exact=True)
     tap_label(pane, "Aqara MCP")
     dialog = wait_for("配置 Aqara MCP", exact=True)
-    if not matching(dialog, "HTTPS 服务地址") or not matching(dialog, "Bearer Token"):
-        raise SystemExit("Aqara credential editor does not expose both fields.")
+    if not matching(dialog, "MCP 凭据", exact=True):
+        raise SystemExit("The Aqara editor does not show its single credential field.")
     require_disabled(dialog, "保存到本机")
     if PACKAGE == "com.aqaraassistant.app.v3preview":
+        if shell("settings", "get", "global", "airplane_mode_on") != "1":
+            raise SystemExit("The synthetic Aqara credential requires airplane mode.")
         shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "0")
-        tap_label(dialog, "HTTPS 服务地址")
-        shell("input", "text", "https://fixture.invalid/mcp")
+        tap_label(dialog, "MCP 凭据")
+        shell("input", "text", "https://agent.aqara.com/open/mcp%sBearer%sFixtureNotAKey")
+        ready = wait_for("已识别服务地址和密钥", exact=True)
+        tap_label(ready, "保存到本机")
+        saved = wait_for("凭据已保存，可以测试连接。", exact=True)
+        tap_label(saved, "测试连接")
+        failed = wait_for("凭据已保留，可以重试")
+        if not matching(failed, "已保存到本机 · 未验证", exact=True):
+            raise SystemExit("The Aqara fixture disappeared after a failed connection test.")
+        tap_label(failed, "测试连接")
+        failed = wait_for("凭据已保留，可以重试")
+        tap_label(failed, "Aqara MCP")
         dialog = wait_for("配置 Aqara MCP", exact=True)
-        tap_label(dialog, "Bearer Token")
-        shell("input", "text", "FixtureNotAKey")
-        ready = wait_for("配置 Aqara MCP", exact=True)
-        if not any(n.get("enabled") == "true" for n in matching(ready, "保存到本机", exact=True)):
-            raise SystemExit("The Aqara fixture did not populate both input fields.")
-        shell("input", "keyevent", "3")
-        time.sleep(1)
-        components = [line.strip() for line in shell(
-            "cmd", "package", "query-activities", "--brief", "-a", "android.intent.action.MAIN",
-            "-c", "android.intent.category.LAUNCHER", "-p", PACKAGE,
-        ).splitlines() if line.strip().startswith(PACKAGE + "/")]
-        if len(components) != 1 or not components[0].endswith("MainActivity"):
-            raise SystemExit("V3 Preview did not resolve to a single desktop launcher on resume.")
-        shell("am", "start", "-W", "-a", "android.intent.action.MAIN",
-              "-c", "android.intent.category.LAUNCHER", "-n", components[0])
-        dialog = wait_for("配置 Aqara MCP", exact=True)
-        require_disabled(dialog, "保存到本机")
-        tap_label(dialog, "Bearer Token")
-        shell("input", "text", "FixtureNotAKey")
-        dialog = wait_for("配置 Aqara MCP", exact=True)
-        if not any(n.get("enabled") == "true" for n in matching(dialog, "保存到本机", exact=True)):
-            raise SystemExit("The Aqara draft address did not survive the background switch.")
-        print("Verified the protected editor retains its draft URL but clears its token on resume.")
-    tap_label(dialog, "取消")
-    pane = wait_for("Streamable HTTP · 未配置", exact=True)
+        tap_label(dialog, "移除本机凭据")
+        confirmation = wait_for("移除 Aqara MCP 凭据？", exact=True)
+        tap_label(confirmation, "移除")
+    else:
+        tap_label(dialog, "取消")
+    pane = wait_for("未配置", exact=True)
     if matching(pane, "配置 Aqara MCP", exact=True):
-        raise SystemExit("The credential editor stayed open after cancellation.")
+        raise SystemExit("The credential editor stayed open after closing.")
     shell("input", "keyevent", "4")
     profile = wait_for("AI 模型与 API")
-    print("Verified blank Aqara credentials cannot be saved and cancellation leaves the provider unconfigured.")
+    print("Verified the single Aqara credential editor in its clean state.")
     return profile
 
 

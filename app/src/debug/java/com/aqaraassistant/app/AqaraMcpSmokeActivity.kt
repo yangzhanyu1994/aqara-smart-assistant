@@ -4,7 +4,6 @@ import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.os.Bundle
 import android.view.View
-import android.view.WindowManager
 import java.io.File
 import java.text.Normalizer
 import java.util.concurrent.atomic.AtomicBoolean
@@ -97,7 +96,6 @@ class AqaraMcpSmokeActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         enableEdgeToEdge()
         priorExitHint = recentExitHint()
         installCrashMarker(File(noBackupFilesDir, "mcp-debug-exit"))

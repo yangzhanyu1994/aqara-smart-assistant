@@ -5,7 +5,6 @@ import android.app.Application
 import kotlin.coroutines.coroutineContext
 import android.content.pm.PackageManager
 import android.os.Bundle
-import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -127,6 +126,7 @@ data class V3LocalHomeState(
     val voiceTts: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val connectionHint: String? = null,
     val loading: Boolean = false,
+    val savingAqara: Boolean = false,
     val assistantMode: V3AssistantMode = V3AssistantMode.Idle,
     val assistantText: String? = null,
     val assistantHint: String? = null,
@@ -586,14 +586,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun saveAqara(url: String, token: String) {
-        val official = AqaraMcp.config().endpoint.toASCIIString()
-        if (url.trim().removeSuffix("/") != official) {
-            mutable.update { it.copy(connectionHint = "当前只支持 Aqara 官方 MCP 地址；未保存凭证。") }
-            return
-        }
-        changeCredential("aqara", token)
-    }
+    fun saveAqara(token: String) = changeCredential("aqara", token)
 
     fun saveDeepSeek(key: String) = changeCredential("deepseek", key)
     fun removeAqara() = changeCredential("aqara", null)
@@ -662,12 +655,12 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     private fun changeCredential(provider: String, secret: String?) {
         if (provider == "aqara") {
+            if (aqaraChange?.isActive == true) return
             closeSceneShape()
             clearLight()
             lightTargets = emptyMap()
             refresh?.cancel()
-            aqaraChange?.cancel()
-            mutable.update { it.copy(home = V3HomeUiState(), loading = false, connectionHint = null) }
+            mutable.update { it.copy(home = V3HomeUiState(), loading = false, savingAqara = true, connectionHint = null) }
         } else {
             deepSeekChange?.cancel()
             cancelAssistant()
@@ -682,7 +675,15 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 else -> V3CredentialStatus.Unavailable
             }
             mutable.update { current ->
-                if (provider == "aqara") current.copy(aqara = status)
+                if (provider == "aqara") current.copy(
+                    aqara = status,
+                    savingAqara = false,
+                    connectionHint = when (result) {
+                        ProviderSecretStore.WriteResult.Saved -> "凭据已保存，可以测试连接。"
+                        ProviderSecretStore.WriteResult.Removed -> null
+                        else -> "无法更新本机凭据，请重试。"
+                    },
+                )
                 else current.copy(deepSeek = status)
             }
         }
@@ -757,10 +758,14 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     )
                     is AqaraCatalogResult.Unavailable -> old.copy(
                         home = V3HomeUiState(),
-                        aqara = V3CredentialStatus.Unavailable, loading = false,
-                        connectionHint = if (result.problem == AqaraCatalogProblem.HOME_SELECTION_REQUIRED)
-                            "Aqara 账号尚未选择家庭。请先在 Aqara 中选择，不会自动切换。"
-                        else "暂时无法核实家庭数据；请检查连接后重试。",
+                        aqara = V3CredentialStatus.SavedLocally, loading = false,
+                        connectionHint = when (result.problem) {
+                            AqaraCatalogProblem.HOME_SELECTION_REQUIRED -> "请先在 Aqara 中选择家庭，再测试连接。"
+                            AqaraCatalogProblem.SERVICE_ERROR -> "Aqara 服务返回错误。请检查密钥是否有效后重试。"
+                            AqaraCatalogProblem.UNRECOGNIZED_REPLY, AqaraCatalogProblem.INCONSISTENT_REPLY ->
+                                "Aqara 返回的家庭数据无法识别，可以重试。"
+                            AqaraCatalogProblem.UNAVAILABLE -> "暂时无法连接 Aqara，凭据已保留，可以重试。"
+                        },
                     )
                 }
             }
@@ -962,12 +967,6 @@ class MainActivity : ComponentActivity() {
                     ImageLoader.Builder(context).components { add(SvgDecoder.Factory()) }.build()
                 }
                 DisposableEffect(loader) { onDispose { loader.shutdown() } }
-                val protect = destination != V3Destination.Home || screen.home.home != null
-                DisposableEffect(protect) {
-                    if (protect) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                    else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                    onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
-                }
                 val thumb = rememberAsyncImagePainter("file:///android_asset/v3_switch_thumb.svg", imageLoader = loader)
                 val navigate: (V3Destination) -> Unit = { target ->
                     model.closeSceneShape()
@@ -1024,7 +1023,8 @@ class MainActivity : ComponentActivity() {
                             aqara = screen.aqara, deepSeek = screen.deepSeek,
                             gemini = screen.gemini, textProvider = screen.textProvider,
                             voiceStt = screen.voiceStt, voiceTts = screen.voiceTts,
-                            aqaraToolsVerified = screen.aqara == V3CredentialStatus.Verified,
+                            aqaraConnectionHint = screen.connectionHint,
+                            aqaraBusy = screen.loading || screen.savingAqara,
                             manualExecutionEntries = history.entries,
                         ),
                         onSelectDestination = navigate,
