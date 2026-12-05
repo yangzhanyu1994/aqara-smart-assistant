@@ -159,6 +159,7 @@ fun V3HomeScreen(
     onOpenDevice: (String) -> Unit = {},
     onLongPressDevice: (String) -> Unit = onOpenDevice,
     onOpenVoiceCall: () -> Unit = { onSelectDestination(V3Destination.Assistant) },
+    onPhoneCallClick: () -> Unit = onOpenVoiceCall,
     onStartHomeHoldToTalk: () -> Unit = {},
     onReleaseHomeHoldToTalk: () -> Unit = {},
     homeVoiceActive: Boolean = false,
@@ -326,19 +327,50 @@ fun V3HomeScreen(
                     )
                 }
             }
-            GeminiVoiceInputBar(
+            V3FlowVoiceInputBar(
                 highContrast = highContrast,
                 active = homeVoiceActive,
-                statusLine = homeVoiceStatus,
-                transcriptLine = homeVoiceTranscript,
-                onTap = onOpenVoiceCall,
+                onBarShortTap = onOpenVoiceCall,
                 onLongPressStart = onStartHomeHoldToTalk,
                 onLongPressRelease = onReleaseHomeHoldToTalk,
+                trailingOrbExpression = homeFlowTrailingOrb(homeVoiceActive, homeVoiceStatus),
+                onPhoneClick = onPhoneCallClick,
+                phoneEnabled = true,
+                barContentDescription = stringResource(R.string.flow_input_bar_semantics),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 22.dp, vertical = 8.dp)
                     .navigationBarsPadding()
                     .imePadding(),
+                centerContent = {
+                    V3Text("✦", 20, 24, color = if (homeVoiceActive) Color(0xFF4EEBFF) else Color(0xFF60A5FA))
+                    val primary = homeVoiceTranscript?.takeIf { it.isNotBlank() }
+                        ?: homeVoiceStatus?.takeIf { it.isNotBlank() }
+                    if (homeVoiceActive && !primary.isNullOrBlank()) {
+                        Column(Modifier.weight(1f)) {
+                            V3Text(primary, 14, 20, color = palette.onGlass, maxLines = 2)
+                            V3Text(
+                                stringResource(R.string.home_voice_active),
+                                11, 15,
+                                color = Color(0xFF38BDF8),
+                                maxLines = 1,
+                            )
+                        }
+                    } else {
+                        Column(
+                            Modifier.weight(1f),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            V3Text(
+                                stringResource(R.string.input_hold_to_talk),
+                                12, 16,
+                                color = palette.secondaryText,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                },
             )
             HomeNavigation(onSelectDestination, highContrast, Modifier.align(Alignment.CenterHorizontally))
         }
@@ -617,142 +649,6 @@ private fun DeviceCard(
             }
         } else {
             V3Text(detailLine, 12, 16, color = subColor, maxLines = 2)
-        }
-    }
-}
-
-@Composable
-private fun GeminiVoiceInputBar(
-    highContrast: Boolean,
-    active: Boolean,
-    statusLine: String?,
-    transcriptLine: String?,
-    onTap: () -> Unit,
-    onLongPressStart: () -> Unit,
-    onLongPressRelease: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val palette = LocalV3Glass.current
-    val latestTap by rememberUpdatedState(onTap)
-    val latestHoldStart by rememberUpdatedState(onLongPressStart)
-    val latestHoldRelease by rememberUpdatedState(onLongPressRelease)
-    val latestActive by rememberUpdatedState(active)
-    // Pure draw-phase 60/120fps continuous angle with smooth velocity ramp (zero recomposition, zero phase snap!)
-    val angleState = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(Unit) {
-        var lastNanos = withFrameNanos { it }
-        var currentSpeed = 42f
-        while (true) {
-            withFrameNanos { now ->
-                val dt = ((now - lastNanos).coerceIn(0L, 64_000_000L)) / 1_000_000_000f
-                lastNanos = now
-                val targetSpeed = if (latestActive) 280f else 42f
-                currentSpeed += (targetSpeed - currentSpeed) * (dt * 6f).coerceAtMost(1f)
-                angleState.floatValue = (angleState.floatValue + currentSpeed * dt) % 360f
-            }
-        }
-    }
-    val shape = RoundedCornerShape(28.dp)
-    val auroraColorInts = remember {
-        intArrayOf(
-            0xFF4285F4.toInt(),
-            0xFF7B61FF.toInt(),
-            0xFFE066A6.toInt(),
-            0xFF38BDF8.toInt(),
-            0xFF34D399.toInt(),
-            0xFF4285F4.toInt(),
-        )
-    }
-    val shaderMatrix = remember { android.graphics.Matrix() }
-    val badgeBrush = remember {
-        Brush.linearGradient(listOf(Color(0xFF4285F4), Color(0xFF9B72CB), Color(0xFF38BDF8)))
-    }
-
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 66.dp)
-            .shadow(if (active) 16.dp else 8.dp, shape, ambientColor = Color(0x554285F4), spotColor = Color(0x669B72CB))
-            .clip(shape)
-            .background(if (highContrast) V3Glass.ContrastFill else palette.cardFill)
-            .drawWithContent {
-                drawContent()
-                val cornerPx = 28.dp.toPx()
-                val strokePx = (if (active) 2.8.dp else 1.6.dp).toPx()
-                val glowPx = (if (active) 6.5.dp else 3.5.dp).toPx()
-                val shader = android.graphics.SweepGradient(center.x, center.y, auroraColorInts, null)
-                shaderMatrix.setRotate(angleState.floatValue, center.x, center.y)
-                shader.setLocalMatrix(shaderMatrix)
-                val brush = ShaderBrush(shader)
-                val glowInset = glowPx / 2f
-                drawRoundRect(
-                    brush = brush,
-                    topLeft = Offset(glowInset, glowInset),
-                    size = Size(size.width - glowPx, size.height - glowPx),
-                    cornerRadius = CornerRadius((cornerPx - glowInset).coerceAtLeast(0f)),
-                    style = Stroke(width = glowPx),
-                    alpha = if (active) 0.34f else 0.18f,
-                )
-                val inset = strokePx / 2f
-                drawRoundRect(
-                    brush = brush,
-                    topLeft = Offset(inset, inset),
-                    size = Size(size.width - strokePx, size.height - strokePx),
-                    cornerRadius = CornerRadius((cornerPx - inset).coerceAtLeast(0f)),
-                    style = Stroke(width = strokePx),
-                    alpha = if (active) 0.98f else 0.80f,
-                )
-            }
-            .semantics { contentDescription = "和家聊聊" }
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    val upEarly = withTimeoutOrNull(320L) {
-                        waitForUpOrCancellation(PointerEventPass.Initial)
-                    }
-                    if (upEarly == null) {
-                        latestHoldStart()
-                        waitForUpOrCancellation(PointerEventPass.Initial)
-                        latestHoldRelease()
-                    } else {
-                        latestTap()
-                    }
-                }
-            }
-            .padding(start = 18.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
-    ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            V3Text("✦", 20, 24, color = if (active) Color(0xFF4EEBFF) else Color(0xFF60A5FA))
-            Column(Modifier.weight(1f)) {
-                V3Text(
-                    transcriptLine?.takeIf { it.isNotBlank() }
-                        ?: statusLine?.takeIf { it.isNotBlank() }
-                        ?: stringResource(R.string.home_voice_hint),
-                    14, 20,
-                    color = palette.onGlass,
-                    maxLines = 2,
-                )
-                V3Text(
-                    if (active) stringResource(R.string.home_voice_active) else stringResource(R.string.home_voice_sub),
-                    11, 15,
-                    color = if (active) Color(0xFF38BDF8) else palette.secondaryText,
-                    maxLines = 1,
-                )
-            }
-            Box(
-                Modifier.size(38.dp).clip(CircleShape).background(badgeBrush),
-                contentAlignment = Alignment.Center,
-            ) {
-                V3Orb(
-                    mode = V3OrbMode.Animated,
-                    expression = if (active) V3OrbExpression.Listening else V3OrbExpression.Idle,
-                    size = 32.dp,
-                )
-            }
         }
     }
 }

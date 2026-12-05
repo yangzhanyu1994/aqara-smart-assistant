@@ -117,6 +117,8 @@
     <string name="custom_mcp_test_hint">initialize + tools/list</string>
     <string name="custom_mcp_testing">测试中…</string>
     <string name="custom_mcp_tools_header">工具列表（点击启停）</string>
+    <string name="input_hold_to_talk">按下说话</string>
+    <string name="flow_input_bar_semantics">语音与文字输入</string>
     <string name="home_voice_hint">轻点唤醒小家 · 长按直接说话松手发送</string>
     <string name="home_voice_active">流光加速中 · 再次轻点可停止</string>
     <string name="home_voice_sub">不跳转页面 · 控灯 / 场景 / 定时 / 记忆</string>

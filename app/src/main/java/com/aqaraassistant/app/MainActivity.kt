@@ -3842,6 +3842,14 @@ class MainActivity : ComponentActivity() {
                                 model.tapHomeGeminiBar()
                             }
                         },
+                        onPhoneCallClick = {
+                            if (!microphoneGranted) {
+                                permission.launch(Manifest.permission.RECORD_AUDIO)
+                            } else {
+                                destination = V3Destination.Assistant
+                                model.enterVoiceCall(autoStart = true)
+                            }
+                        },
                         onStartHomeHoldToTalk = {
                             if (!microphoneGranted) {
                                 permission.launch(Manifest.permission.RECORD_AUDIO)

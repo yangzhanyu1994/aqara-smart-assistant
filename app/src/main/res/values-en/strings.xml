@@ -117,6 +117,8 @@
     <string name="custom_mcp_test_hint">initialize + tools/list</string>
     <string name="custom_mcp_testing">Testing…</string>
     <string name="custom_mcp_tools_header">Tools (tap to enable/disable)</string>
+    <string name="input_hold_to_talk">Hold to talk</string>
+    <string name="flow_input_bar_semantics">Voice and text input</string>
     <string name="home_voice_hint">Tap to wake · hold to talk, release to send</string>
     <string name="home_voice_active">Aurora active · tap again to stop</string>
     <string name="home_voice_sub">Stay on home · lights / scenes / timers / memory</string>

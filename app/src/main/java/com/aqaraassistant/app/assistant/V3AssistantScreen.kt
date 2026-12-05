@@ -5,9 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -33,9 +30,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.ui.text.style.TextAlign
+import com.aqaraassistant.app.R
+import com.aqaraassistant.app.home.V3FlowVoiceInputBar
+import com.aqaraassistant.app.home.assistantFlowTrailingOrb
+import androidx.compose.ui.res.stringResource
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -59,8 +61,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.painter.Painter
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -300,7 +300,7 @@ private fun V3ChatSurface(
                         )
                         Text("有什么可以帮你？", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Medium)
                         Text(
-                            "单击输入框打字发送，长按输入框直接语音转文字、松手发送；点击右侧电话图标可与豆包实时语音通话并控制智能家居。",
+                            "单击输入栏打字发送，长按「按下说话」松手发送；右侧电话图标可与豆包实时语音通话并控制智能家居。",
                             color = SecondaryText,
                             fontSize = 13.sp,
                             lineHeight = 19.sp,
@@ -339,147 +339,117 @@ private fun V3ChatSurface(
                 }
             }
 
-            // Bottom Composer Bar:
-            // Integrated input box (single tap = text input, long press = Doubao STT, release = send) + Send / Phone Call
-            Row(
+            val flowActive = state.holdToTalkActive || assistantFlowTrailingOrb(state.mode, state.holdToTalkActive) != null
+            val palette = com.aqaraassistant.designsystem.LocalV3Glass.current
+            V3FlowVoiceInputBar(
+                highContrast = false,
+                active = flowActive,
+                onBarShortTap = {
+                    if (textEnabled) {
+                        focusRequester.requestFocus()
+                        keyboard?.show()
+                    }
+                },
+                onLongPressStart = {
+                    keyboard?.hide()
+                    if (!voiceReady) return@V3FlowVoiceInputBar
+                    if (!micGranted) {
+                        requestMic()
+                    } else {
+                        startHold()
+                    }
+                },
+                onLongPressRelease = releaseHold,
+                trailingOrbExpression = assistantFlowTrailingOrb(state.mode, state.holdToTalkActive),
+                onPhoneClick = {
+                    if (state.microphonePermissionGranted) onStartVoice()
+                    else onRequestMicrophonePermission()
+                },
+                phoneEnabled = state.voiceEnabled,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 6.dp)
                     .navigationBarsPadding()
                     .imePadding(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .pointerInput(Unit) {
-                            awaitEachGesture {
-                                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                val upEarly = withTimeoutOrNull(320L) {
-                                    waitForUpOrCancellation(PointerEventPass.Initial)
-                                }
-                                if (upEarly == null) {
-                                    // Held >= 320ms -> interrupt any ongoing TTS playback & start fresh Doubao STT
-                                    keyboard?.hide()
-                                    if (!voiceReady) {
-                                        waitForUpOrCancellation(PointerEventPass.Initial)
-                                    } else if (!micGranted) {
-                                        requestMic()
-                                        waitForUpOrCancellation(PointerEventPass.Initial)
-                                    } else {
-                                        startHold()
-                                        waitForUpOrCancellation(PointerEventPass.Initial)
-                                        releaseHold()
-                                    }
-                                } else if (textEnabled) {
-                                    // Short tap -> focus text input for keyboard typing
-                                    focusRequester.requestFocus()
-                                    keyboard?.show()
-                                }
-                            }
-                        },
-                ) {
-                    if (state.holdToTalkActive) {
+                alternateTrailing = if (draft.isNotBlank() && !state.holdToTalkActive) {
+                    {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 56.dp)
-                                .clip(RoundedCornerShape(22.dp))
-                                .background(Color(0xE6215182))
-                                .border(1.2.dp, Color(0xFF7FD7FF), RoundedCornerShape(22.dp))
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            contentAlignment = Alignment.CenterStart,
+                                .heightIn(min = 38.dp)
+                                .clip(CircleShape)
+                                .background(if (canSend) Color(0xFF3E8EDE) else Color(0x40FFFFFF))
+                                .clickable(enabled = canSend, role = Role.Button, onClick = send)
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Text(
-                                text = state.holdToTalkTranscript?.takeIf { it.isNotBlank() }
-                                    ?.let { "🎙 $it（松手发送）" }
-                                    ?: "🎙 正在聆听… 松手自动发送",
-                                color = Color.White,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
+                            Text("发送", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                         }
-                    } else {
-                        OutlinedTextField(
-                            value = draft,
-                            onValueChange = { draft = it },
-                            enabled = state.textEntryEnabled,
-                            modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
-                            placeholder = {
-                                Text(
-                                    if (state.textEntryEnabled) "单击打字 · 长按说话松手发送" else "请先在「我的」配置 API Key",
-                                    fontSize = 13.sp,
-                                    color = SecondaryText.copy(alpha = 0.78f),
-                                )
-                            },
-                            maxLines = 3,
-                            shape = RoundedCornerShape(22.dp),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                            keyboardActions = KeyboardActions(onSend = { send() }),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White,
-                                disabledTextColor = SecondaryText.copy(alpha = 0.5f),
-                                cursorColor = SecondaryText,
-                                focusedContainerColor = V3Glass.Fill,
-                                unfocusedContainerColor = V3Glass.Fill,
-                                disabledContainerColor = Color(0x40151C24),
-                                focusedBorderColor = SecondaryText,
-                                unfocusedBorderColor = V3Glass.Border,
-                                disabledBorderColor = Color(0x33FFFFFF),
-                            ),
-                        )
-                    }
-                }
-
-                if (draft.isNotBlank() && !state.holdToTalkActive) {
-                    Box(
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clip(CircleShape)
-                            .background(if (canSend) Color(0xFF3E8EDE) else Color(0x40FFFFFF))
-                            .clickable(enabled = canSend, role = Role.Button, onClick = send)
-                            .padding(horizontal = 16.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("发送", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                     }
                 } else {
-                    // Phone Call Icon button -> enters Doubao Real-time Voice Call mode
-                    // Preserves exact contentDescription "开始语音" for offline CI verification.
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(if (state.voiceEnabled) Color(0xFF2E7D5A) else Color(0x44151C24))
-                            .border(V3Glass.BorderWidth, if (state.voiceEnabled) Color(0xFF7BE0B2) else V3Glass.Border, CircleShape)
-                            .semantics { contentDescription = "开始语音" }
-                            .clickable(
-                                enabled = state.voiceEnabled,
-                                role = Role.Button,
-                                onClick = {
-                                    if (state.microphonePermissionGranted) onStartVoice()
-                                    else onRequestMicrophonePermission()
+                    null
+                },
+                centerContent = {
+                    when {
+                        state.holdToTalkActive -> {
+                            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = state.holdToTalkTranscript?.takeIf { it.isNotBlank() }
+                                        ?.let { "🎙 $it（松手发送）" }
+                                        ?: "🎙 正在聆听… 松手自动发送",
+                                    color = palette.onGlass,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
+                        !state.textEntryEnabled -> {
+                            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                Text(
+                                    "请先在「我的」配置 API Key",
+                                    color = palette.secondaryText,
+                                    fontSize = 12.sp,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
+                        else -> {
+                            TextField(
+                                value = draft,
+                                onValueChange = { draft = it },
+                                modifier = Modifier.weight(1f).focusRequester(focusRequester),
+                                placeholder = {
+                                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                        Text(
+                                            stringResource(R.string.input_hold_to_talk),
+                                            fontSize = 12.sp,
+                                            color = palette.secondaryText,
+                                            textAlign = TextAlign.Center,
+                                        )
+                                    }
                                 },
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        com.aqaraassistant.designsystem.V3Orb(
-                            mode = com.aqaraassistant.designsystem.V3OrbMode.Animated,
-                            expression = when (state.mode) {
-                                V3AssistantMode.Listening -> com.aqaraassistant.designsystem.V3OrbExpression.Listening
-                                V3AssistantMode.Processing -> com.aqaraassistant.designsystem.V3OrbExpression.Thinking
-                                V3AssistantMode.Speaking -> com.aqaraassistant.designsystem.V3OrbExpression.Speaking
-                                V3AssistantMode.Error -> com.aqaraassistant.designsystem.V3OrbExpression.Error
-                                V3AssistantMode.Idle -> com.aqaraassistant.designsystem.V3OrbExpression.Idle
-                            },
-                            size = 36.dp,
-                            paused = !state.voiceEnabled,
-                        )
+                                maxLines = 3,
+                                textStyle = androidx.compose.ui.text.TextStyle(
+                                    color = palette.onGlass,
+                                    fontSize = 14.sp,
+                                    textAlign = if (draft.isBlank()) TextAlign.Center else TextAlign.Start,
+                                ),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardActions = KeyboardActions(onSend = { send() }),
+                                colors = TextFieldDefaults.colors(
+                                    focusedTextColor = palette.onGlass,
+                                    unfocusedTextColor = palette.onGlass,
+                                    cursorColor = SecondaryText,
+                                    focusedContainerColor = Color.Transparent,
+                                    unfocusedContainerColor = Color.Transparent,
+                                    focusedIndicatorColor = Color.Transparent,
+                                    unfocusedIndicatorColor = Color.Transparent,
+                                ),
+                            )
+                        }
                     }
-                }
-            }
+                },
+            )
         }
     }
 }
