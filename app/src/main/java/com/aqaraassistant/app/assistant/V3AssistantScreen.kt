@@ -455,7 +455,10 @@ private fun V3ChatSurface(
 }
 
 @Composable
-private fun ChatBubble(message: V3ChatMessage) {
+private fun ChatBubble(
+    message: V3ChatMessage,
+    pending: Boolean = false,
+) {
     val alignment = when (message.role) {
         V3ChatRole.User -> Alignment.End
         V3ChatRole.Assistant, V3ChatRole.Tool -> Alignment.Start
@@ -471,18 +474,23 @@ private fun ChatBubble(message: V3ChatMessage) {
         bottomStart = if (message.role == V3ChatRole.User) 18.dp else 6.dp,
         bottomEnd = if (message.role == V3ChatRole.User) 6.dp else 18.dp,
     )
+    val glassBorder = if (pending) Color(0x44FFFFFF) else Color(0x33FFFFFF)
     Column(Modifier.fillMaxWidth(), horizontalAlignment = alignment) {
         Box(
             Modifier
                 .widthIn(max = 310.dp)
                 .clip(shape)
-                .background(bubbleColor)
-                .border(0.8.dp, Color(0x33FFFFFF), shape)
+                .background(bubbleColor.copy(alpha = if (pending) 0.52f else bubbleColor.alpha))
+                .border(0.8.dp, glassBorder, shape)
                 .padding(horizontal = 14.dp, vertical = 10.dp),
         ) {
             Text(
-                text = message.text.ifBlank { if (message.streaming) "…" else "" },
-                color = if (message.role == V3ChatRole.Tool) Color(0xFFA8F0D8) else Color.White,
+                text = message.text.ifBlank { if (message.streaming || pending) "…" else "" },
+                color = when {
+                    message.role == V3ChatRole.Tool -> Color(0xFFA8F0D8)
+                    pending -> Color.White.copy(alpha = 0.82f)
+                    else -> Color.White
+                },
                 fontSize = if (message.role == V3ChatRole.Tool) 13.sp else 15.sp,
                 lineHeight = if (message.role == V3ChatRole.Tool) 18.sp else 22.sp,
             )
@@ -502,79 +510,107 @@ private fun V3VoiceCallSurface(
     onInterruptVoice: (() -> Unit)?,
     modifier: Modifier,
 ) {
-    val displayHeadline = state.headline ?: when (state.mode) {
+    val listState = rememberLazyListState()
+    val statusLine = when (state.mode) {
         V3AssistantMode.Idle -> "语音通话已就绪"
         V3AssistantMode.Listening -> "我在听，请说话…"
         V3AssistantMode.Processing -> "正在思考与执行…"
         V3AssistantMode.Speaking -> "豆包正在回复…"
         V3AssistantMode.Error -> "连接异常，可点击重连"
     }
+    val liveUserLine = state.voiceUserCaption?.trim().orEmpty()
+    val showLiveUser = state.mode == V3AssistantMode.Listening && liveUserLine.isNotBlank()
+    val lastUserInThread = state.messages.lastOrNull { it.role == V3ChatRole.User }?.text?.trim()
+    val liveDiffersFromLast = showLiveUser && liveUserLine != lastUserInThread
+
+    LaunchedEffect(state.messages.size, liveUserLine, state.mode) {
+        val extra = if (liveDiffersFromLast) 1 else 0
+        val target = state.messages.size + extra - 1
+        if (target >= 0) {
+            listState.animateScrollToItem(target)
+        }
+    }
 
     BoxWithConstraints(modifier.fillMaxSize().background(Color(0xFF10151B))) {
         val screenHeight = maxHeight
-        val orbSize = minOf(maxWidth * (230f / 390f), screenHeight * (230f / 860f), 230.dp)
+        val orbSize = minOf(maxWidth * (260f / 390f), screenHeight * (260f / 860f), 260.dp)
         FrostedBackdrop(roomBackdrop)
 
         Column(
             modifier = Modifier.fillMaxSize()
                 .statusBarsPadding().navigationBarsPadding()
-                .padding(start = 26.dp, end = 26.dp, bottom = minOf(28.dp, screenHeight * 0.04f)),
+                .padding(horizontal = 18.dp, vertical = 12.dp),
         ) {
-            Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                Spacer(Modifier.height(minOf(32.dp, screenHeight * 0.036f)))
-                Text("LIVE  /  豆包实时语音通话", color = Color.White, fontSize = 13.sp, lineHeight = 20.sp)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    state.connectionLabel ?: "大模型 + Aqara MCP 已接入",
-                    color = SecondaryText,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                )
-                Spacer(Modifier.height(minOf(28.dp, screenHeight * 0.032f)))
-                val orbExpression = when (state.mode) {
-                    V3AssistantMode.Idle -> com.aqaraassistant.designsystem.V3OrbExpression.Idle
-                    V3AssistantMode.Listening -> com.aqaraassistant.designsystem.V3OrbExpression.Listening
-                    V3AssistantMode.Processing -> com.aqaraassistant.designsystem.V3OrbExpression.Thinking
-                    V3AssistantMode.Speaking -> com.aqaraassistant.designsystem.V3OrbExpression.Speaking
-                    V3AssistantMode.Error -> com.aqaraassistant.designsystem.V3OrbExpression.Error
-                }
+            Text("LIVE  /  豆包实时语音通话", color = Color.White, fontSize = 13.sp, lineHeight = 20.sp)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                state.connectionLabel ?: "大模型 + Aqara MCP 已接入",
+                color = SecondaryText,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+            )
+            Spacer(Modifier.height(10.dp))
+            val orbExpression = when (state.mode) {
+                V3AssistantMode.Idle -> com.aqaraassistant.designsystem.V3OrbExpression.Idle
+                V3AssistantMode.Listening -> com.aqaraassistant.designsystem.V3OrbExpression.Listening
+                V3AssistantMode.Processing -> com.aqaraassistant.designsystem.V3OrbExpression.Thinking
+                V3AssistantMode.Speaking -> com.aqaraassistant.designsystem.V3OrbExpression.Speaking
+                V3AssistantMode.Error -> com.aqaraassistant.designsystem.V3OrbExpression.Error
+            }
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
                 com.aqaraassistant.designsystem.V3Orb(
                     mode = com.aqaraassistant.designsystem.V3OrbMode.Animated,
                     expression = orbExpression,
-                    modifier = Modifier.align(Alignment.CenterHorizontally).size(orbSize),
+                    modifier = Modifier.size(orbSize),
                 )
-                Spacer(Modifier.height(20.dp))
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                statusLine,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+                color = SecondaryText,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                textAlign = TextAlign.Center,
+            )
+            if (state.mode == V3AssistantMode.Listening) {
                 Text(
-                    displayHeadline,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                    color = Color.White,
-                    fontSize = 26.sp,
-                    lineHeight = 33.sp,
+                    "说完停顿约 1 秒将自动发给 AI",
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                    color = SecondaryText.copy(alpha = 0.72f),
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    textAlign = TextAlign.Center,
                 )
-                state.voiceUserCaption?.takeIf { it.isNotBlank() }?.let { heard ->
-                    Spacer(Modifier.height(10.dp))
-                    Text("你：$heard", color = SecondaryText, fontSize = 15.sp, lineHeight = 21.sp)
+            }
+            Spacer(Modifier.height(8.dp))
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(state.messages, key = { it.id }) { msg ->
+                    ChatBubble(msg)
                 }
-                state.voiceReplyCaption?.takeIf { it.isNotBlank() }?.let { reply ->
-                    Spacer(Modifier.height(10.dp))
-                    Text("助手：$reply", color = Color.White, fontSize = 16.sp, lineHeight = 23.sp)
-                }
-                val hintLine = state.statusLabel?.takeIf { it.isNotBlank() }
-                    ?: if (state.mode == V3AssistantMode.Listening) "说完停顿 1 秒将自动发给 AI 并语音回复" else null
-                hintLine?.let { status ->
-                    Spacer(Modifier.height(16.dp))
-                    val shape = RoundedCornerShape(18.dp)
-                    Box(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)
-                            .background(V3Glass.Fill, shape).border(V3Glass.BorderWidth, V3Glass.Border, shape)
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        Text(status, color = SecondaryText, fontSize = 13.sp)
+                if (liveDiffersFromLast) {
+                    item("live-user") {
+                        ChatBubble(
+                            message = V3ChatMessage(
+                                id = -1L,
+                                role = V3ChatRole.User,
+                                text = liveUserLine,
+                                streaming = true,
+                            ),
+                            pending = true,
+                        )
                     }
                 }
             }
 
+            Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.align(Alignment.CenterHorizontally)
                     .widthIn(max = 320.dp).fillMaxWidth().heightIn(min = 66.dp)
