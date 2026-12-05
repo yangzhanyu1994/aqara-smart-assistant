@@ -135,6 +135,36 @@ jobs:
           # (certificate fingerprints, package metadata); never keys or passwords.
           fail() { echo "::error title=Release verification failed::$*"; exit 1; }
           norm_hex() { printf '%s' "$1" | tr -d ' \t\r\n:' | tr 'A-F' 'a-f'; }
+          # Decimal, 0x hex, or aapt "(type 0x10)0x21" / "0x21 (Raw: "")" -> decimal string.
+          parse_res_int() {
+            local s="$1"
+            s="${s##*=}"
+            s="$(printf '%s' "$s" | sed -E 's/^[[:space:]]*(\(type 0x[0-9a-fA-F]+\)[[:space:]]*)?//; s/[[:space:]].*//; s/["'"'"']//g')"
+            if [[ "$s" =~ ^0[xX][0-9a-fA-F]+$ ]]; then
+              printf '%d' "$s"
+            elif [[ "$s" =~ ^[0-9]+$ ]]; then
+              printf '%d' "$s"
+            else
+              return 1
+            fi
+          }
+          dump_manifest_xmltree() {
+            local out err
+            err="$RUNNER_TEMP/aapt2-xmltree.err"
+            if out="$("$sdk_tools/aapt2" dump xmltree "$apk" --file AndroidManifest.xml 2>"$err")"; then
+              printf '%s' "$out"; return 0
+            fi
+            if out="$("$sdk_tools/aapt2" dump xmltree --file AndroidManifest.xml "$apk" 2>"$err")"; then
+              printf '%s' "$out"; return 0
+            fi
+            if out="$("$sdk_tools/aapt2" dump xmltree "$apk" AndroidManifest.xml 2>"$err")"; then
+              printf '%s' "$out"; return 0
+            fi
+            echo "aapt2 xmltree attempts failed:" >&2
+            cat "$err" >&2 || true
+            return 1
+          }
+
           apk=app/build/outputs/apk/release/app-release.apk
           sdk_tools="$ANDROID_HOME/build-tools/35.0.0"
           [[ -s "$apk" ]] || fail "file_exists: $apk is missing or empty"
@@ -155,16 +185,43 @@ jobs:
           echo "cert_match=yes sha256=$actual_cert"
           badging="$("$sdk_tools/aapt2" dump badging "$apk")" || fail "aapt2_badging: aapt2 dump badging exited non-zero"
           echo "--- aapt2 badging (package/sdk lines) ---"
-          grep -E '^(package:|sdkVersion:|targetSdkVersion:)' <<< "$badging" || true
+          grep -E '^(package:|sdkVersion:|minSdkVersion:|targetSdkVersion:|application-debuggable)' <<< "$badging" || true
           manifest_id="$(awk -F "'" '/^package:/ { print $2; exit }' <<< "$badging")"
           manifest_code="$(awk -F "'" '/^package:/ { print $4; exit }' <<< "$badging")"
           manifest_version="$(awk -F "'" '/^package:/ { print $6; exit }' <<< "$badging")"
-          manifest_min_sdk="$(awk -F "'" '/^sdkVersion:/ { print $2; exit }' <<< "$badging")"
+          manifest_min_sdk="$(awk -F "'" '/^(sdkVersion|minSdkVersion):/ { print $2; exit }' <<< "$badging")"
+          min_sdk_source=badging
+          manifest_xml=""
+          if [[ -z "$manifest_min_sdk" ]] || ! grep -qE '^application-debuggable' <<< "$badging"; then
+            manifest_xml="$(dump_manifest_xmltree)" || fail "aapt2_xmltree: aapt2 dump xmltree exited non-zero"
+            echo "--- manifest uses-sdk / debuggable lines ---"
+            grep -E 'minSdkVersion|targetSdkVersion|debuggable' <<< "$manifest_xml" || true
+          fi
+          if [[ -z "$manifest_min_sdk" ]]; then
+            min_sdk_source=xmltree
+            min_sdk_line="$(grep -E 'minSdkVersion(\(0x[0-9a-fA-F]+\))?=' <<< "$manifest_xml" | head -n1 || true)"
+            [[ -n "$min_sdk_line" ]] || fail "manifest_minSdk: no sdkVersion/minSdkVersion in badging or xmltree"
+            manifest_min_sdk="$(parse_res_int "$min_sdk_line")" \
+              || fail "manifest_minSdk: could not parse integer from: $min_sdk_line"
+          fi
+          echo "minSdk=${manifest_min_sdk} source=${min_sdk_source}"
           [[ "$manifest_id" == com.aqaraassistant.app ]] || fail "manifest_id: got '$manifest_id', want com.aqaraassistant.app"
           [[ "$manifest_version" == "$VERSION" ]] || fail "manifest_versionName: got '$manifest_version', want '$VERSION'"
           [[ "$manifest_code" == "$VERSION_CODE" ]] || fail "manifest_versionCode: got '$manifest_code', want '$VERSION_CODE'"
           [[ "$manifest_min_sdk" == 33 ]] || fail "manifest_minSdk: got '$manifest_min_sdk', want 33"
-          if grep -q '^application-debuggable' <<< "$badging"; then fail "debuggable: APK is debuggable"; fi
+          if grep -qE '^application-debuggable' <<< "$badging"; then fail "debuggable: APK is debuggable (badging)"; fi
+          if [[ -n "$manifest_xml" ]]; then
+            dbg_line="$(grep -E 'android:debuggable(\(0x[0-9a-fA-F]+\))?=' <<< "$manifest_xml" | head -n1 || true)"
+            if [[ -n "$dbg_line" ]]; then
+              dbg_val="${dbg_line##*=}"
+              dbg_val="$(printf '%s' "$dbg_val" | sed -E 's/^[[:space:]]*(\(type 0x[0-9a-fA-F]+\)[[:space:]]*)?//; s/[[:space:]].*//; s/["'"'"']//g' | tr 'A-Z' 'a-z')"
+              case "$dbg_val" in
+                true|0x1|1|0xffffffff) fail "debuggable: APK is debuggable (xmltree $dbg_val)" ;;
+                false|0x0|0) ;;
+                *) fail "debuggable: unrecognized android:debuggable value: $dbg_line" ;;
+              esac
+            fi
+          fi
           mkdir -p release-assets
           name="aqara-smart-assistant-v$VERSION.apk"
           cp -- "$apk" "release-assets/$name"
