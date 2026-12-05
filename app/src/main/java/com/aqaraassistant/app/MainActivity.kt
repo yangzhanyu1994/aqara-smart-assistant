@@ -2,31 +2,33 @@ package com.aqaraassistant.app
 
 import android.Manifest
 import android.app.Application
-import kotlin.coroutines.coroutineContext
 import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
@@ -39,78 +41,104 @@ import coil.decode.SvgDecoder
 import com.aqaraassistant.app.assistant.V3AssistantMode
 import com.aqaraassistant.app.assistant.V3AssistantScreen
 import com.aqaraassistant.app.assistant.V3AssistantUiState
-import com.aqaraassistant.app.home.*
+import com.aqaraassistant.app.assistant.V3ChatMessage
+import com.aqaraassistant.app.assistant.V3ChatRole
+import com.aqaraassistant.app.home.V3HomeDevice
+import com.aqaraassistant.app.home.V3HomeDeviceKind
+import com.aqaraassistant.app.home.V3HomeRoom
+import com.aqaraassistant.app.home.V3HomeScreen
+import com.aqaraassistant.app.home.V3HomeSummary
+import com.aqaraassistant.app.home.V3HomeUiState
+import com.aqaraassistant.app.home.V3LightConfirmation
+import com.aqaraassistant.app.home.V3LightPowerPanel
+import com.aqaraassistant.app.home.V3LightPowerUi
+import com.aqaraassistant.app.home.V3LightTarget
+import com.aqaraassistant.app.home.V3SceneItem
+import com.aqaraassistant.app.home.V3SceneScreen
+import com.aqaraassistant.app.home.V3SceneUiState
+import com.aqaraassistant.app.home.action
+import com.aqaraassistant.app.home.opposite
+import com.aqaraassistant.app.home.reading
+import com.aqaraassistant.app.security.GeminiTextCredential
+import com.aqaraassistant.app.security.ProviderSecretStore
+import com.aqaraassistant.app.settings.TextProvider
+import com.aqaraassistant.app.settings.V3CredentialStatus
+import com.aqaraassistant.app.settings.V3SettingsScreen
+import com.aqaraassistant.app.settings.V3SettingsUiState
+import com.aqaraassistant.app.storage.HiddenDeviceRecord
+import com.aqaraassistant.app.storage.LocalPreferencesStore
+import com.aqaraassistant.app.storage.VoicePreferences
 import com.aqaraassistant.app.voice.AndroidPcmMicrophone
 import com.aqaraassistant.app.voice.AndroidPcmPlayback
 import com.aqaraassistant.app.voice.VoiceStartDecision
 import com.aqaraassistant.app.voice.decideVoiceStart
+import com.aqaraassistant.app.voice.voiceStatusForDisplay
+import com.aqaraassistant.designsystem.V3Destination
+import com.aqaraassistant.llm.DeepSeekGateway
+import com.aqaraassistant.llm.GeminiTextGateway
+import com.aqaraassistant.llm.LlmEvent
+import com.aqaraassistant.llm.LlmException
+import com.aqaraassistant.llm.LlmFinishReason
+import com.aqaraassistant.llm.LlmGateway
+import com.aqaraassistant.llm.LlmMessage
+import com.aqaraassistant.llm.LlmRequest
+import com.aqaraassistant.llm.LlmToolDefinition
+import com.aqaraassistant.llm.LlmToolProposal
 import com.aqaraassistant.voice.DeviceExecutor
 import com.aqaraassistant.voice.DeviceOutcome
 import com.aqaraassistant.voice.DoubaoRealtimeAsr
 import com.aqaraassistant.voice.DoubaoStreamingTts
-import com.aqaraassistant.voice.SpokenSentenceBuffer
+import com.aqaraassistant.voice.StreamingTts
+import com.aqaraassistant.voice.Transcript
 import com.aqaraassistant.voice.VoiceHost
 import com.aqaraassistant.voice.VoiceResolution
 import com.aqaraassistant.voice.VoiceResolver
 import com.aqaraassistant.voice.VoiceState
-import com.aqaraassistant.app.security.ProviderSecretStore
-import com.aqaraassistant.app.settings.V3CredentialStatus
-import com.aqaraassistant.app.settings.V3SettingsScreen
-import com.aqaraassistant.app.settings.V3SettingsUiState
-import com.aqaraassistant.designsystem.V3Destination
 import host.LocalExecutionAttempt
 import host.LocalExecutionHistory
-import com.aqaraassistant.llm.DeepSeekGateway
-import com.aqaraassistant.llm.GeminiTextGateway
-import com.aqaraassistant.llm.LlmGateway
-import com.aqaraassistant.llm.LlmFinishReason
-import com.aqaraassistant.app.security.GeminiTextCredential
-import com.aqaraassistant.app.settings.TextProvider
-import com.aqaraassistant.llm.ExactChineseLightCommand
-import com.aqaraassistant.llm.LocalDeviceKind
-import com.aqaraassistant.llm.LocalDeviceTarget
-import com.aqaraassistant.llm.LocalLightPower
-import com.aqaraassistant.app.voice.VoiceLightConsent
-import com.aqaraassistant.app.voice.voiceStatusForDisplay
-import com.aqaraassistant.app.voice.runVoiceLightWithReadback
-import com.aqaraassistant.llm.LlmEvent
-import com.aqaraassistant.llm.LlmException
-import com.aqaraassistant.llm.LlmMessage
-import com.aqaraassistant.llm.LlmRequest
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+import mcp.AqaraCatalogHome
 import mcp.AqaraCatalogId
 import mcp.AqaraCatalogLight
-import mcp.AqaraLightPowerController
-import mcp.AqaraPower
-import mcp.AqaraSceneCatalogResult
-import mcp.AqaraLightEndpoint
-import mcp.AqaraLightDiscovery
-import mcp.AqaraLightReading
-import mcp.AqaraLightChange
-import mcp.AqaraLightProblem
 import mcp.AqaraCatalogProblem
 import mcp.AqaraCatalogResult
+import mcp.AqaraCatalogScene
 import mcp.AqaraCatalogSnapshot
-import mcp.AqaraCatalogHome
 import mcp.AqaraHomeCatalog
+import mcp.AqaraLightChange
+import mcp.AqaraLightDiscovery
+import mcp.AqaraLightEndpoint
+import mcp.AqaraLightFullReading
+import mcp.AqaraLightFullState
+import mcp.AqaraLightPowerController
+import mcp.AqaraLightProblem
 import mcp.AqaraMcp
+import mcp.AqaraPower
+import mcp.AqaraSceneCatalogResult
 import mcp.McpCredentialProvider
 import mcp.SdkMcpSessionFactory
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.coroutineContext
 
-/** M2 connection path. Secret values never enter UI state or any LLM context. */
+/** M2-M5 connection & UI state. Secret values never enter UI state or any LLM context. */
 data class V3LocalHomeState(
     val home: V3HomeUiState = V3HomeUiState(),
     val aqara: V3CredentialStatus = V3CredentialStatus.NotConfigured,
@@ -119,6 +147,9 @@ data class V3LocalHomeState(
     val textProvider: TextProvider = TextProvider.DeepSeek,
     val voiceStt: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val voiceTts: V3CredentialStatus = V3CredentialStatus.NotConfigured,
+    val voicePrefs: VoicePreferences = VoicePreferences(),
+    val voiceTestHint: String? = null,
+    val hiddenDevices: List<HiddenDeviceRecord> = emptyList(),
     val connectionHint: String? = null,
     val loading: Boolean = false,
     val savingAqara: Boolean = false,
@@ -132,17 +163,34 @@ data class V3LocalHomeState(
 
 class V3LocalHomeModel(application: Application) : AndroidViewModel(application) {
     private val secrets = ProviderSecretStore(application)
-    private val mutable = MutableStateFlow(V3LocalHomeState())
+    private val prefs = LocalPreferencesStore(application)
+    private val mutable = MutableStateFlow(
+        V3LocalHomeState(
+            voicePrefs = prefs.voicePreferences(),
+            hiddenDevices = prefs.hiddenDevices(),
+        ),
+    )
     val state = mutable.asStateFlow()
+
+    private var latestSnapshot: AqaraCatalogSnapshot? = null
+    private var syncedScenes: List<AqaraCatalogScene> = emptyList()
+    private val sceneById = mutableMapOf<String, AqaraCatalogScene>()
+    private val lightStatesByKey = mutableMapOf<String, AqaraLightFullState>()
+    private val busyKeys = mutableSetOf<String>()
+
     private var refresh: Job? = null
+    private var lightSyncJob: Job? = null
     private var sceneProbeJob: Job? = null
+    private var sceneRunJob: Job? = null
     private var sceneProbeEpoch = 0L
     private val sceneShape = MutableStateFlow<V3SceneUiState>(V3SceneUiState.AwaitingCatalog)
     internal val sceneShapeStatus = sceneShape.asStateFlow()
+
     private var aqaraChange: Job? = null
     private var deepSeekChange: Job? = null
     private var geminiChange: Job? = null
     private var assistantTurn: Job? = null
+    private var voiceTestJob: Job? = null
     private val voiceChanges = mutableMapOf<String, Job>()
 
     private val lightMutable = MutableStateFlow<V3LightPowerUi?>(null)
@@ -150,22 +198,40 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private val historyMutable = MutableStateFlow(LocalExecutionHistory())
     internal val executionHistory = historyMutable.asStateFlow()
     private var lightTargets = emptyMap<String, LightBinding>()
-    private var voiceLightRequest: VoiceLightRequest? = null
-    private val pendingVoiceLight = MutableStateFlow<VoiceLightReview?>(null)
-    internal val voiceLightReview = pendingVoiceLight.asStateFlow()
-    private var voiceLightSequence = 0L
+
+    private val chatIdGen = AtomicLong(1L)
+    private val chatMutable = MutableStateFlow<List<V3ChatMessage>>(emptyList())
+    internal val chatMessages = chatMutable.asStateFlow()
+
+    // Hold-to-talk STT state for chat input bar
+    private val holdActiveMutable = MutableStateFlow(false)
+    internal val holdToTalkActive = holdActiveMutable.asStateFlow()
+    private val holdTranscriptMutable = MutableStateFlow<String?>(null)
+    internal val holdToTalkTranscript = holdTranscriptMutable.asStateFlow()
+    private var holdTurn: AndroidPcmMicrophone.Turn? = null
+    private var holdJob: Job? = null
+
+    // Continuous Voice Call state
+    private val voiceCallActiveMutable = MutableStateFlow(false)
+    internal val voiceCallMode = voiceCallActiveMutable.asStateFlow()
+    private val voiceReplyCaptionMutable = MutableStateFlow<String?>(null)
+    internal val voiceReplyCaption = voiceReplyCaptionMutable.asStateFlow()
+
     @Volatile private var foreground = false
     private val azMicrophone = AndroidPcmMicrophone(application) { foreground }
     private val azPlayback = AndroidPcmPlayback()
+    private val dynamicTts = StreamingTts { text ->
+        DoubaoStreamingTts(
+            endpoint = DoubaoStreamingTts.OFFICIAL_ENDPOINT,
+            speaker = state.value.voicePrefs.speakerId,
+        ) { localSpeechKey(VOICE_TTS) }.synthesize(text)
+    }
     private val azVoice = VoiceHost(
         scope = viewModelScope,
         stt = DoubaoRealtimeAsr { localSpeechKey(VOICE_STT) },
-        tts = DoubaoStreamingTts(
-            endpoint = DoubaoStreamingTts.OFFICIAL_ENDPOINT,
-            speaker = "zh_female_vv_uranus_bigtts",
-        ) { localSpeechKey(VOICE_TTS) },
+        tts = dynamicTts,
         resolver = VoiceResolver { heard -> resolveVoiceTurn(heard) },
-        executor = DeviceExecutor(::executeVoiceLight),
+        executor = DeviceExecutor { DeviceOutcome.REJECTED },
         output = azPlayback,
     )
     internal val voiceState = azVoice.state
@@ -183,25 +249,13 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private var session: LightSession? = null
 
     private data class LightBinding(
+        val stableId: String,
         val target: V3LightTarget,
         val light: AqaraCatalogLight,
         val homeIds: Set<AqaraCatalogId>,
         val uniqueSpokenAlias: Boolean,
     ) {
         override fun toString() = "LightBinding(redacted)"
-    }
-
-    internal class VoiceLightReview(val label: String, internal val consent: VoiceLightConsent) {
-        override fun toString() = "VoiceLightReview(redacted)"
-    }
-
-    private class VoiceLightRequest(
-        val commandId: String,
-        val key: String,
-        val binding: LightBinding,
-        val desired: AqaraPower,
-    ) {
-        override fun toString() = "VoiceLightRequest(redacted)"
     }
 
     private class LightSession(
@@ -216,6 +270,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         if (!active) {
             closeSceneShape()
             clearLight()
+            cancelHoldToTalk()
             cancelAssistant()
         }
     }
@@ -238,13 +293,30 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 voiceChanges.values.any { it.isActive } || (checkPreparing && voicePrepare?.isActive == true),
         )
 
+    internal fun enterVoiceCall(autoStart: Boolean = true) {
+        cancelHoldToTalk()
+        voiceCallActiveMutable.value = true
+        voiceReplyCaptionMutable.value = null
+        if (autoStart && hasMicrophonePermission() && state.value.voiceConfigured()) {
+            startVoice(confirmed = true)
+        }
+    }
+
+    internal fun exitVoiceCall() {
+        voiceCallActiveMutable.value = false
+        voiceReplyCaptionMutable.value = null
+        interruptVoice()
+        showVoice.value = false
+    }
+
     internal fun startVoice(confirmed: Boolean) {
         if (voiceStartDecision(confirmed, checkPreparing = true) != VoiceStartDecision.Ready) return
         val epoch = ++voiceStartEpoch
         preparingVoice.value = true
         voicePrepare = viewModelScope.launch {
             try {
-                val credentialsAvailable = listOf(VOICE_STT, VOICE_TTS, "deepseek")
+                val activeTextKey = state.value.textProvider.storageKey
+                val credentialsAvailable = listOf(VOICE_STT, VOICE_TTS, activeTextKey)
                     .all { provider -> !localSpeechKey(provider).isNullOrBlank() }
                 ensureActive()
                 if (voiceStartEpoch != epoch ||
@@ -252,13 +324,14 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 ) return@launch
                 if (!credentialsAvailable) {
                     showVoice.value = false
-                    mutable.update { it.copy(assistantHint = "本机语音凭证不可用，请到「我的」检查配置。") }
+                    mutable.update { it.copy(assistantHint = "本机语音或大模型凭证不可用，请到「我的」检查配置。") }
                     return@launch
                 }
                 val turn = azMicrophone.newTurn()
                 micTurn = turn
                 micFinished.value = false
                 showVoice.value = true
+                voiceCallActiveMutable.value = true
                 mutable.update { it.copy(assistantText = null, assistantHint = null) }
                 azVoice.start(turn.frames)
             } finally {
@@ -271,7 +344,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         if (voiceState.value is VoiceState.Listening && !micFinished.value) {
             micFinished.value = true
             micTurn?.finishInput()
-        } else interruptVoice()
+        } else {
+            interruptVoice()
+        }
     }
 
     internal fun interruptVoice() {
@@ -279,13 +354,69 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         voicePrepare?.cancel()
         voicePrepare = null
         preparingVoice.value = false
-        pendingVoiceLight.value?.consent?.respond(false)
-        pendingVoiceLight.value = null
-        voiceLightRequest = null
         azVoice.interrupt()
         micTurn = null
         micFinished.value = false
         mutable.update { it.copy(assistantText = null, assistantHint = null) }
+    }
+
+    // --- Hold-to-Talk in AI Chat (Doubao ASR -> auto-send on release) ---
+    internal fun startHoldToTalk() {
+        if (!foreground || !hasMicrophonePermission() || holdActiveMutable.value ||
+            assistantTurn?.isActive == true || voiceState.value.isVoiceRunning()
+        ) return
+        if (state.value.voiceStt !in usableVoiceCredentials) {
+            mutable.update { it.copy(assistantHint = "请先在「我的 → 声音」配置豆包实时语音识别。") }
+            return
+        }
+        holdActiveMutable.value = true
+        holdTranscriptMutable.value = null
+        val turn = azMicrophone.newTurn()
+        holdTurn = turn
+        holdJob = viewModelScope.launch {
+            var latestInterim = ""
+            var finalText = ""
+            try {
+                val asr = DoubaoRealtimeAsr { localSpeechKey(VOICE_STT) }
+                asr.recognize(turn.frames).collect { item ->
+                    when (item) {
+                        is Transcript.Interim -> {
+                            latestInterim = item.text
+                            holdTranscriptMutable.value = item.text
+                        }
+                        is Transcript.Final -> {
+                            finalText = item.text
+                            holdTranscriptMutable.value = item.text
+                        }
+                    }
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                mutable.update { it.copy(assistantHint = "语音识别失败，请检查豆包 STT 配置或网络。") }
+            } finally {
+                holdActiveMutable.value = false
+                holdTurn = null
+                val recognized = finalText.trim().ifBlank { latestInterim.trim() }
+                holdTranscriptMutable.value = null
+                if (recognized.isNotBlank() && foreground) {
+                    sendText(recognized)
+                }
+            }
+        }
+    }
+
+    internal fun releaseHoldToTalk() {
+        holdTurn?.finishInput()
+    }
+
+    private fun cancelHoldToTalk() {
+        holdTurn?.finishInput()
+        holdTurn = null
+        holdJob?.cancel()
+        holdJob = null
+        holdActiveMutable.value = false
+        holdTranscriptMutable.value = null
     }
 
     override fun onCleared() {
@@ -294,120 +425,385 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         super.onCleared()
     }
 
+    // --- Voice Call Turn Resolution via LLM + Aqara MCP ---
     private suspend fun resolveVoiceTurn(heard: String): VoiceResolution {
         coroutineContext.ensureActive()
-        val requested = heard.removePrefix("请")
-        val isLightCommand = requested.startsWith("打开") || requested.startsWith("关闭")
-        if (!isLightCommand) return VoiceResolution.StreamingReply(streamVoiceReply(heard))
-        // Only the final transcript is examined together with local catalog names. No tool,
-        // household data, or recognized local command is passed to the language model.
-        val candidates = lightTargets.mapNotNull { (key, binding) ->
-            if (binding.uniqueSpokenAlias) LocalDeviceTarget(key, binding.target.name, LocalDeviceKind.LIGHT) else null
-        }
-        val local = ExactChineseLightCommand.match(heard, candidates)
-            ?: return VoiceResolution.Reply("没有找到能唯一确认的灯具。没有发送设备命令。")
-        val key = local.target.localId
-        val binding = lightTargets[key]?.takeIf { it.uniqueSpokenAlias }
-            ?: return VoiceResolution.Reply("灯具信息已变化。没有发送设备命令。")
-        if (!foreground || refresh?.isActive == true || aqaraChange?.isActive == true || writeJob?.isCompleted == false)
-            return VoiceResolution.Reply("目前无法核实灯具情况。没有发送设备命令。")
-        val commandId = (++voiceLightSequence).toString()
-        val desired = if (local.desired == LocalLightPower.ON) AqaraPower.ON else AqaraPower.OFF
-        voiceLightRequest = VoiceLightRequest(commandId, key, binding, desired)
-        return VoiceResolution.DeviceRequest(commandId)
+        appendChat(V3ChatRole.User, heard)
+        val reply = executeLlmWithHomeTools(heard, forVoice = true)
+        voiceReplyCaptionMutable.value = reply
+        return VoiceResolution.Reply(reply)
     }
 
-    internal fun answerVoiceLight(review: VoiceLightReview, allowed: Boolean) {
-        if (pendingVoiceLight.value === review && foreground &&
-            voiceState.value is VoiceState.AwaitingDeviceResult
-        ) {
-            review.consent.respond(allowed)
-            pendingVoiceLight.value = null
+    private fun appendChat(role: V3ChatRole, text: String, streaming: Boolean = false): Long {
+        val id = chatIdGen.getAndIncrement()
+        chatMutable.update { old -> (old + V3ChatMessage(id, role, text, streaming)).takeLast(60) }
+        return id
+    }
+
+    private fun updateChat(id: Long, text: String, streaming: Boolean) {
+        chatMutable.update { list ->
+            list.map { if (it.id == id) it.copy(text = text, streaming = streaming) else it }
         }
     }
 
-    private fun stillCurrent(request: VoiceLightRequest): Boolean =
-        foreground && voiceLightRequest === request && lightTargets[request.key] === request.binding &&
-            refresh?.isActive != true && aqaraChange?.isActive != true && writeJob?.isCompleted != false
+    fun clearChat() {
+        assistantTurn?.cancel()
+        assistantTurn = null
+        chatMutable.value = emptyList()
+        mutable.update { it.copy(assistantMode = V3AssistantMode.Idle, assistantText = null, assistantHint = null) }
+    }
 
-    private suspend fun executeVoiceLight(resolution: VoiceResolution.DeviceRequest): DeviceOutcome {
-        val request = voiceLightRequest?.takeIf { it.commandId == resolution.commandId && stillCurrent(it) }
-            ?: return DeviceOutcome.REJECTED
-        var controller: AqaraLightPowerController? = null
-        var review: VoiceLightReview? = null
-        try {
-            val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
-            if (stored !is ProviderSecretStore.ReadResult.Available || !stillCurrent(request)) return DeviceOutcome.REJECTED
-            val credentials = McpCredentialProvider { id -> if (id == AqaraMcp.serverId) stored.value else null }
-            val active = AqaraLightPowerController(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
-            controller = active
-            val discovery = active.discover() as? AqaraLightDiscovery.Ready ?: return DeviceOutcome.REJECTED
-            val endpoint = request.binding.target.match(discovery.endpoints)
-                ?.takeIf { it.matchesCatalogId(request.binding.light.id) } ?: return DeviceOutcome.REJECTED
-            return runVoiceLightWithReadback(
-                controller = active,
-                endpoint = endpoint,
-                desired = request.desired,
-                current = { stillCurrent(request) },
-                confirm = { expected ->
-                    val consent = VoiceLightConsent()
-                    val shown = VoiceLightReview(V3LightConfirmation(request.binding.target, expected).label, consent)
-                    review = shown
-                    pendingVoiceLight.value = shown
-                    try {
-                        withTimeoutOrNull(30_000) { consent.awaitApproval() } == true
-                    } finally {
-                        consent.respond(false)
-                        if (pendingVoiceLight.value === shown) pendingVoiceLight.value = null
+    private fun buildHomeContextPrompt(): String {
+        val customNames = prefs.customNames()
+        val hiddenIds = prefs.hiddenIds()
+        val devicesSummary = lightTargets.values
+            .filter { it.stableId !in hiddenIds }
+            .joinToString("；") { binding ->
+                val display = customNames[binding.stableId] ?: binding.target.name
+                val state = lightStatesByKey.entries.firstOrNull { lightTargets[it.key] == binding }?.value
+                val powerText = when (state?.power) {
+                    AqaraPower.ON -> "开"
+                    AqaraPower.OFF -> "关"
+                    null -> "未知"
+                }
+                "${binding.target.room}的「$display」（原名：${binding.target.name}，状态：$powerText）"
+            }
+        val scenesSummary = syncedScenes.joinToString("、") { "「${it.name}」" }
+        return buildString {
+            append("你是 Aqara 智慧家居语音与对话助手。")
+            if (devicesSummary.isNotBlank() || scenesSummary.isNotBlank()) {
+                append("你可以通过工具直接控制用户的 Aqara 灯光和生活场景，并在拿到真实执行结果后用简短自然的中文告诉用户。")
+                if (devicesSummary.isNotBlank()) append("当前可控制灯具：$devicesSummary。")
+                if (scenesSummary.isNotBlank()) append("当前可执行场景：$scenesSummary。")
+                append("用户要求开关灯、调亮度、调色温或执行场景时，请优先调用工具，不要凭空声称已执行。")
+            } else {
+                append("当前未连接 Aqara 家庭，请如实告知用户先到设置页连接 Aqara 家庭后再控制设备。")
+            }
+        }
+    }
+
+    private fun smartHomeToolDefinitions(): List<LlmToolDefinition> {
+        if (state.value.aqara != V3CredentialStatus.Verified) return emptyList()
+        return listOf(
+            LlmToolDefinition(
+                name = "control_light",
+                description = "控制家中指定灯具的开关、亮度(1-100)或色温(2700-6500K)",
+                inputSchema = buildJsonObject {
+                    put("type", "object")
+                    putJsonObject("properties") {
+                        putJsonObject("device_name") {
+                            put("type", "string")
+                            put("description", "灯具名称或房间+灯具名称，例如：客厅灯")
+                        }
+                        putJsonObject("action") {
+                            put("type", "string")
+                            put("description", "开关动作：on 或 off，可选")
+                        }
+                        putJsonObject("brightness") {
+                            put("type", "integer")
+                            put("description", "亮度百分比 1 到 100，可选")
+                        }
+                        putJsonObject("color_temperature") {
+                            put("type", "integer")
+                            put("description", "色温 2700 到 6500，可选")
+                        }
                     }
+                    put("required", buildJsonArray { add(JsonPrimitive("device_name")) })
                 },
-                revalidate = { bindingStillSelected(request.binding, credentials, uniqueVoiceName = true) },
-                record = { attempt -> historyMutable.update { it.recordManualDeviceControl(attempt) } },
-            )
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            coroutineContext.ensureActive()
-            return DeviceOutcome.REJECTED // Discovery or connection setup; no dispatch here.
-        } finally {
-            review?.consent?.respond(false)
-            if (pendingVoiceLight.value === review) pendingVoiceLight.value = null
-            if (voiceLightRequest === request) voiceLightRequest = null
-            withContext(NonCancellable) { controller?.close() }
+            ),
+            LlmToolDefinition(
+                name = "run_scene",
+                description = "执行家中指定名称的 Aqara 生活场景",
+                inputSchema = buildJsonObject {
+                    put("type", "object")
+                    putJsonObject("properties") {
+                        putJsonObject("scene_name") {
+                            put("type", "string")
+                            put("description", "场景名称，例如：回家模式、观影模式")
+                        }
+                    }
+                    put("required", buildJsonArray { add(JsonPrimitive("scene_name")) })
+                },
+            ),
+            LlmToolDefinition(
+                name = "list_home_devices",
+                description = "查询当前已同步的灯具、状态和生活场景列表",
+                inputSchema = buildJsonObject {
+                    put("type", "object")
+                    putJsonObject("properties") {}
+                },
+            ),
+        )
+    }
+
+    private suspend fun executeSmartHomeTool(proposal: LlmToolProposal): String {
+        val args = proposal.arguments
+        return when (proposal.name) {
+            "list_home_devices" -> buildHomeContextPrompt()
+            "run_scene" -> {
+                val query = (args["scene_name"] as? JsonPrimitive)?.content?.trim().orEmpty()
+                if (syncedScenes.isEmpty()) {
+                    loadScenesInternal()
+                }
+                val target = syncedScenes.firstOrNull { it.name.equals(query, ignoreCase = true) }
+                    ?: syncedScenes.firstOrNull { it.name.contains(query, ignoreCase = true) || query.contains(it.name, ignoreCase = true) }
+                    ?: return "未找到名称匹配「$query」的场景。"
+                val ok = runSceneInternal(target)
+                val pill = if (ok) "✓ 已执行场景「${target.name}」" else "✕ 执行场景「${target.name}」失败"
+                appendChat(V3ChatRole.Tool, pill)
+                if (ok) "已成功执行场景「${target.name}」。" else "执行场景「${target.name}」失败。"
+            }
+            "control_light" -> {
+                val query = (args["device_name"] as? JsonPrimitive)?.content?.trim().orEmpty()
+                val action = (args["action"] as? JsonPrimitive)?.content?.trim()?.lowercase()
+                val brightness = (args["brightness"] as? JsonPrimitive)?.intOrNull
+                val kelvin = (args["color_temperature"] as? JsonPrimitive)?.intOrNull
+                val matchedEntry = findLightBindingByQuery(query)
+                    ?: return "没有找到匹配「$query」的可控灯具。"
+                val (key, binding) = matchedEntry
+                val displayName = prefs.customNames()[binding.stableId] ?: binding.target.name
+                val notes = mutableListOf<String>()
+                if (action == "on" || action == "off") {
+                    val desired = if (action == "on") AqaraPower.ON else AqaraPower.OFF
+                    val res = directSetLightPower(key, binding, desired)
+                    notes += res
+                }
+                if (brightness != null) {
+                    val ok = directSetLightBrightness(key, binding, brightness)
+                    notes += if (ok) "亮度已调至 ${brightness.coerceIn(1, 100)}%" else "亮度调节失败"
+                }
+                if (kelvin != null) {
+                    val ok = directSetLightColorTemp(key, binding, kelvin)
+                    notes += if (ok) "色温已调至 ${kelvin.coerceIn(2700, 6500)}K" else "色温调节失败"
+                }
+                if (notes.isEmpty()) return "未提供有效的灯光控制参数（开关、亮度或色温）。"
+                val summary = "「$displayName」：" + notes.joinToString("，")
+                appendChat(V3ChatRole.Tool, "✦ $summary")
+                summary
+            }
+            else -> "不支持的工具：${proposal.name}"
         }
     }
 
-    private fun streamVoiceReply(heard: String) = channelFlow {
-        val completed = withTimeoutOrNull(25_000) {
-            require(heard.length in 1..2000 && !Regex("(?i)sk-[a-z0-9_-]{12,}").containsMatchIn(heard))
-            val key = localSpeechKey("deepseek") ?: error("Voice text provider is not configured")
-            val model = DeepSeekGateway { key }
-            try {
-                val reply = SpokenSentenceBuffer()
-                var complete = false
-                model.stream(LlmRequest(
-                    model = "deepseek-flash",
-                    messages = listOf(
-                        LlmMessage.System("你是纯对话助手。此语音模式无权查看或操作家居设备，绝不声称已执行任何设备命令。回复简短，适合朗读。"),
-                        LlmMessage.User(heard),
-                    ),
-                )).collect { event ->
-                    check(!complete) { "Unexpected voice data after completion" }
+    private fun findLightBindingByQuery(query: String): Map.Entry<String, LightBinding>? {
+        val clean = query.trim()
+        if (clean.isEmpty()) return null
+        val custom = prefs.customNames()
+        val entries = lightTargets.entries
+        return entries.firstOrNull { (_, b) ->
+            val alias = custom[b.stableId]
+            alias.equals(clean, ignoreCase = true) || b.target.name.equals(clean, ignoreCase = true) ||
+                "${b.target.room}${b.target.name}".equals(clean, ignoreCase = true)
+        } ?: entries.firstOrNull { (_, b) ->
+            val alias = custom[b.stableId].orEmpty()
+            val full = "${b.target.room}${b.target.name}"
+            (alias.isNotBlank() && (alias.contains(clean, true) || clean.contains(alias, true))) ||
+                b.target.name.contains(clean, true) || clean.contains(b.target.name, true) ||
+                full.contains(clean, true)
+        }
+    }
+
+    private suspend fun executeLlmWithHomeTools(prompt: String, forVoice: Boolean): String {
+        val selected = state.value.textProvider
+        val stored = withContext(Dispatchers.IO) { secrets.load(selected.storageKey) }
+        coroutineContext.ensureActive()
+        val secret = (stored as? ProviderSecretStore.ReadResult.Available)?.value
+        val gemini = if (selected == TextProvider.Gemini) secret?.let { GeminiTextCredential.decode(it) } else null
+        if (secret == null || (selected == TextProvider.Gemini && gemini == null)) {
+            return "请先到「我的」配置 ${selected.label} API Key。"
+        }
+        val tools = if (gemini == null) smartHomeToolDefinitions() else emptyList()
+        val historyMessages = mutableListOf<LlmMessage>(
+            LlmMessage.System(
+                buildHomeContextPrompt() + if (forVoice) " 回复尽量简洁自然，适合语音朗读。" else "",
+            ),
+        )
+        // Include recent conversation turns for natural multi-turn chat context
+        val recent = chatMessages.value.dropLast(1).takeLast(8)
+        for (m in recent) {
+            when (m.role) {
+                V3ChatRole.User -> historyMessages += LlmMessage.User(m.text)
+                V3ChatRole.Assistant -> if (m.text.isNotBlank()) historyMessages += LlmMessage.Assistant(m.text)
+                V3ChatRole.Tool -> Unit
+            }
+        }
+        historyMessages += LlmMessage.User(prompt)
+
+        var owned: AutoCloseable? = null
+        try {
+            val client: LlmGateway = if (gemini != null) GeminiTextGateway { gemini.key }.also { owned = it }
+            else DeepSeekGateway { secret }.also { owned = it }
+            val modelName = gemini?.model ?: "deepseek-chat"
+            var finalReply = ""
+            repeat(3) {
+                val buffer = StringBuilder()
+                val proposals = mutableListOf<LlmToolProposal>()
+                var finish: LlmFinishReason? = null
+                val bubbleId = if (!forVoice) appendChat(V3ChatRole.Assistant, "", streaming = true) else -1L
+                client.stream(LlmRequest(model = modelName, messages = historyMessages, tools = tools)).collect { event ->
                     when (event) {
-                        is LlmEvent.TextDelta -> for (sentence in reply.add(event.text)) send(sentence)
-                        is LlmEvent.Finished -> complete = true
-                        is LlmEvent.ToolProposed -> error("Tools are not permitted in voice chat")
+                        is LlmEvent.TextDelta -> {
+                            val remaining = 4000 - buffer.length
+                            if (remaining > 0) buffer.append(event.text.take(remaining))
+                            val text = buffer.toString()
+                            if (!forVoice) updateChat(bubbleId, text, streaming = true)
+                            mutable.update { it.copy(assistantText = text) }
+                        }
+                        is LlmEvent.ToolProposed -> proposals += event.proposal
+                        is LlmEvent.Finished -> finish = event.reason
                     }
                 }
                 coroutineContext.ensureActive()
-                check(complete) { "Voice text response was not complete" }
-                for (sentence in reply.finish()) send(sentence)
-            } finally {
-                model.close()
+                if (finish == LlmFinishReason.TOOL_CALLS && proposals.isNotEmpty()) {
+                    if (!forVoice && buffer.isBlank()) {
+                        chatMutable.update { list -> list.filterNot { it.id == bubbleId } }
+                    } else if (!forVoice) {
+                        updateChat(bubbleId, buffer.toString(), streaming = false)
+                    }
+                    historyMessages += LlmMessage.Assistant(buffer.toString().ifBlank { null }, proposals)
+                    for (proposal in proposals) {
+                        val toolResult = executeSmartHomeTool(proposal)
+                        historyMessages += LlmMessage.ToolResult(proposal.callId, toolResult)
+                    }
+                    return@repeat
+                }
+                finalReply = buffer.toString().trim()
+                if (!forVoice) {
+                    if (finalReply.isNotBlank()) updateChat(bubbleId, finalReply, streaming = false)
+                    else chatMutable.update { list -> list.filterNot { it.id == bubbleId } }
+                }
+                if (finish == LlmFinishReason.STOP && finalReply.isNotBlank()) {
+                    mutable.update {
+                        if (selected == TextProvider.Gemini) it.copy(gemini = V3CredentialStatus.Verified)
+                        else it.copy(deepSeek = V3CredentialStatus.Verified)
+                    }
+                    return finalReply
+                }
+                return if (finish == LlmFinishReason.FILTERED) "模型未返回可显示的回复。" else finalReply.ifBlank { "模型回复未完整结束，请重试。" }
             }
-            true
+            return finalReply.ifBlank { "已完成操作。" }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: LlmException) {
+            return when (e.httpStatus) {
+                401, 403 -> "${selected.label} 未接受这枚 Key，请检查本机配置。"
+                402 -> "${selected.label} 提示额度不足。"
+                429 -> "${selected.label} 请求受限，请稍后重试。"
+                else -> "模型回复未完成，请检查连接和模型名称后重试。"
+            }
+        } catch (_: Exception) {
+            return "模型回复未完成，请检查网络后重试。"
+        } finally {
+            owned?.close()
         }
-        check(completed == true) { "Voice model timed out" }
+    }
+
+    // --- Direct Single-Tap Light Toggle + Brightness + Color Temperature ---
+    fun quickToggleLight(key: String) {
+        if (!foreground || aqaraChange?.isActive == true || refresh?.isActive == true) return
+        val binding = lightTargets[key] ?: return
+        if (key in busyKeys) return
+        busyKeys += key
+        rebuildHomeFromSnapshot()
+        viewModelScope.launch {
+            try {
+                val current = lightStatesByKey[key]?.power
+                val desired = if (current == AqaraPower.ON) AqaraPower.OFF else AqaraPower.ON
+                directSetLightPower(key, binding, desired)
+            } finally {
+                busyKeys -= key
+                rebuildHomeFromSnapshot()
+            }
+        }
+    }
+
+    private suspend fun directSetLightPower(key: String, binding: LightBinding, desired: AqaraPower): String {
+        val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
+        if (stored !is ProviderSecretStore.ReadResult.Available) return "未配置 Aqara Token"
+        val credentials = McpCredentialProvider { id -> if (id == AqaraMcp.serverId) stored.value else null }
+        val controller = AqaraLightPowerController(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
+        var attempt = LocalExecutionAttempt.PRE_DISPATCH
+        try {
+            val discovery = controller.discover() as? AqaraLightDiscovery.Ready ?: return "无法连接灯具服务"
+            val endpoint = binding.target.match(discovery.endpoints)
+                ?.takeIf { it.matchesCatalogId(binding.light.id) } ?: return "未匹配到该灯具端点"
+            val before = controller.readFullState(endpoint) as? AqaraLightFullReading.Ready
+                ?: return "无法读取当前灯具状态"
+            lightStatesByKey[key] = before.state
+            if (before.state.power == desired) {
+                rebuildHomeFromSnapshot()
+                return "当前已是${desired.reading}状态"
+            }
+            attempt = LocalExecutionAttempt.DELIVERY_UNKNOWN
+            val change = controller.setPower(endpoint, before.state.power, desired)
+            attempt = when (change) {
+                is AqaraLightChange.Verified -> LocalExecutionAttempt.READBACK_VERIFIED
+                is AqaraLightChange.NotSent -> LocalExecutionAttempt.PROVIDER_CONFIRMED_NOT_SENT
+                is AqaraLightChange.NotVerified -> LocalExecutionAttempt.DELIVERY_UNKNOWN
+            }
+            return when (change) {
+                is AqaraLightChange.Verified -> {
+                    lightStatesByKey[key] = before.state.copy(power = change.power)
+                    rebuildHomeFromSnapshot()
+                    "已${desired.action}"
+                }
+                is AqaraLightChange.NotSent -> "未发送开关命令"
+                is AqaraLightChange.NotVerified -> {
+                    change.observed?.let { lightStatesByKey[key] = before.state.copy(power = it) }
+                    rebuildHomeFromSnapshot()
+                    "命令已发送但未核实结果"
+                }
+            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+            return "控制灯具时发生网络异常"
+        } finally {
+            historyMutable.update { it.recordManualDeviceControl(attempt) }
+            withContext(NonCancellable) { controller.close() }
+        }
+    }
+
+    private suspend fun directSetLightBrightness(key: String, binding: LightBinding, percent: Int): Boolean {
+        val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
+        if (stored !is ProviderSecretStore.ReadResult.Available) return false
+        val credentials = McpCredentialProvider { id -> if (id == AqaraMcp.serverId) stored.value else null }
+        val controller = AqaraLightPowerController(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
+        return try {
+            val discovery = controller.discover() as? AqaraLightDiscovery.Ready ?: return false
+            val endpoint = binding.target.match(discovery.endpoints)
+                ?.takeIf { it.matchesCatalogId(binding.light.id) } ?: return false
+            val ok = controller.setBrightness(endpoint, percent)
+            if (ok) {
+                val prev = lightStatesByKey[key] ?: AqaraLightFullState(AqaraPower.ON)
+                lightStatesByKey[key] = prev.copy(power = AqaraPower.ON, brightnessPercent = percent.coerceIn(1, 100))
+                rebuildHomeFromSnapshot()
+            }
+            ok
+        } finally {
+            withContext(NonCancellable) { controller.close() }
+        }
+    }
+
+    private suspend fun directSetLightColorTemp(key: String, binding: LightBinding, kelvin: Int): Boolean {
+        val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
+        if (stored !is ProviderSecretStore.ReadResult.Available) return false
+        val credentials = McpCredentialProvider { id -> if (id == AqaraMcp.serverId) stored.value else null }
+        val controller = AqaraLightPowerController(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
+        return try {
+            val discovery = controller.discover() as? AqaraLightDiscovery.Ready ?: return false
+            val endpoint = binding.target.match(discovery.endpoints)
+                ?.takeIf { it.matchesCatalogId(binding.light.id) } ?: return false
+            val ok = controller.setColorTemperature(endpoint, kelvin)
+            if (ok) {
+                val prev = lightStatesByKey[key] ?: AqaraLightFullState(AqaraPower.ON)
+                lightStatesByKey[key] = prev.copy(colorTempKelvin = kelvin.coerceIn(2700, 6500))
+                rebuildHomeFromSnapshot()
+            }
+            ok
+        } finally {
+            withContext(NonCancellable) { controller.close() }
+        }
     }
 
     fun clearLight() {
@@ -422,19 +818,6 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private suspend fun bindingStillSelected(
-        binding: LightBinding, credentials: McpCredentialProvider, uniqueVoiceName: Boolean = false,
-    ): Boolean {
-        val catalog = AqaraHomeCatalog(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
-        return try {
-            val snapshot = (catalog.refresh() as? AqaraCatalogResult.Ready)?.snapshot ?: return false
-            snapshot.stillContainsLight(binding.homeIds, binding.light) &&
-                (!uniqueVoiceName || snapshot.devices.count { it.deviceName == binding.target.name } == 1)
-        } finally {
-            withContext(NonCancellable) { catalog.close() }
-        }
-    }
-
     fun openLight(key: String) {
         if (!foreground || writeJob?.isCompleted == false || aqaraChange?.isActive == true || refresh?.isActive == true) return
         clearLight()
@@ -443,7 +826,15 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             lightMutable.value = V3LightPowerUi(key, hint = "此灯具未能唯一识别，不可控制。")
             return
         }
-        lightMutable.value = V3LightPowerUi(key, busy = true, hint = "正在读取这盏灯的实时状态…")
+        val cached = lightStatesByKey[key]
+        lightMutable.value = V3LightPowerUi(
+            key = key,
+            busy = true,
+            power = cached?.power,
+            brightnessPercent = cached?.brightnessPercent,
+            colorTempKelvin = cached?.colorTempKelvin,
+            hint = "正在读取实时亮度与色温…",
+        )
         lightJob = viewModelScope.launch {
             var controller: AqaraLightPowerController? = null
             try {
@@ -453,99 +844,188 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     return@launch
                 }
                 val credentials = McpCredentialProvider { id -> if (id == AqaraMcp.serverId) stored.value else null }
-                val active = AqaraLightPowerController(
-                    factory = SdkMcpSessionFactory(receiveServerEvents = false),
-                    credentials = credentials,
-                )
+                val active = AqaraLightPowerController(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
                 controller = active
                 val discovered = active.discover()
                 ensureActive()
                 val endpoint = (discovered as? AqaraLightDiscovery.Ready)?.endpoints
                     ?.let(binding.target::match)?.takeIf { it.matchesCatalogId(binding.light.id) }
                 if (endpoint == null) {
-                    val hint = when {
-                        discovered is AqaraLightDiscovery.Ready -> "灯具名称、端点和房间未能唯一匹配，不可控制。"
-                        (discovered as? AqaraLightDiscovery.Unavailable)?.problem == AqaraLightProblem.HOME_SELECTION_REQUIRED ->
-                            "请先在 Aqara 中选择家庭；不会自动切换。"
-                        else -> "无法核实该灯具端点，不可控制。"
-                    }
-                    lightMutable.value = V3LightPowerUi(key, hint = hint)
+                    lightMutable.value = V3LightPowerUi(key, hint = "无法核实该灯具端点，不可控制。")
                     return@launch
                 }
-                val reading = active.read(endpoint)
+                val reading = active.readFullState(endpoint)
                 ensureActive()
-                if (reading is AqaraLightReading.Ready) {
-                    session = LightSession(active, endpoint, V3LightConfirmation(binding.target, reading.power), binding)
+                if (reading is AqaraLightFullReading.Ready) {
+                    lightStatesByKey[key] = reading.state
+                    rebuildHomeFromSnapshot()
+                    session = LightSession(active, endpoint, V3LightConfirmation(binding.target, reading.state.power), binding)
                     controller = null
-                    lightMutable.value = V3LightPowerUi(key, power = reading.power, ready = true)
-                } else lightMutable.value = V3LightPowerUi(key, hint = "无法核实实时状态，不可控制。")
+                    lightMutable.value = V3LightPowerUi(
+                        key = key,
+                        power = reading.state.power,
+                        brightnessPercent = reading.state.brightnessPercent,
+                        colorTempKelvin = reading.state.colorTempKelvin,
+                        ready = true,
+                    )
+                } else {
+                    lightMutable.value = V3LightPowerUi(key, hint = "无法核实实时状态，请重试。")
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 ensureActive()
-                lightMutable.value = V3LightPowerUi(key, hint = "无法核实实时状态，不可控制。")
+                lightMutable.value = V3LightPowerUi(key, hint = "无法核实实时状态，请重试。")
             } finally {
                 withContext(NonCancellable) { controller?.close() }
             }
         }
     }
 
-    fun requestLightPower(key: String) {
-        val ui = lightMutable.value ?: return
+    fun toggleOpenedLightPower(key: String) {
         val active = session ?: return
-        if (foreground && ui.key == key && ui.ready && ui.pending == null)
-            lightMutable.value = ui.copy(pending = active.basis.copy())
-    }
-
-    fun cancelLightPower() {
-        lightMutable.update { it?.copy(pending = null) }
-    }
-
-    internal fun confirmLightPower(key: String, approval: V3LightConfirmation) {
         val ui = lightMutable.value ?: return
-        val active = session ?: return
-        if (!foreground || ui.key != key || !ui.ready || ui.pending !== approval || active.basis != approval ||
-            lightTargets[key] != active.binding || aqaraChange?.isActive == true || writeJob?.isCompleted == false
-        ) return
-        session = null
-        lightMutable.value = V3LightPowerUi(key, busy = true, hint = "正在执行一次，并单独读取结果…")
-        writeJob = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            var attempt = LocalExecutionAttempt.PRE_DISPATCH
-            try {
-                val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
-                val credentials = McpCredentialProvider { id ->
-                    if (id == AqaraMcp.serverId && stored is ProviderSecretStore.ReadResult.Available) stored.value else null
-                }
-                val stillSelected = stored is ProviderSecretStore.ReadResult.Available && bindingStillSelected(active.binding, credentials)
-                ensureActive()
-                if (!stillSelected) {
-                    lightMutable.value = V3LightPowerUi(key, hint = "无法核实当前家庭中仍是原灯具，未发送开关命令。")
-                    return@launch
-                }
-                // Cancellation or an exception past this point cannot establish that nothing was sent.
-                attempt = LocalExecutionAttempt.DELIVERY_UNKNOWN
-                val result = active.controller.setPower(active.endpoint, approval.expected, approval.desired)
-                attempt = when (result) {
-                    is AqaraLightChange.Verified -> LocalExecutionAttempt.READBACK_VERIFIED
-                    is AqaraLightChange.NotSent -> LocalExecutionAttempt.PROVIDER_CONFIRMED_NOT_SENT
-                    is AqaraLightChange.NotVerified -> LocalExecutionAttempt.DELIVERY_UNKNOWN
-                }
-                ensureActive()
-                lightMutable.value = when (result) {
-                    is AqaraLightChange.Verified -> V3LightPowerUi(key, power = result.power)
-                    is AqaraLightChange.NotSent -> V3LightPowerUi(key, hint = "未发送开关命令。请先重新读取状态。")
-                    is AqaraLightChange.NotVerified -> V3LightPowerUi(
-                        key, power = result.observed, hint = "未能确认命令成功；不会重试或自动撤销。",
+        if (!foreground || ui.key != key || ui.busy) return
+        val currentPower = ui.power ?: active.basis.expected
+        val desired = currentPower.opposite
+        lightMutable.value = ui.copy(busy = true, hint = "正在${desired.action}…")
+        writeJob = viewModelScope.launch {
+            val result = active.controller.setPower(active.endpoint, currentPower, desired)
+            ensureActive()
+            when (result) {
+                is AqaraLightChange.Verified -> {
+                    val updated = (lightStatesByKey[key] ?: AqaraLightFullState(result.power)).copy(power = result.power)
+                    lightStatesByKey[key] = updated
+                    rebuildHomeFromSnapshot()
+                    // Re-read full state to refresh session confirmation basis for subsequent clicks
+                    val refreshed = active.controller.readFullState(active.endpoint) as? AqaraLightFullReading.Ready
+                    val finalState = refreshed?.state ?: updated
+                    lightStatesByKey[key] = finalState
+                    session = LightSession(active.controller, active.endpoint, V3LightConfirmation(active.binding.target, finalState.power), active.binding)
+                    lightMutable.value = V3LightPowerUi(
+                        key = key,
+                        power = finalState.power,
+                        brightnessPercent = finalState.brightnessPercent,
+                        colorTempKelvin = finalState.colorTempKelvin,
+                        ready = true,
+                        hint = "已${desired.action}",
                     )
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
+                else -> {
+                    lightMutable.value = ui.copy(busy = false, hint = "开关未能确认，请重试。")
+                }
+            }
+        }
+    }
+
+    fun setOpenedLightBrightness(key: String, percent: Int) {
+        val active = session ?: return
+        val ui = lightMutable.value ?: return
+        if (!foreground || ui.key != key || ui.busy) return
+        lightMutable.value = ui.copy(busy = true, hint = "正在调节亮度至 $percent%…")
+        writeJob = viewModelScope.launch {
+            val ok = active.controller.setBrightness(active.endpoint, percent)
+            ensureActive()
+            if (ok) {
+                val updated = (lightStatesByKey[key] ?: AqaraLightFullState(AqaraPower.ON)).copy(
+                    power = AqaraPower.ON,
+                    brightnessPercent = percent,
+                )
+                lightStatesByKey[key] = updated
+                rebuildHomeFromSnapshot()
+                lightMutable.value = ui.copy(
+                    busy = false,
+                    power = AqaraPower.ON,
+                    brightnessPercent = percent,
+                    hint = "亮度已调至 $percent%",
+                )
+            } else {
+                lightMutable.value = ui.copy(busy = false, hint = "该灯具不支持亮度调节或调节失败。")
+            }
+        }
+    }
+
+    fun setOpenedLightColorTemp(key: String, kelvin: Int) {
+        val active = session ?: return
+        val ui = lightMutable.value ?: return
+        if (!foreground || ui.key != key || ui.busy) return
+        lightMutable.value = ui.copy(busy = true, hint = "正在调节色温至 ${kelvin}K…")
+        writeJob = viewModelScope.launch {
+            val ok = active.controller.setColorTemperature(active.endpoint, kelvin)
+            ensureActive()
+            if (ok) {
+                val updated = (lightStatesByKey[key] ?: AqaraLightFullState(AqaraPower.ON)).copy(
+                    colorTempKelvin = kelvin,
+                )
+                lightStatesByKey[key] = updated
+                rebuildHomeFromSnapshot()
+                lightMutable.value = ui.copy(
+                    busy = false,
+                    colorTempKelvin = kelvin,
+                    hint = "色温已调至 ${kelvin}K",
+                )
+            } else {
+                lightMutable.value = ui.copy(busy = false, hint = "该灯具不支持色温调节或调节失败。")
+            }
+        }
+    }
+
+    // --- Device Block Customization (Rename & Hide / Unhide) ---
+    fun renameDevice(stableId: String, customName: String?) {
+        prefs.setCustomName(stableId, customName)
+        rebuildHomeFromSnapshot()
+    }
+
+    fun hideDevice(stableId: String, displayName: String) {
+        prefs.setHidden(stableId, displayName, hidden = true)
+        mutable.update { it.copy(hiddenDevices = prefs.hiddenDevices()) }
+        rebuildHomeFromSnapshot()
+    }
+
+    fun unhideDevice(stableId: String) {
+        prefs.setHidden(stableId, "", hidden = false)
+        mutable.update { it.copy(hiddenDevices = prefs.hiddenDevices()) }
+        rebuildHomeFromSnapshot()
+    }
+
+    // --- Voice Preferences & TTS Test ---
+    fun selectVoiceSpeaker(speakerId: String) {
+        val updated = prefs.updateVoicePreferences { it.copy(speakerId = speakerId) }
+        mutable.update { it.copy(voicePrefs = updated) }
+    }
+
+    fun setContinuousCall(enabled: Boolean) {
+        val updated = prefs.updateVoicePreferences { it.copy(continuousCall = enabled) }
+        mutable.update { it.copy(voicePrefs = updated) }
+    }
+
+    fun setAutoSpeak(enabled: Boolean) {
+        val updated = prefs.updateVoicePreferences { it.copy(autoSpeak = enabled) }
+        mutable.update { it.copy(voicePrefs = updated) }
+    }
+
+    fun setAllowInterrupt(enabled: Boolean) {
+        val updated = prefs.updateVoicePreferences { it.copy(allowInterrupt = enabled) }
+        mutable.update { it.copy(voicePrefs = updated) }
+    }
+
+    fun testVoicePlayback() {
+        if (!foreground || voiceTestJob?.isActive == true) return
+        voiceTestJob = viewModelScope.launch {
+            mutable.update { it.copy(voiceTestHint = "正在通过豆包流式合成试听…") }
+            val session = azPlayback.open()
+            try {
+                dynamicTts.synthesize("你好，豆包实时语音已连接，可以随时语音控制家里的灯光和场景。").collect { frame ->
+                    session.enqueue(frame)
+                }
+                session.drain()
+                mutable.update { it.copy(voiceTestHint = "豆包语音播报测试成功。") }
+            } catch (c: CancellationException) {
+                session.abort()
+                throw c
             } catch (_: Exception) {
-                ensureActive()
-                lightMutable.value = V3LightPowerUi(key, hint = "未能确认命令结果；不会重试。")
-            } finally {
-                historyMutable.update { it.recordManualDeviceControl(attempt) }
-                withContext(NonCancellable) { active.controller.close() }
+                session.abort()
+                mutable.update { it.copy(voiceTestHint = "豆包播报测试失败，请检查 TTS Key 或网络。") }
             }
         }
     }
@@ -580,10 +1060,22 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 )
             }
         }
+        // Continuous Voice Call loop: automatically resume listening after TTS finishes
+        viewModelScope.launch {
+            voiceState.collect { st ->
+                if (st is VoiceState.Completed && voiceCallActiveMutable.value &&
+                    state.value.voicePrefs.continuousCall && foreground
+                ) {
+                    delay(350)
+                    if (voiceCallActiveMutable.value && foreground && !voiceState.value.isVoiceRunning()) {
+                        startVoice(confirmed = true)
+                    }
+                }
+            }
+        }
     }
 
     fun saveAqara(token: String) = changeCredential("aqara", token)
-
     fun saveDeepSeek(key: String) = changeCredential("deepseek", key)
     fun removeAqara() = changeCredential("aqara", null)
     fun removeDeepSeek() = changeCredential("deepseek", null)
@@ -621,6 +1113,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             }
         }
     }
+
     fun saveVoiceStt(key: String) = changeVoiceCredential(VOICE_STT, key)
     fun saveVoiceTts(key: String) = changeVoiceCredential(VOICE_TTS, key)
     fun removeVoiceStt() = changeVoiceCredential(VOICE_STT, null)
@@ -654,7 +1147,12 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             if (aqaraChange?.isActive == true) return
             closeSceneShape()
             clearLight()
+            lightSyncJob?.cancel()
+            latestSnapshot = null
             lightTargets = emptyMap()
+            lightStatesByKey.clear()
+            syncedScenes = emptyList()
+            sceneById.clear()
             refresh?.cancel()
             mutable.update { it.copy(home = V3HomeUiState(), loading = false, savingAqara = true, connectionHint = null, aqaraHomeChoices = emptyList()) }
         } else {
@@ -690,26 +1188,53 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         ++sceneProbeEpoch
         sceneProbeJob?.cancel()
         sceneProbeJob = null
+        sceneRunJob?.cancel()
+        sceneRunJob = null
         sceneShape.value = V3SceneUiState.AwaitingCatalog
+    }
+
+    private suspend fun loadScenesInternal(): AqaraSceneCatalogResult {
+        val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
+        if (stored !is ProviderSecretStore.ReadResult.Available) {
+            return AqaraSceneCatalogResult.Unavailable(AqaraCatalogProblem.UNAVAILABLE)
+        }
+        val credentials = McpCredentialProvider { id -> if (id == AqaraMcp.serverId) stored.value else null }
+        val catalog = AqaraHomeCatalog(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
+        return try {
+            catalog.readScenes().also { res ->
+                if (res is AqaraSceneCatalogResult.Ready) {
+                    syncedScenes = res.scenes
+                    sceneById.clear()
+                    res.scenes.forEachIndexed { idx, s -> sceneById["scene-$idx"] = s }
+                }
+            }
+        } finally {
+            withContext(NonCancellable) { catalog.close() }
+        }
+    }
+
+    private suspend fun runSceneInternal(scene: AqaraCatalogScene): Boolean {
+        val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
+        if (stored !is ProviderSecretStore.ReadResult.Available) return false
+        val credentials = McpCredentialProvider { id -> if (id == AqaraMcp.serverId) stored.value else null }
+        val catalog = AqaraHomeCatalog(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
+        return try {
+            catalog.runScene(scene)
+        } finally {
+            withContext(NonCancellable) { catalog.close() }
+        }
     }
 
     internal fun loadScenes() {
         if (!foreground || state.value.aqara != V3CredentialStatus.Verified ||
             state.value.home.home == null || sceneProbeJob?.isActive == true ||
-            refresh?.isActive == true || aqaraChange?.isActive == true ||
-            voiceState.value.isVoiceRunning() || writeJob?.isCompleted == false
+            refresh?.isActive == true || aqaraChange?.isActive == true
         ) return
         val epoch = ++sceneProbeEpoch
         sceneShape.value = V3SceneUiState.Loading
         sceneProbeJob = viewModelScope.launch {
             val result = try {
-                val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
-                ensureActive()
-                if (!foreground || sceneProbeEpoch != epoch) return@launch
-                if (stored is ProviderSecretStore.ReadResult.Available) {
-                    val credentials = McpCredentialProvider { id -> if (id == AqaraMcp.serverId) stored.value else null }
-                    AqaraHomeCatalog(SdkMcpSessionFactory(receiveServerEvents = false), credentials).readScenes()
-                } else AqaraSceneCatalogResult.Unavailable(AqaraCatalogProblem.UNAVAILABLE)
+                loadScenesInternal()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -718,8 +1243,12 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             ensureActive()
             if (foreground && sceneProbeEpoch == epoch) {
                 sceneShape.value = when (result) {
-                    is AqaraSceneCatalogResult.Ready -> if (result.names.isEmpty()) V3SceneUiState.ConfirmedEmpty
-                        else V3SceneUiState.ReadOnly(result.names)
+                    is AqaraSceneCatalogResult.Ready -> if (result.scenes.isEmpty()) {
+                        V3SceneUiState.ConfirmedEmpty
+                    } else {
+                        val items = result.scenes.mapIndexed { idx, scene -> V3SceneItem("scene-$idx", scene.name) }
+                        V3SceneUiState.Ready(items)
+                    }
                     is AqaraSceneCatalogResult.Unavailable -> V3SceneUiState.Failed(when (result.problem) {
                         AqaraCatalogProblem.HOME_SELECTION_REQUIRED -> "请在家庭连接中选择家庭，再重新加载场景。"
                         AqaraCatalogProblem.UNRECOGNIZED_REPLY, AqaraCatalogProblem.INCONSISTENT_REPLY ->
@@ -728,6 +1257,30 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     })
                 }
             }
+        }
+    }
+
+    internal fun runScene(item: V3SceneItem) {
+        val current = sceneShape.value as? V3SceneUiState.Ready ?: return
+        if (!foreground || sceneRunJob?.isActive == true) return
+        val target = sceneById[item.id] ?: return
+        sceneShape.value = current.copy(runningSceneId = item.id, feedback = "正在执行「${item.name}」…")
+        sceneRunJob = viewModelScope.launch {
+            val ok = try {
+                runSceneInternal(target)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                false
+            }
+            ensureActive()
+            val latest = sceneShape.value as? V3SceneUiState.Ready ?: return@launch
+            sceneShape.value = latest.copy(
+                runningSceneId = null,
+                feedback = if (ok) "✓ 已执行「${item.name}」" else "✕ 执行「${item.name}」失败，请重试",
+            )
+            // Refresh light states shortly after running a scene so home cards reflect changes
+            if (ok) syncLightStatesInBackground()
         }
     }
 
@@ -741,7 +1294,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         if (refresh?.isActive == true || aqaraChange?.isActive == true) return
         closeSceneShape()
         clearLight()
+        lightSyncJob?.cancel()
+        latestSnapshot = null
         lightTargets = emptyMap()
+        lightStatesByKey.clear()
         refresh = viewModelScope.launch {
             mutable.update {
                 it.copy(
@@ -776,18 +1332,21 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             }
             ensureActive()
             val snapshot = (result as? AqaraCatalogResult.Ready)?.snapshot
+            latestSnapshot = snapshot
             val projected = snapshot?.let(::toUiState)
             lightTargets = projected?.second.orEmpty()
             mutable.update { old ->
                 when (result) {
                     is AqaraCatalogResult.Ready -> old.copy(
                         home = projected?.first ?: V3HomeUiState(),
-                        aqara = V3CredentialStatus.Verified, loading = false,
-                        connectionHint = "家庭已同步。当前尚未读取设备的实时状态。",
+                        aqara = V3CredentialStatus.Verified,
+                        loading = false,
+                        connectionHint = "家庭已同步，正在读取灯具实时状态…",
                     )
                     is AqaraCatalogResult.Unavailable -> old.copy(
                         home = V3HomeUiState(),
-                        aqara = V3CredentialStatus.SavedLocally, loading = false,
+                        aqara = V3CredentialStatus.SavedLocally,
+                        loading = false,
                         aqaraHomeChoices = if (result.problem == AqaraCatalogProblem.HOME_SELECTION_REQUIRED)
                             result.homes else emptyList(),
                         connectionHint = when (result.problem) {
@@ -802,7 +1361,57 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     )
                 }
             }
+            if (result is AqaraCatalogResult.Ready) {
+                syncLightStatesInBackground()
+                // Pre-load scenes for AI tool context
+                viewModelScope.launch {
+                    try { loadScenesInternal() } catch (_: Exception) {}
+                }
+            }
         }
+    }
+
+    private fun syncLightStatesInBackground() {
+        val targetsSnapshot = lightTargets.toMap()
+        if (targetsSnapshot.isEmpty()) return
+        lightSyncJob?.cancel()
+        lightSyncJob = viewModelScope.launch {
+            val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
+            if (stored !is ProviderSecretStore.ReadResult.Available) return@launch
+            val credentials = McpCredentialProvider { id -> if (id == AqaraMcp.serverId) stored.value else null }
+            val controller = AqaraLightPowerController(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
+            try {
+                val discovery = controller.discover() as? AqaraLightDiscovery.Ready ?: return@launch
+                for ((key, binding) in targetsSnapshot) {
+                    ensureActive()
+                    val endpoint = binding.target.match(discovery.endpoints)
+                        ?.takeIf { it.matchesCatalogId(binding.light.id) } ?: continue
+                    val full = controller.readFullState(endpoint)
+                    if (full is AqaraLightFullReading.Ready) {
+                        lightStatesByKey[key] = full.state
+                        rebuildHomeFromSnapshot()
+                    }
+                }
+                mutable.update { it.copy(connectionHint = "家庭与灯具状态已同步。") }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                // Keep synced device catalog even if individual state reads fail
+            } finally {
+                withContext(NonCancellable) { controller.close() }
+            }
+        }
+    }
+
+    private fun rebuildHomeFromSnapshot() {
+        val snapshot = latestSnapshot ?: return
+        val selectedRoomId = state.value.home.home?.selectedRoomId
+        val (projected, targets) = toUiState(snapshot)
+        lightTargets = targets
+        val withSelection = projected.copy(
+            home = projected.home?.copy(selectedRoomId = selectedRoomId),
+        )
+        mutable.update { it.copy(home = withSelection) }
     }
 
     fun sendText(input: String) {
@@ -817,74 +1426,25 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         ) return
         showVoice.value = false
         if (prompt.isBlank() || prompt.length > 2000 ||
-            Regex("(?i)(sk-[a-z0-9_-]{12,}|AIza[a-z0-9_-]{20,})").containsMatchIn(prompt)) {
-            mutable.update { it.copy(assistantMode = V3AssistantMode.Error, assistantText = null,
+            Regex("(?i)(sk-[a-z0-9_-]{12,}|AIza[a-z0-9_-]{20,})").containsMatchIn(prompt)
+        ) {
+            mutable.update { it.copy(assistantMode = V3AssistantMode.Error,
                 assistantHint = "请输入不含密钥、且不超过 2000 字的消息。") }
             return
         }
+        appendChat(V3ChatRole.User, prompt)
         assistantTurn = viewModelScope.launch {
             mutable.update { it.copy(assistantMode = V3AssistantMode.Processing, assistantText = null,
-                assistantHint = "正在向 ${selected.label} 发送你输入的文字…") }
-            val stored = withContext(Dispatchers.IO) { secrets.load(selected.storageKey) }
+                assistantHint = "${selected.label} 正在思考…") }
+            val reply = executeLlmWithHomeTools(prompt, forVoice = false)
             ensureActive()
-            val secret = (stored as? ProviderSecretStore.ReadResult.Available)?.value
-            val gemini = if (selected == TextProvider.Gemini) secret?.let { GeminiTextCredential.decode(it) } else null
-            if (secret == null || (selected == TextProvider.Gemini && gemini == null)) {
-                mutable.update { it.copy(assistantMode = V3AssistantMode.Error,
-                    assistantHint = "请到「我的」重新保存 ${selected.label} 配置。") }
-                return@launch
-            }
-            var owned: AutoCloseable? = null
-            try {
-                val client: LlmGateway = if (gemini != null) GeminiTextGateway { gemini.key }.also { owned = it }
-                else DeepSeekGateway { secret }.also { owned = it }
-                val buffer = StringBuilder()
-                var finish: LlmFinishReason? = null
-                client.stream(LlmRequest(model = gemini?.model ?: "deepseek-flash",
-                    messages = listOf(LlmMessage.User(prompt)))).collect { event ->
-                    when (event) {
-                        is LlmEvent.TextDelta -> {
-                            val remaining = 4000 - buffer.length
-                            if (remaining > 0) buffer.append(event.text.take(remaining))
-                            mutable.update { it.copy(assistantText = buffer.toString()) }
-                        }
-                        is LlmEvent.ToolProposed -> error("Tools are not enabled in text chat")
-                        is LlmEvent.Finished -> finish = event.reason
-                    }
-                }
-                ensureActive()
-                if (finish == LlmFinishReason.STOP && buffer.isNotBlank()) {
-                    mutable.update {
-                        val verified = if (selected == TextProvider.Gemini) it.copy(gemini = V3CredentialStatus.Verified)
-                            else it.copy(deepSeek = V3CredentialStatus.Verified)
-                        verified.copy(assistantMode = V3AssistantMode.Idle, assistantHint = "只发送了你输入的文字。")
-                    }
-                } else {
-                    mutable.update { it.copy(assistantMode = V3AssistantMode.Error,
-                        assistantHint = if (finish == LlmFinishReason.FILTERED) "模型未返回可显示的回复。"
-                        else "模型回复未完整结束，请手动重试。",
-                        assistantText = if (finish == LlmFinishReason.FILTERED) null else it.assistantText) }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: LlmException) {
-                val hint = when (e.httpStatus) {
-                    401, 403 -> "${selected.label} 未接受这枚 Key，请检查本机配置。"
-                    402 -> "${selected.label} 提示额度不足。"
-                    429 -> "${selected.label} 请求受限，请稍后手动重试。"
-                    else -> "模型回复未完成，请检查连接和模型名称后手动重试。"
-                }
-                mutable.update { it.copy(assistantMode = V3AssistantMode.Error, assistantHint = hint) }
-            } catch (_: Exception) {
-                mutable.update { it.copy(assistantMode = V3AssistantMode.Error, assistantHint = "模型回复未完成。") }
-            } finally {
-                owned?.close()
-            }
+            mutable.update { it.copy(assistantMode = V3AssistantMode.Idle, assistantText = reply, assistantHint = null) }
         }
     }
 
     fun cancelAssistant() {
         interruptVoice()
+        voiceCallActiveMutable.value = false
         showVoice.value = false
         assistantTurn?.cancel()
         assistantTurn = null
@@ -911,10 +1471,15 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         val home = snapshot.currentHome
         val targets = mutableMapOf<String, LightBinding>()
         val homeIds = snapshot.homes.map { it.id }.toSet()
+        val customNames = prefs.customNames()
+        val hiddenIds = prefs.hiddenIds()
         val devicesByRoom = snapshot.devices.groupBy { it.room?.id }
         val roomsWithUnassigned = snapshot.rooms + listOf(null).takeIf { null in devicesByRoom }.orEmpty()
         val rooms = roomsWithUnassigned.mapIndexed { roomIndex, room ->
-            val devices = devicesByRoom[room?.id].orEmpty().mapIndexed { i, device ->
+            val roomName = room?.name ?: "未分配房间"
+            val devices = devicesByRoom[room?.id].orEmpty().mapIndexedNotNull { i, device ->
+                val stableId = "$roomName|${device.deviceName}|${device.endpointName}"
+                if (stableId in hiddenIds) return@mapIndexedNotNull null
                 val kind = when (device.deviceType.lowercase().filter(Char::isLetterOrDigit)) {
                     "airconditioner", "airconditioning", "ac" -> V3HomeDeviceKind.AirConditioner
                     "light", "lightstrip", "lighting" -> V3HomeDeviceKind.Light
@@ -926,27 +1491,42 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 if (device is AqaraCatalogLight && device.deviceName.isNotBlank() &&
                     device.endpointName.isNotBlank() && room != null
                 ) targets[key] = LightBinding(
-                    V3LightTarget(device.deviceName, device.endpointName, room.name), device, homeIds,
+                    stableId = stableId,
+                    target = V3LightTarget(device.deviceName, device.endpointName, room.name),
+                    light = device,
+                    homeIds = homeIds,
                     uniqueSpokenAlias = snapshot.devices.count { it.deviceName == device.deviceName } == 1,
                 )
-                V3HomeDevice(id = key, kind = kind, name = device.deviceName,
-                    status = "未读取实时状态")
+                val fullState = lightStatesByKey[key]
+                V3HomeDevice(
+                    id = key,
+                    stableId = stableId,
+                    originalName = device.deviceName,
+                    kind = kind,
+                    name = customNames[stableId] ?: device.deviceName,
+                    power = fullState?.power?.let { it == AqaraPower.ON },
+                    brightnessPercent = fullState?.brightnessPercent,
+                    colorTempKelvin = fullState?.colorTempKelvin,
+                    busy = key in busyKeys,
+                )
             }
-            V3HomeRoom(id = "room-$roomIndex", name = room?.name ?: "未分配房间", devices = devices)
+            V3HomeRoom(id = "room-$roomIndex", name = roomName, devices = devices)
         }
         val counts = targets.values.groupingBy { it.target }.eachCount()
         val controllable = targets.filterValues { counts[it.target] == 1 }
         val visibleRooms = rooms.map { room ->
             room.copy(devices = room.devices.map { device ->
-                val canOpenControls = device.id in controllable
+                val canControl = device.id in controllable
                 device.copy(
-                    canOpenControls = canOpenControls,
-                    status = if (canOpenControls) "打开电源控制" else "已同步 · 仅查看",
+                    canTogglePower = canControl,
+                    canOpenControls = canControl,
+                    status = if (canControl) "点击开关 · 长按调节" else "长按改名或隐藏",
                 )
             })
         }
         return V3HomeUiState(home = V3HomeSummary(
             name = home?.name ?: "Aqara 当前家庭",
+            onlineDeviceCount = visibleRooms.sumOf { it.devices.size },
             rooms = visibleRooms,
         )) to controllable
     }
@@ -957,7 +1537,7 @@ private val usableVoiceCredentials = setOf(V3CredentialStatus.SavedLocally, V3Cr
 private fun V3LocalHomeState.textCredential() = if (textProvider == TextProvider.Gemini) gemini else deepSeek
 
 private fun V3LocalHomeState.voiceConfigured(): Boolean =
-    deepSeek in usableVoiceCredentials && voiceStt in usableVoiceCredentials && voiceTts in usableVoiceCredentials
+    textCredential() in usableVoiceCredentials && voiceStt in usableVoiceCredentials && voiceTts in usableVoiceCredentials
 
 private fun VoiceState.isVoiceRunning(): Boolean = when (this) {
     is VoiceState.Listening, is VoiceState.Resolving, is VoiceState.Speaking, is VoiceState.AwaitingDeviceResult -> true
@@ -981,7 +1561,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Keep system status icons readable over the dark V3 artwork, independent of host theme.
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -991,14 +1570,17 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 val screen by model.state.collectAsState()
                 val voice by model.voiceState.collectAsState()
-                val voiceLightReview by model.voiceLightReview.collectAsState()
                 val voiceVisible by model.voiceVisible.collectAsState()
+                val voiceCallMode by model.voiceCallMode.collectAsState()
+                val voiceCaption by model.voiceReplyCaption.collectAsState()
                 val inputFinished by model.voiceInputFinished.collectAsState()
                 val voicePreparing by model.voicePreparing.collectAsState()
+                val holdActive by model.holdToTalkActive.collectAsState()
+                val holdTranscript by model.holdToTalkTranscript.collectAsState()
+                val chatMessages by model.chatMessages.collectAsState()
                 val voiceActive = voiceVisible && voice.isVoiceRunning()
-                var voiceNotice by remember { mutableStateOf(false) }
                 val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-                    microphoneGranted = granted // Never start recording from a permission callback.
+                    microphoneGranted = granted
                 }
                 val light by model.lightState.collectAsState()
                 val history by model.executionHistory.collectAsState()
@@ -1006,6 +1588,9 @@ class MainActivity : ComponentActivity() {
                 var destination by remember { mutableStateOf(V3Destination.Home) }
                 var openedDevice by remember { mutableStateOf<String?>(null) }
                 var openedScenes by remember { mutableStateOf(false) }
+                var openHiddenInSettings by remember { mutableStateOf(false) }
+                var renamingDevice by remember { mutableStateOf<V3HomeDevice?>(null) }
+                var managingOtherDevice by remember { mutableStateOf<V3HomeDevice?>(null) }
                 val context = LocalContext.current.applicationContext
                 val loader = remember(context) {
                     ImageLoader.Builder(context).components { add(SvgDecoder.Factory()) }.build()
@@ -1016,40 +1601,76 @@ class MainActivity : ComponentActivity() {
                     model.closeSceneShape()
                     model.clearLight()
                     if (destination == V3Destination.Assistant && target != V3Destination.Assistant) {
-                        voiceNotice = false
                         model.cancelAssistant()
                     }
                     openedDevice = null
                     openedScenes = false
+                    openHiddenInSettings = false
                     destination = target
                 }
-                if (voiceNotice && destination == V3Destination.Assistant) {
+
+                // Rename device dialog
+                renamingDevice?.let { target ->
+                    var text by remember(target.stableId) { mutableStateOf(target.name) }
                     AlertDialog(
-                        onDismissRequest = { voiceNotice = false },
-                        title = { Text("开始一次云端语音对话？") },
-                        text = { Text("麦克风音频发给豆包识别；普通对话转写交给 DeepSeek。精确匹配的灯具指令留在本机，需另行确认；设备结果用豆包播报。退出页面即停止，但不会撤销已发出的命令。") },
-                        confirmButton = { TextButton(onClick = {
-                            voiceNotice = false
-                            model.startVoice(confirmed = true)
-                        }) { Text("开始录音") } },
-                        dismissButton = { TextButton(onClick = { voiceNotice = false }) { Text("取消") } },
+                        onDismissRequest = { renamingDevice = null },
+                        title = { Text("修改设备名称") },
+                        text = {
+                            Column {
+                                Text("原名：${target.originalName}")
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = text,
+                                    onValueChange = { text = it },
+                                    label = { Text("自定义名称（留空恢复默认）") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                model.renameDevice(target.stableId, text)
+                                renamingDevice = null
+                            }) { Text("保存") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { renamingDevice = null }) { Text("取消") }
+                        },
                     )
                 }
-                val review = voiceLightReview
-                if (review != null && destination == V3Destination.Assistant && voice is VoiceState.AwaitingDeviceResult) {
+
+                // Long-press dialog for non-light devices (rename or hide)
+                managingOtherDevice?.let { target ->
                     AlertDialog(
-                        onDismissRequest = { model.answerVoiceLight(review, false) },
-                        title = { Text("确认语音灯具操作？") },
-                        text = { Text(review.label) },
-                        confirmButton = { TextButton(onClick = { model.answerVoiceLight(review, true) }) { Text("确认一次") } },
-                        dismissButton = { TextButton(onClick = { model.answerVoiceLight(review, false) }) { Text("取消") } },
+                        onDismissRequest = { managingOtherDevice = null },
+                        title = { Text(target.name) },
+                        text = { Text("可以自定义该设备块的名称，或在首页隐藏它（随时可在「我的 → 家庭连接」恢复）。") },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                managingOtherDevice = null
+                                renamingDevice = target
+                            }) { Text("修改名称") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = {
+                                model.hideDevice(target.stableId, target.name)
+                                managingOtherDevice = null
+                            }) { Text("隐藏设备块") }
+                        },
                     )
                 }
+
                 val selectedDevice = screen.home.home?.rooms?.flatMap { room ->
                     room.devices.map { room.name to it }
                 }?.singleOrNull { it.second.id == openedDevice }
+
                 BackHandler(enabled = openedScenes || openedDevice != null || destination != V3Destination.Home) {
-                    navigate(V3Destination.Home)
+                    if (voiceCallMode && destination == V3Destination.Assistant) {
+                        model.exitVoiceCall()
+                    } else {
+                        navigate(V3Destination.Home)
+                    }
                 }
                 val backdrop = painterResource(R.drawable.v3_room)
                 when {
@@ -1059,27 +1680,46 @@ class MainActivity : ComponentActivity() {
                         onSelectDestination = navigate,
                         canLoad = screen.aqara == V3CredentialStatus.Verified && screen.home.home != null,
                         onLoad = model::loadScenes,
+                        onRunScene = model::runScene,
                     )
                     destination == V3Destination.Profile -> V3SettingsScreen(
                         uiState = V3SettingsUiState(
                             homeLabel = screen.home.home?.name,
-                            aqara = screen.aqara, deepSeek = screen.deepSeek,
-                            gemini = screen.gemini, textProvider = screen.textProvider,
-                            voiceStt = screen.voiceStt, voiceTts = screen.voiceTts,
+                            aqara = screen.aqara,
+                            deepSeek = screen.deepSeek,
+                            gemini = screen.gemini,
+                            textProvider = screen.textProvider,
+                            voiceStt = screen.voiceStt,
+                            voiceTts = screen.voiceTts,
+                            voicePrefs = screen.voicePrefs,
+                            voiceTestHint = screen.voiceTestHint,
+                            hiddenDevices = screen.hiddenDevices,
                             aqaraConnectionHint = screen.connectionHint,
                             aqaraBusy = screen.loading || screen.savingAqara,
                             aqaraHomeChoices = screen.aqaraHomeChoices,
                             manualExecutionEntries = history.entries,
                         ),
                         onSelectDestination = navigate,
-                        onSaveAqara = model::saveAqara, onRemoveAqara = model::removeAqara,
-                        onSaveDeepSeek = model::saveDeepSeek, onRemoveDeepSeek = model::removeDeepSeek,
-                        onSaveGemini = model::saveGemini, onRemoveGemini = model::removeGemini,
+                        onSaveAqara = model::saveAqara,
+                        onRemoveAqara = model::removeAqara,
+                        onSaveDeepSeek = model::saveDeepSeek,
+                        onRemoveDeepSeek = model::removeDeepSeek,
+                        onSaveGemini = model::saveGemini,
+                        onRemoveGemini = model::removeGemini,
                         onChooseTextProvider = model::chooseTextProvider,
-                        onSaveVoiceStt = model::saveVoiceStt, onRemoveVoiceStt = model::removeVoiceStt,
-                        onSaveVoiceTts = model::saveVoiceTts, onRemoveVoiceTts = model::removeVoiceTts,
+                        onSaveVoiceStt = model::saveVoiceStt,
+                        onRemoveVoiceStt = model::removeVoiceStt,
+                        onSaveVoiceTts = model::saveVoiceTts,
+                        onRemoveVoiceTts = model::removeVoiceTts,
                         onChooseAqaraHome = model::selectAqaraHome,
                         onTestAqara = if (screen.loading) null else model::refreshAqara,
+                        onUnhideDevice = model::unhideDevice,
+                        onSelectSpeaker = model::selectVoiceSpeaker,
+                        onToggleContinuousCall = model::setContinuousCall,
+                        onToggleAutoSpeak = model::setAutoSpeak,
+                        onToggleAllowInterrupt = model::setAllowInterrupt,
+                        onTestVoicePlayback = model::testVoicePlayback,
+                        initialOpenHomeConnection = openHiddenInSettings,
                     )
                     destination == V3Destination.Assistant -> V3AssistantScreen(
                         state = V3AssistantUiState(
@@ -1090,86 +1730,128 @@ class MainActivity : ComponentActivity() {
                                 is VoiceState.Failed -> V3AssistantMode.Error
                                 else -> V3AssistantMode.Idle
                             },
-                            connectionLabel = if (voiceVisible) "语音对话 · DeepSeek" else when (screen.textCredential()) {
+                            connectionLabel = if (voiceCallMode) {
+                                "豆包实时语音 · ${screen.textProvider.label}" +
+                                    if (screen.aqara == V3CredentialStatus.Verified) " · Aqara MCP 已接入" else ""
+                            } else when (screen.textCredential()) {
                                 V3CredentialStatus.Verified -> "${screen.textProvider.label} 已验证"
                                 V3CredentialStatus.SavedLocally -> "${screen.textProvider.label} Key 已保存"
                                 else -> "${screen.textProvider.label} 尚未配置"
                             },
-                            headline = if (voiceVisible) null
-                                else if (screen.assistantMode == V3AssistantMode.Processing) "正在回复" else "智能助手",
-                            detail = if (voiceVisible) (voice as? VoiceState.Listening)?.interim else screen.assistantText,
+                            headline = if (voiceCallMode) null else "智能助手",
+                            detail = if (voiceCallMode) {
+                                (voice as? VoiceState.Listening)?.interim ?: voiceCaption
+                            } else screen.assistantText,
                             statusLabel = if (voicePreparing) {
-                                "正在核对本机语音配置"
-                            } else if (!voiceVisible) {
-                                screen.assistantHint ?: "仅发送你输入的文字，不附带家庭数据"
-                            } else voiceStatusForDisplay(voice, inputFinished),
+                                "正在核对本机语音配置…"
+                            } else if (voiceCallMode) {
+                                voiceStatusForDisplay(voice, inputFinished)
+                            } else {
+                                screen.assistantHint
+                            },
                             voiceEnabled = !voicePreparing && screen.voiceConfigured() &&
                                 screen.assistantMode != V3AssistantMode.Processing,
                             microphonePermissionGranted = microphoneGranted,
                             voiceSessionActive = voiceActive,
-                            voiceEndLabel = if (voice is VoiceState.Listening && !inputFinished) "结束录音" else "打断",
-                            textEntryEnabled = !voiceActive && !voicePreparing && screen.assistantMode != V3AssistantMode.Processing &&
+                            voiceCallMode = voiceCallMode,
+                            voiceEndLabel = if (voice is VoiceState.Listening && !inputFinished) "发给AI" else "打断",
+                            textEntryEnabled = !voiceActive && !voicePreparing &&
+                                screen.assistantMode != V3AssistantMode.Processing &&
                                 screen.textCredential() in usableVoiceCredentials,
+                            holdToTalkActive = holdActive,
+                            holdToTalkTranscript = holdTranscript,
+                            messages = chatMessages,
                         ),
                         roomBackdrop = backdrop,
                         orb = painterResource(R.drawable.v3_orb),
-                        onStartVoice = { voiceNotice = true },
+                        onStartVoice = { model.enterVoiceCall(autoStart = true) },
                         onRequestMicrophonePermission = { permission.launch(Manifest.permission.RECORD_AUDIO) },
                         onEndVoice = model::finishOrInterruptVoice,
-                        onSetMuted = {},
+                        onSetMuted = { if (it) model.exitVoiceCall() },
                         onInterruptVoice = model::interruptVoice,
                         onSendMessage = model::sendText,
+                        onStartHoldToTalk = model::startHoldToTalk,
+                        onReleaseHoldToTalk = model::releaseHoldToTalk,
+                        onClearChat = model::clearChat,
+                        onSelectDestination = navigate,
                     )
                     selectedDevice?.second?.kind == V3HomeDeviceKind.Light -> {
-                        val key = selectedDevice.second.id
-                        val state = light?.takeIf { it.key == key }
-                        val nextPower = state?.power?.opposite?.takeIf { state.ready }
+                        val device = selectedDevice.second
+                        val key = device.id
+                        val st = light?.takeIf { it.key == key }
+                        val powerOn = st?.power?.let { it == AqaraPower.ON } ?: device.power
                         V3LightPowerPanel(
                             background = backdrop,
-                            name = selectedDevice.second.name,
+                            name = device.name,
                             room = selectedDevice.first,
-                            reading = state?.power?.reading ?: "实时电源状态：未知",
-                            hint = state?.hint,
-                            action = nextPower?.action ?: "读取实时状态",
-                            onAction = when {
-                                nextPower != null -> { { model.requestLightPower(key) } }
-                                state?.busy == true -> null
-                                else -> { { model.openLight(key) } }
+                            reading = st?.power?.reading ?: if (powerOn == true) "已开启" else if (powerOn == false) "已关闭" else "实时状态未知",
+                            hint = st?.hint,
+                            action = when (powerOn) {
+                                true -> "点击关灯"
+                                false -> "点击开灯"
+                                null -> "读取实时状态"
+                            },
+                            onAction = {
+                                if (st?.ready == true) model.toggleOpenedLightPower(key)
+                                else model.openLight(key)
                             },
                             onBack = { model.clearLight(); openedDevice = null },
                             onNavigate = navigate,
+                            powerOn = powerOn,
+                            brightnessPercent = st?.brightnessPercent ?: device.brightnessPercent,
+                            colorTempKelvin = st?.colorTempKelvin ?: device.colorTempKelvin,
+                            busy = st?.busy == true,
+                            onSetBrightness = if (st?.ready == true) { pct -> model.setOpenedLightBrightness(key, pct) } else null,
+                            onSetColorTemp = if (st?.ready == true) { k -> model.setOpenedLightColorTemp(key, k) } else null,
+                            onRename = { renamingDevice = device },
+                            onHide = {
+                                model.clearLight()
+                                openedDevice = null
+                                model.hideDevice(device.stableId, device.name)
+                            },
                         )
-                        state?.pending?.let { approval ->
-                            AlertDialog(
-                                onDismissRequest = model::cancelLightPower,
-                                title = { Text("确认${approval.desired.action}") },
-                                text = { Text(approval.label) },
-                                confirmButton = {
-                                    TextButton(onClick = { model.confirmLightPower(key, approval) }) {
-                                        Text("确认${approval.desired.action}")
-                                    }
-                                },
-                                dismissButton = {
-                                    TextButton(onClick = model::cancelLightPower) { Text("取消") }
-                                },
-                            )
-                        }
                     }
                     else -> V3HomeScreen(
-                        uiState = screen.home, toggleThumb = thumb,
-                        onSelectRoom = model::selectRoom, onToggleDevice = { _, _ -> },
+                        uiState = screen.home,
+                        toggleThumb = thumb,
+                        onSelectRoom = model::selectRoom,
+                        onToggleDevice = { key, _ -> model.quickToggleLight(key) },
                         onSelectDestination = navigate,
+                        onOpenVoiceCall = {
+                            model.clearLight()
+                            openedDevice = null
+                            openedScenes = false
+                            destination = V3Destination.Assistant
+                            if (screen.voiceConfigured()) {
+                                if (microphoneGranted) model.enterVoiceCall(autoStart = true)
+                                else {
+                                    model.enterVoiceCall(autoStart = false)
+                                    permission.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            } else {
+                                model.enterVoiceCall(autoStart = false)
+                            }
+                        },
                         onOpenScenes = {
                             model.clearLight()
                             openedDevice = null
                             openedScenes = true
                             model.loadScenes()
                         },
-                        onOpenDevice = { key ->
-                            openedDevice = key
-                            if (screen.home.home?.rooms?.flatMap { it.devices }?.singleOrNull { it.id == key }
-                                    ?.kind == V3HomeDeviceKind.Light
-                            ) model.openLight(key)
+                        onOpenDevice = { key -> model.quickToggleLight(key) },
+                        onLongPressDevice = { key ->
+                            val target = screen.home.home?.rooms?.flatMap { it.devices }?.singleOrNull { it.id == key }
+                            if (target?.kind == V3HomeDeviceKind.Light && target.canOpenControls) {
+                                openedDevice = key
+                                model.openLight(key)
+                            } else if (target != null) {
+                                managingOtherDevice = target
+                            }
+                        },
+                        hiddenDeviceCount = screen.hiddenDevices.size,
+                        onOpenHiddenDevices = {
+                            openHiddenInSettings = true
+                            destination = V3Destination.Profile
                         },
                     )
                 }
@@ -1177,4 +1859,3 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
-

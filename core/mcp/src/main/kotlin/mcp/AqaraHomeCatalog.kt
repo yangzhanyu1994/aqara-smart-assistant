@@ -13,11 +13,15 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /** An opaque, in-memory key for comparing rows, not a control-tool argument. */
-class AqaraCatalogId internal constructor(private val value: String) {
-    override fun equals(other: Any?) = other is AqaraCatalogId && value == other.value
-    override fun hashCode() = value.hashCode()
-    internal fun matchesEndpointValue(candidate: String): Boolean = value == candidate
+class AqaraCatalogId internal constructor(internal val rawValue: String) {
+    override fun equals(other: Any?) = other is AqaraCatalogId && rawValue == other.rawValue
+    override fun hashCode() = rawValue.hashCode()
+    internal fun matchesEndpointValue(candidate: String): Boolean = rawValue == candidate
     override fun toString() = "AqaraCatalogId(redacted)"
+}
+
+data class AqaraCatalogScene internal constructor(val id: AqaraCatalogId, val name: String) {
+    override fun toString() = "AqaraCatalogScene(redacted)"
 }
 
 data class AqaraCatalogHome internal constructor(val id: AqaraCatalogId, val name: String) {
@@ -101,7 +105,10 @@ sealed interface AqaraCatalogResult {
 }
 
 sealed interface AqaraSceneCatalogResult {
-    class Ready(val names: List<String>) : AqaraSceneCatalogResult
+    class Ready(
+        val names: List<String>,
+        val scenes: List<AqaraCatalogScene> = emptyList(),
+    ) : AqaraSceneCatalogResult
     data class Unavailable(val problem: AqaraCatalogProblem) : AqaraSceneCatalogResult
 }
 
@@ -170,11 +177,45 @@ class AqaraHomeCatalog(
         }, timeoutMillis = timeoutMillis).apply { register(AqaraMcp.config()) }
         try {
             val scenes = runtime.catalogRows(sceneTool, setOf("sceneid", "scenename"), allowEmptyMatrix = true) { table, row ->
-                table.id(row, "sceneid") to table.label(row, "scenename")
+                val id = table.id(row, "sceneid")
+                id to AqaraCatalogScene(id, table.label(row, "scenename"))
             }
-            AqaraSceneCatalogResult.Ready(scenes.values.catalogList())
+            val sceneList = scenes.values.catalogList()
+            AqaraSceneCatalogResult.Ready(sceneList.map { it.name }.catalogList(), sceneList)
         } catch (failure: CatalogFailure) {
             AqaraSceneCatalogResult.Unavailable(failure.problem)
+        } finally {
+            runtime.unregister(AqaraMcp.serverId)
+        }
+    }
+
+    /** Executes an explicit synced Aqara scene once via MCP run_scenes. */
+    suspend fun runScene(scene: AqaraCatalogScene): Boolean = mutex.withLock {
+        if (closed) return@withLock false
+        val runSceneTool = ToolId(AqaraMcp.serverId, "run_scenes")
+        val runtime = McpRuntime(factory, credentials, McpAuthorization { id, _ ->
+            id == runSceneTool
+        }, timeoutMillis = timeoutMillis).apply { register(AqaraMcp.config()) }
+        try {
+            val tools = runtime.discoverServer(AqaraMcp.serverId)
+            val discovered = tools.firstOrNull { it.id == runSceneTool }
+            val schemaObj = discovered?.inputSchemaJson?.let(::parseCatalogJson)
+            val schemaKeys = (schemaObj?.get("properties") as? JsonObject)?.keys.orEmpty()
+            val arguments = when {
+                "scenes" in schemaKeys -> JsonObject(mapOf("scenes" to JsonArray(listOf(JsonPrimitive(scene.id.rawValue)))))
+                "scene_ids" in schemaKeys -> JsonObject(mapOf("scene_ids" to JsonArray(listOf(JsonPrimitive(scene.id.rawValue)))))
+                "scene_id" in schemaKeys -> JsonObject(mapOf("scene_id" to JsonPrimitive(scene.id.rawValue)))
+                else -> JsonObject(mapOf("scenes" to JsonArray(listOf(JsonPrimitive(scene.id.rawValue)))))
+            }
+            when (val result = runtime.invoke(runSceneTool, arguments.toString())) {
+                is ToolResult.Success -> {
+                    val parsed = parseCatalogJson(result.contentJson)
+                    parsed == null || !catalogServiceError(parsed)
+                }
+                is ToolResult.Failure -> false
+            }
+        } catch (_: Exception) {
+            false
         } finally {
             runtime.unregister(AqaraMcp.serverId)
         }

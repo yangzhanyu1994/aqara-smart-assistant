@@ -41,6 +41,17 @@ sealed interface AqaraLightReading {
     data class Unavailable(val problem: AqaraLightProblem) : AqaraLightReading
 }
 
+data class AqaraLightFullState(
+    val power: AqaraPower,
+    val brightnessPercent: Int? = null,
+    val colorTempKelvin: Int? = null,
+)
+
+sealed interface AqaraLightFullReading {
+    data class Ready(val state: AqaraLightFullState) : AqaraLightFullReading
+    data class Unavailable(val problem: AqaraLightProblem) : AqaraLightFullReading
+}
+
 sealed interface AqaraLightChange {
     data class Verified(val power: AqaraPower) : AqaraLightChange
     data class NotSent(val problem: AqaraLightProblem) : AqaraLightChange
@@ -58,6 +69,12 @@ private fun targetArguments(endpoint: AqaraLightEndpoint) =
 private fun powerArguments(endpoint: AqaraLightEndpoint, desired: AqaraPower) =
     JsonObject(targetArguments(endpoint) + mapOf("attribute" to JsonPrimitive("on_off"), "action" to JsonPrimitive(desired.wire)))
 
+private fun brightnessArguments(endpoint: AqaraLightEndpoint, percent: Int) =
+    JsonObject(targetArguments(endpoint) + mapOf("attribute" to JsonPrimitive("brightness"), "value" to JsonPrimitive(percent.coerceIn(1, 100).toString())))
+
+private fun colorTempArguments(endpoint: AqaraLightEndpoint, kelvin: Int) =
+    JsonObject(targetArguments(endpoint) + mapOf("attribute" to JsonPrimitive("color_temperature"), "value" to JsonPrimitive(kelvin.coerceIn(2700, 6500).toString())))
+
 /** This policy belongs only to the local controller's private runtime, never to the agent. */
 internal class AqaraOneUseLightAuthorization : McpAuthorization {
     private class Grant(val arguments: JsonObject)
@@ -65,6 +82,10 @@ internal class AqaraOneUseLightAuthorization : McpAuthorization {
 
     fun grant(endpoint: AqaraLightEndpoint, desired: AqaraPower) {
         check(pending.compareAndSet(null, Grant(powerArguments(endpoint, desired))))
+    }
+
+    fun grantArguments(arguments: JsonObject) {
+        check(pending.compareAndSet(null, Grant(arguments)))
     }
 
     fun clear() { pending.set(null) }
@@ -108,6 +129,41 @@ class AqaraLightPowerController(
         readTarget(endpoint).also {
             if (it is AqaraLightReading.Ready) confirmationBasis = ConfirmationBasis(endpoint, it.power)
         }
+    }
+
+    suspend fun readFullState(endpoint: AqaraLightEndpoint): AqaraLightFullReading = mutex.withLock {
+        confirmationBasis = null
+        readTargetFull(endpoint).also {
+            if (it is AqaraLightFullReading.Ready) confirmationBasis = ConfirmationBasis(endpoint, it.state.power)
+        }
+    }
+
+    /** Directly adjusts brightness (1..100%) on an explicit discovered light endpoint. */
+    suspend fun setBrightness(endpoint: AqaraLightEndpoint, percent: Int): Boolean = mutex.withLock {
+        if (endpoint !in endpoints) return@withLock false
+        val clamped = percent.coerceIn(1, 100)
+        val args = brightnessArguments(endpoint, clamped)
+        policy.grantArguments(args)
+        val write = try {
+            runtime.invoke(lightControlTool, args.toString())
+        } finally {
+            policy.clear()
+        }
+        write is ToolResult.Success && LightReply.acknowledged(write.contentJson)
+    }
+
+    /** Directly adjusts color temperature (2700..6500K) on an explicit discovered light endpoint. */
+    suspend fun setColorTemperature(endpoint: AqaraLightEndpoint, kelvin: Int): Boolean = mutex.withLock {
+        if (endpoint !in endpoints) return@withLock false
+        val clamped = kelvin.coerceIn(2700, 6500)
+        val args = colorTempArguments(endpoint, clamped)
+        policy.grantArguments(args)
+        val write = try {
+            runtime.invoke(lightControlTool, args.toString())
+        } finally {
+            policy.clear()
+        }
+        write is ToolResult.Success && LightReply.acknowledged(write.contentJson)
     }
 
     /** Call exclusively from an explicit local confirmation for this endpoint and desired state. */
@@ -163,6 +219,14 @@ class AqaraLightPowerController(
         return when (val response = runtime.invoke(lightStateTool, targetArguments(endpoint).toString())) {
             is ToolResult.Failure -> AqaraLightReading.Unavailable(AqaraLightProblem.UNAVAILABLE)
             is ToolResult.Success -> LightReply.state(response.contentJson, endpoint)
+        }
+    }
+
+    private suspend fun readTargetFull(endpoint: AqaraLightEndpoint): AqaraLightFullReading {
+        if (endpoint !in endpoints) return AqaraLightFullReading.Unavailable(AqaraLightProblem.TARGET_CHANGED)
+        return when (val response = runtime.invoke(lightStateTool, targetArguments(endpoint).toString())) {
+            is ToolResult.Failure -> AqaraLightFullReading.Unavailable(AqaraLightProblem.UNAVAILABLE)
+            is ToolResult.Success -> LightReply.fullState(response.contentJson, endpoint)
         }
     }
 }
@@ -296,9 +360,15 @@ private object LightReply {
             it.none { ch -> ch.isISOControl() || ch in '\u202A'..'\u202E' || ch in '\u2066'..'\u2069' }
         }
 
-    fun state(source: String, endpoint: AqaraLightEndpoint): AqaraLightReading {
+    fun state(source: String, endpoint: AqaraLightEndpoint): AqaraLightReading =
+        when (val full = fullState(source, endpoint)) {
+            is AqaraLightFullReading.Ready -> AqaraLightReading.Ready(full.state.power)
+            is AqaraLightFullReading.Unavailable -> AqaraLightReading.Unavailable(full.problem)
+        }
+
+    fun fullState(source: String, endpoint: AqaraLightEndpoint): AqaraLightFullReading {
         val reply = payloads(source)
-        fun failed(problem: AqaraLightProblem) = AqaraLightReading.Unavailable(problem)
+        fun failed(problem: AqaraLightProblem) = AqaraLightFullReading.Unavailable(problem)
         reply.problem?.let { return failed(it) }
         val table = table(reply, setOf("endpointid", "status")) ?: return failed(AqaraLightProblem.UNRECOGNIZED_REPLY)
         val row = table.rows.singleOrNull() ?: return failed(AqaraLightProblem.AMBIGUOUS_TARGET)
@@ -318,14 +388,23 @@ private object LightReply {
         }
         val power = AqaraPower.entries.singleOrNull { it.wire == attributes["on_off"] }
             ?: return failed(AqaraLightProblem.UNRECOGNIZED_REPLY)
-        return AqaraLightReading.Ready(power)
+        val brightness = attributes["brightness"]
+            ?.trim()?.removeSuffix("%")?.toIntOrNull()?.takeIf { it in 0..100 }
+        val colorTemp = attributes["color_temperature"]
+            ?.trim()?.removeSuffix("K")?.removeSuffix("k")?.toIntOrNull()?.takeIf { it in 1500..10000 }
+        return AqaraLightFullReading.Ready(AqaraLightFullState(power, brightness, colorTemp))
     }
 
-    private val stringPair = Regex("""\s*(['"])([a-zA-Z0-9_]+)\1\s*:\s*(['"])([^'"]*)\3\s*""")
+    private val stringPair = Regex("""\s*(['"])([a-zA-Z0-9_]+)\1\s*:\s*(?:(['"])([^'"]*)\3|(-?\d+(?:\.\d+)?))\s*""")
 
     /** The observed status cell is a bounded, quoted flat map, never executed as code. */
     private fun statusMap(cell: JsonElement?): Map<String, String>? {
-        if (cell is JsonObject) return cell.mapNotNull { (key, value) -> value.string()?.let { key to it } }.toMap()
+        if (cell is JsonObject) {
+            return cell.mapNotNull { (key, value) ->
+                val primitive = value as? JsonPrimitive ?: return@mapNotNull null
+                if (primitive == JsonNull) null else key to primitive.content
+            }.toMap()
+        }
         val value = cell.string()?.trim() ?: return null
         if (value.length !in 2..4096 || value.first() != '{' || value.last() != '}') return null
         val body = value.substring(1, value.lastIndex)
@@ -333,7 +412,8 @@ private object LightReply {
         var cursor = 0
         while (cursor < body.length) {
             val match = stringPair.matchAt(body, cursor) ?: return null
-            val (_, key, _, content) = match.destructured
+            val key = match.groupValues[2]
+            val content = if (match.groupValues[3].isNotEmpty()) match.groupValues[4] else match.groupValues[5]
             if (entries.put(key, content) != null) return null
             cursor = match.range.last + 1
             if (cursor == body.length) break

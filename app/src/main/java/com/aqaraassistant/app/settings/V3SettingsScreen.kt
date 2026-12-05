@@ -76,6 +76,8 @@ import skills.LocalSkillCatalog
 import skills.LocalSkillInspection
 import skills.LocalSkillImportResult
 import com.aqaraassistant.app.security.AqaraCredentialPaste
+import com.aqaraassistant.app.storage.HiddenDeviceRecord
+import com.aqaraassistant.app.storage.VoicePreferences
 import host.LocalExecutionStatus
 import mcp.AqaraCatalogHome
 import java.time.ZoneId
@@ -104,6 +106,9 @@ data class V3SettingsUiState(
     val aqaraHomeChoices: List<AqaraCatalogHome> = emptyList(),
     val voiceStt: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val voiceTts: V3CredentialStatus = V3CredentialStatus.NotConfigured,
+    val voicePrefs: VoicePreferences = VoicePreferences(),
+    val voiceTestHint: String? = null,
+    val hiddenDevices: List<HiddenDeviceRecord> = emptyList(),
     val manualExecutionEntries: List<LocalExecutionEntry> = emptyList(),
 )
 
@@ -144,8 +149,17 @@ fun V3SettingsScreen(
     modifier: Modifier = Modifier,
     onTestAqara: (() -> Unit)? = null,
     onChooseAqaraHome: (AqaraCatalogHome) -> Unit = {},
+    onUnhideDevice: (String) -> Unit = {},
+    onSelectSpeaker: (String) -> Unit = {},
+    onToggleContinuousCall: (Boolean) -> Unit = {},
+    onToggleAutoSpeak: (Boolean) -> Unit = {},
+    onToggleAllowInterrupt: (Boolean) -> Unit = {},
+    onTestVoicePlayback: (() -> Unit)? = null,
+    initialOpenHomeConnection: Boolean = false,
 ) {
-    var pane by remember { mutableStateOf(Pane.Profile) }
+    var pane by remember(initialOpenHomeConnection) {
+        mutableStateOf(if (initialOpenHomeConnection) Pane.HomeConnection else Pane.Profile)
+    }
     var pendingHome by remember { mutableStateOf<AqaraCatalogHome?>(null) }
     var editor by remember { mutableStateOf<Provider?>(null) }
     var skills by remember { mutableStateOf(LocalSkillCatalog()) }
@@ -221,16 +235,16 @@ fun V3SettingsScreen(
                         when (pane) {
                             Pane.Profile -> {
                                 SettingRow("AI 模型与 API", "多模型接入与默认模型") { pane = Pane.Models }
-                                SettingRow("家庭连接 · MCP", "服务与工具授权") { pane = Pane.HomeConnection }
-                                SettingRow("声音与语音识别", "豆包 TTS · 流式 STT") { pane = Pane.Voice }
-                                SettingRow("权限与安全", "敏感操作确认 · 设置暂不可用")
-                                SettingRow("执行记录", "手动设备操作 · 仅本次会话") { pane = Pane.Execution }
+                                SettingRow("家庭连接 · MCP", "服务、设备工具与隐藏块管理") { pane = Pane.HomeConnection }
+                                SettingRow("声音与语音识别", "豆包实时语音 · 音色 · 连续通话") { pane = Pane.Voice }
+                                SettingRow("权限与安全", "本机加密保存 · 凭据不入日志")
+                                SettingRow("执行记录", "设备操作反馈 · 仅本次会话") { pane = Pane.Execution }
                                 SettingRow("本地技能", "导入 SKILL.md · 不执行脚本") { pane = Pane.Skills }
                             }
                             Pane.Models -> {
                                 SettingRow("DeepSeek", "语音回复使用 · ${uiState.deepSeek.label}") { editor = Provider.DeepSeek }
                                 SettingRow("Gemini", "仅文字 · ${uiState.gemini.label}") { editor = Provider.Gemini }
-                                SettingRow("当前文字模型：${uiState.textProvider.label}", "选择只应用于文字对话")
+                                SettingRow("当前文字模型：${uiState.textProvider.label}", "文字对话与智能家居工具调用共用此模型")
                                 SettingAction("切换文字模型为 Gemini", "请先保存 Gemini 配置",
                                     { onChooseTextProvider(TextProvider.Gemini) }.takeIf {
                                         uiState.gemini in setOf(V3CredentialStatus.SavedLocally, V3CredentialStatus.Verified)
@@ -250,6 +264,15 @@ fun V3SettingsScreen(
                                         SettingRow(home.name, "选择此家庭") { pendingHome = home }
                                     } else {
                                         SettingRow(home.name, "家庭重名，请先在 Aqara Home 区分名称")
+                                    }
+                                }
+                                if (uiState.hiddenDevices.isNotEmpty()) {
+                                    Spacer(Modifier.height(8.dp))
+                                    SettingText("已隐藏的设备块（点击恢复显示）", 13, 18, color = SecondaryText)
+                                    for (hidden in uiState.hiddenDevices) {
+                                        SettingRow(hidden.displayName, "已隐藏 · 点击恢复到首页") {
+                                            onUnhideDevice(hidden.stableId)
+                                        }
                                     }
                                 }
                             }
@@ -284,13 +307,34 @@ fun V3SettingsScreen(
                             Pane.Voice -> {
                                 SettingRow("语音识别 STT", "豆包实时语音 · ${uiState.voiceStt.label}") { editor = Provider.VoiceStt }
                                 SettingRow("豆包流式 TTS", "仅本机配置 · ${uiState.voiceTts.label}") { editor = Provider.VoiceTts }
-                                SettingRow("播报音色", "试听暂不可用")
-                                SettingRow("自动播报", "设置暂不可用")
-                                SettingRow("语音打断", "设置暂不可用")
+                                val currentSpeaker = VoicePreferences.Speakers.firstOrNull {
+                                    it.id == uiState.voicePrefs.speakerId
+                                } ?: VoicePreferences.Speakers.first()
+                                SettingRow(
+                                    "播报音色",
+                                    "${currentSpeaker.label} · 点击切换",
+                                ) {
+                                    val list = VoicePreferences.Speakers
+                                    val next = list[(list.indexOf(currentSpeaker) + 1) % list.size]
+                                    onSelectSpeaker(next.id)
+                                }
+                                SettingRow(
+                                    "连续语音通话",
+                                    if (uiState.voicePrefs.continuousCall) "已开启 · 播报结束后自动继续听下一句" else "已关闭 · 单轮对话",
+                                ) { onToggleContinuousCall(!uiState.voicePrefs.continuousCall) }
+                                SettingRow(
+                                    "自动播报结果",
+                                    if (uiState.voicePrefs.autoSpeak) "已开启 · 通话中自动朗读 AI 与设备结果" else "已关闭",
+                                ) { onToggleAutoSpeak(!uiState.voicePrefs.autoSpeak) }
+                                SettingRow(
+                                    "语音打断",
+                                    if (uiState.voicePrefs.allowInterrupt) "已开启 · 播报中可随时打断" else "已关闭",
+                                ) { onToggleAllowInterrupt(!uiState.voicePrefs.allowInterrupt) }
+                                uiState.voiceTestHint?.let { SettingText(it, 13, 18, color = SecondaryText) }
                             }
                         }
                     }
-                    if (pane != Pane.Profile) Spacer(Modifier.height(87.dp))
+                    if (pane != Pane.Profile) Spacer(Modifier.height(48.dp))
                     when (pane) {
                         Pane.Profile, Pane.Execution, Pane.Skills -> Unit
                         Pane.Models -> SettingAction("＋  添加模型服务", "目前仅可配置 DeepSeek") {
@@ -304,7 +348,14 @@ fun V3SettingsScreen(
                                     uiState.aqara == V3CredentialStatus.Verified)
                             },
                         )
-                        Pane.Voice -> SettingAction("测试麦克风与播报", "语音测试暂不可用")
+                        Pane.Voice -> SettingAction(
+                            "测试豆包播报",
+                            "请先保存豆包流式 TTS 凭据",
+                            onTestVoicePlayback.takeIf {
+                                uiState.voiceTts == V3CredentialStatus.SavedLocally ||
+                                    uiState.voiceTts == V3CredentialStatus.Verified
+                            },
+                        )
                     }
                 }
                 if (pane == Pane.Profile || pane == Pane.Execution) {

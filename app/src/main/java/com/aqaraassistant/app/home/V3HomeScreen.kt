@@ -1,9 +1,11 @@
 package com.aqaraassistant.app.home
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,13 +20,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -38,6 +39,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -47,6 +49,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -94,9 +97,14 @@ data class V3HomeDevice(
     val id: String,
     val kind: V3HomeDeviceKind,
     val name: String,
+    val stableId: String = id,
+    val originalName: String = name,
     val value: String? = null,
     val status: String? = null,
     val power: Boolean? = null,
+    val brightnessPercent: Int? = null,
+    val colorTempKelvin: Int? = null,
+    val busy: Boolean = false,
     val canTogglePower: Boolean = false,
     val canOpenControls: Boolean = false,
 )
@@ -105,11 +113,21 @@ private val SecondaryText = Color(0xFFDCE4E8)
 private val ChipDark = Color(0x54171C24)
 private val ChipLight = Color(0xFFF7F8FA)
 private val ChipText = Color(0xFF20252A)
+private val LitCardStart = Color(0xF2FFF9EC)
+private val LitCardEnd = Color(0xE6FFE8B8)
+private val LitCardBorder = Color(0xFFFFE29A)
+private val LitTitleColor = Color(0xFF1D2228)
+private val LitSubColor = Color(0xFF535B66)
+private val DimCardFill = Color(0x6612171E)
+private val DimCardBorder = Color(0x33FFFFFF)
+private val DimTitleColor = Color(0xFFD3DCE2)
+private val DimSubColor = Color(0xFF93A3AE)
 private const val MissingReading = "—"
 
 /**
- * State-driven Home surface. Callbacks are intents: the owner decides whether to route to a
- * separate confirmation screen, and only supplies new device state after authoritative readback.
+ * State-driven Home surface.
+ * - Single tap on a controllable light card toggles power directly.
+ * - Long press on any device card opens brightness/color-temp controls (lights) or rename/hide options.
  */
 @Composable
 fun V3HomeScreen(
@@ -121,7 +139,11 @@ fun V3HomeScreen(
     modifier: Modifier = Modifier,
     highContrast: Boolean = false,
     onOpenDevice: (String) -> Unit = {},
+    onLongPressDevice: (String) -> Unit = onOpenDevice,
+    onOpenVoiceCall: () -> Unit = { onSelectDestination(V3Destination.Assistant) },
     onOpenScenes: (() -> Unit)? = null,
+    hiddenDeviceCount: Int = 0,
+    onOpenHiddenDevices: (() -> Unit)? = null,
 ) {
     val home = uiState.home
     val room = home?.rooms?.firstOrNull { it.id == home.selectedRoomId }
@@ -137,8 +159,6 @@ fun V3HomeScreen(
             if (!highContrast) {
                 val roomArt = painterResource(R.drawable.v3_room)
                 RoomBackdrop(roomArt, Modifier.matchParentSize())
-                // Blur only the backdrop, not the foreground text or controls. Both passes use
-                // the same full-frame crop; clipping the second pass keeps the image aligned.
                 RoomBackdrop(
                     roomArt,
                     Modifier.matchParentSize()
@@ -181,18 +201,45 @@ fun V3HomeScreen(
                         EnvironmentCard(readings, highContrast)
                     }
                     Spacer(Modifier.height(23.dp))
-                    V3Text("设备", 20, 28)
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        V3Text("设备", 20, 28)
+                        if (hiddenDeviceCount > 0 && onOpenHiddenDevices != null) {
+                            Box(
+                                Modifier.clip(RoundedCornerShape(12.dp))
+                                    .background(ChipDark)
+                                    .clickable(role = Role.Button, onClick = onOpenHiddenDevices)
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                V3Text("已隐藏 $hiddenDeviceCount", 12, 16, color = SecondaryText)
+                            }
+                        }
+                    }
                     Spacer(Modifier.height(13.dp))
                     if (devices.isEmpty()) {
                         val label = when {
                             home == null -> "连接 Aqara 后显示设备"
-                            room == null -> "当前家庭暂无设备"
-                            else -> "这个房间暂无设备"
+                            room == null -> "当前家庭暂无可显示设备"
+                            else -> "这个房间暂无可显示设备"
                         }
                         V3Text(label, 13, 18, color = SecondaryText)
-                    } else DeviceGrid(devices, toggleThumb, onToggleDevice, onOpenDevice, highContrast)
+                    } else {
+                        DeviceGrid(
+                            devices = devices,
+                            onQuickToggle = { device ->
+                                if (device.canTogglePower || device.canOpenControls) {
+                                    onToggleDevice(device.id, !(device.power ?: false))
+                                }
+                            },
+                            onLongPress = { device -> onLongPressDevice(device.id) },
+                            highContrast = highContrast,
+                        )
+                    }
                     Spacer(Modifier.height(18.dp))
-                    HomeEntry("✦   和家聊聊", highContrast) { onSelectDestination(V3Destination.Assistant) }
+                    HomeEntry("✦   和家聊聊", highContrast, onOpenVoiceCall)
                     onOpenScenes?.let {
                         Spacer(Modifier.height(14.dp))
                         HomeEntry("生活场景", highContrast, it)
@@ -287,18 +334,21 @@ private fun EnvironmentCard(readings: V3RoomEnvironment?, highContrast: Boolean)
 @Composable
 private fun DeviceGrid(
     devices: List<V3HomeDevice>,
-    thumb: Painter,
-    onToggleDevice: (String, Boolean) -> Unit,
-    onOpenDevice: (String) -> Unit,
+    onQuickToggle: (V3HomeDevice) -> Unit,
+    onLongPress: (V3HomeDevice) -> Unit,
     highContrast: Boolean,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         devices.chunked(2).forEach { pair ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 pair.forEach { device ->
-                    DeviceCard(device, thumb, onToggleDevice, highContrast,
-                        Modifier.weight(1f).then(if (device.canOpenControls)
-                            Modifier.clickable(role = Role.Button) { onOpenDevice(device.id) } else Modifier))
+                    DeviceCard(
+                        device = device,
+                        highContrast = highContrast,
+                        onClick = { onQuickToggle(device) },
+                        onLongClick = { onLongPress(device) },
+                        modifier = Modifier.weight(1f),
+                    )
                 }
                 if (pair.size == 1) Spacer(Modifier.weight(1f))
             }
@@ -306,53 +356,84 @@ private fun DeviceGrid(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DeviceCard(
     device: V3HomeDevice,
-    thumb: Painter,
-    onToggleDevice: (String, Boolean) -> Unit,
     highContrast: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
     modifier: Modifier,
 ) {
-    Column(
-        modifier.heightIn(min = 104.dp).homeGlass(V3Glass.Corner, highContrast)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-    ) {
-        V3Text(device.name, 15, 21, maxLines = 2)
-        Spacer(Modifier.height(7.dp))
-        V3Text(device.kind.label, 12, 17, color = SecondaryText)
-        V3Text(device.status ?: "未读取实时状态", 12, 17, color = SecondaryText, maxLines = 2)
-        val power = device.power
-        if (power != null) {
-            DeviceSwitch(device.name, power, device.canTogglePower, thumb) {
-                onToggleDevice(device.id, it)
-            }
-        }
+    val isLit = device.power == true
+    val isDim = device.power == false
+    val shape = RoundedCornerShape(V3Glass.Corner)
+    val cardModifier = when {
+        highContrast -> modifier.heightIn(min = 112.dp).homeGlass(V3Glass.Corner, true)
+        isLit -> modifier.heightIn(min = 112.dp)
+            .shadow(10.dp, shape, ambientColor = Color(0x66FFD479), spotColor = Color(0x88FFD479))
+            .clip(shape)
+            .background(Brush.linearGradient(listOf(LitCardStart, LitCardEnd)))
+            .border(1.2.dp, LitCardBorder, shape)
+        isDim -> modifier.heightIn(min = 112.dp)
+            .clip(shape)
+            .background(DimCardFill)
+            .border(V3Glass.BorderWidth, DimCardBorder, shape)
+        else -> modifier.heightIn(min = 112.dp).homeGlass(V3Glass.Corner, false)
     }
-}
 
-@Composable
-private fun DeviceSwitch(
-    label: String,
-    checked: Boolean,
-    enabled: Boolean,
-    thumb: Painter,
-    onChange: (Boolean) -> Unit,
-) {
-    Box(
-        Modifier.size(48.dp, 48.dp)
-            .semantics { contentDescription = "$label 开关" }
-            .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange),
-        contentAlignment = Alignment.Center,
+    val titleColor = if (isLit && !highContrast) LitTitleColor else if (isDim && !highContrast) DimTitleColor else V3Glass.OnGlass
+    val subColor = if (isLit && !highContrast) LitSubColor else if (isDim && !highContrast) DimSubColor else SecondaryText
+    val indicatorColor = when {
+        device.busy -> Color(0xFF7FD7FF)
+        isLit -> Color(0xFFFFA800)
+        isDim -> Color(0xFF4F5A66)
+        else -> Color(0x66FFFFFF)
+    }
+    val detailLine = when {
+        device.busy -> "操作中…"
+        isLit -> buildList {
+            add("已开启")
+            device.brightnessPercent?.let { add("$it%") }
+            device.colorTempKelvin?.let { add("${it}K") }
+        }.joinToString(" · ")
+        isDim -> "已关闭"
+        else -> device.status ?: if (device.canOpenControls) "点击开关 · 长按调节" else "长按改名或隐藏"
+    }
+
+    Column(
+        cardModifier
+            .combinedClickable(
+                enabled = !device.busy,
+                onClickLabel = if (device.canOpenControls) "开关 ${device.name}" else null,
+                onLongClickLabel = "调节或管理 ${device.name}",
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
+            .semantics { contentDescription = "${device.name}，$detailLine" }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        Box(
-            Modifier.size(36.dp, 20.dp)
-                .background(if (checked) V3Glass.OnGlass else Color(0xFFB4BCC6), RoundedCornerShape(10.dp))
-                .padding(horizontal = 4.dp, vertical = 2.dp),
-            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Image(thumb, contentDescription = null, modifier = Modifier.size(16.dp))
+            V3Text(device.kind.label, 12, 16, color = subColor)
+            Box(Modifier.size(10.dp).clip(CircleShape).background(indicatorColor))
         }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = device.name,
+            color = titleColor,
+            fontSize = 15.sp,
+            lineHeight = 20.sp,
+            fontWeight = if (isLit) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(6.dp))
+        V3Text(detailLine, 12, 16, color = subColor, maxLines = 2)
     }
 }
 
@@ -375,8 +456,6 @@ internal fun HomeNavigation(
     highContrast: Boolean,
     modifier: Modifier,
 ) {
-    // The Home frame specifies a floating, text-only pill; the shared Material bar has
-    // an icon slot and a fixed indicator. Reuse its destination model and V3 glass tokens.
     Row(
         modifier.padding(start = 48.dp, end = 48.dp)
             .widthIn(max = 294.dp).fillMaxWidth().heightIn(min = 58.dp)

@@ -250,16 +250,131 @@ internal fun V3LightPowerPanel(
     onAction: (() -> Unit)?,
     onBack: () -> Unit,
     onNavigate: (V3Destination) -> Unit,
+    powerOn: Boolean? = null,
+    brightnessPercent: Int? = null,
+    colorTempKelvin: Int? = null,
+    busy: Boolean = false,
+    onSetBrightness: ((Int) -> Unit)? = null,
+    onSetColorTemp: ((Int) -> Unit)? = null,
+    onRename: (() -> Unit)? = null,
+    onHide: (() -> Unit)? = null,
 ) {
+    var localBrightness by remember(name, brightnessPercent) {
+        mutableStateOf((brightnessPercent ?: 80).coerceIn(1, 100).toFloat())
+    }
+    var localKelvin by remember(name, colorTempKelvin) {
+        mutableStateOf((colorTempKelvin ?: 4000).coerceIn(2700, 6500).toFloat())
+    }
     PanelFrame(background, 0.33f, false, onNavigate, Modifier) {
-        PanelBack(room, onBack)
-        Spacer(Modifier.height(20.dp))
-        PanelText(name, 24, 33)
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PanelBack(room, onBack)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (onRename != null) {
+                    Box(
+                        Modifier.clip(RoundedCornerShape(14.dp))
+                            .background(Color(0x54171C24))
+                            .clickable(role = Role.Button, onClick = onRename)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    ) { PanelText("改名", 13, 18) }
+                }
+                if (onHide != null) {
+                    Box(
+                        Modifier.clip(RoundedCornerShape(14.dp))
+                            .background(Color(0x54171C24))
+                            .clickable(role = Role.Button, onClick = onHide)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    ) { PanelText("隐藏", 13, 18, color = Color(0xFFFFC1B3)) }
+                }
+            }
+        }
         Spacer(Modifier.height(16.dp))
-        PanelText(reading, 16, 22)
-        hint?.let { PanelText(it, 14, 20) }
-        Spacer(Modifier.height(16.dp))
-        PanelAction(action, enabled = onAction != null, textSize = 16, onClick = { onAction?.invoke() })
+        PanelText(name, 26, 34)
+        Spacer(Modifier.height(6.dp))
+        PanelText(reading, 14, 20, color = PanelSecondary)
+        hint?.takeIf { it.isNotBlank() }?.let {
+            Spacer(Modifier.height(6.dp))
+            PanelText(it, 13, 19, color = HvacStatus)
+        }
+        Spacer(Modifier.height(18.dp))
+        val lit = powerOn == true
+        val powerShape = RoundedCornerShape(22.dp)
+        Box(
+            Modifier.fillMaxWidth().heightIn(min = 64.dp)
+                .clip(powerShape)
+                .background(if (lit) Color(0xEBFFF6E2) else V3Glass.Fill)
+                .border(1.dp, if (lit) Color(0xFFFFE29A) else V3Glass.Border, powerShape)
+                .clickable(enabled = !busy && onAction != null, role = Role.Button) { onAction?.invoke() }
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            PanelText(
+                if (busy) "正在同步…" else action,
+                17, 23,
+                color = if (lit) Color(0xFF1D2228) else V3Glass.OnGlass,
+            )
+        }
+        Spacer(Modifier.height(18.dp))
+        Column(
+            Modifier.fillMaxWidth().panelGlass(22.dp, false)
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                PanelText("亮度", 15, 21)
+                PanelText("${localBrightness.roundToInt()}%", 15, 21, color = HvacStatus)
+            }
+            androidx.compose.material3.Slider(
+                value = localBrightness,
+                onValueChange = { localBrightness = it },
+                valueRange = 1f..100f,
+                enabled = !busy && onSetBrightness != null,
+                onValueChangeFinished = {
+                    onSetBrightness?.invoke(localBrightness.roundToInt().coerceIn(1, 100))
+                },
+                colors = androidx.compose.material3.SliderDefaults.colors(
+                    thumbColor = Color.White,
+                    activeTrackColor = Color(0xFFFFE39E),
+                    inactiveTrackColor = Color(0x40FFFFFF),
+                ),
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                PanelText("色温", 15, 21)
+                PanelText("${localKelvin.roundToInt()}K", 15, 21, color = HvacStatus)
+            }
+            Box(
+                Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp))
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(Color(0xFFFFA94D), Color(0xFFFFF4DC), Color(0xFFCDE9FF)),
+                        ),
+                    ),
+            )
+            androidx.compose.material3.Slider(
+                value = localKelvin,
+                onValueChange = { localKelvin = it },
+                valueRange = 2700f..6500f,
+                enabled = !busy && onSetColorTemp != null,
+                onValueChangeFinished = {
+                    val snapped = ((localKelvin / 100f).roundToInt() * 100).coerceIn(2700, 6500)
+                    localKelvin = snapped.toFloat()
+                    onSetColorTemp?.invoke(snapped)
+                },
+                colors = androidx.compose.material3.SliderDefaults.colors(
+                    thumbColor = Color.White,
+                    activeTrackColor = Color(0xCCFFFFFF),
+                    inactiveTrackColor = Color(0x33FFFFFF),
+                ),
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                PanelText("2700K 暖光", 12, 16, color = PanelSecondary)
+                PanelText("6500K 冷白", 12, 16, color = PanelSecondary)
+            }
+        }
     }
 }
 

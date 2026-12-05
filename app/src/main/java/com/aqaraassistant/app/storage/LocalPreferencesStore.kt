@@ -1,0 +1,94 @@
+package com.aqaraassistant.app.storage
+
+import android.content.Context
+import android.content.SharedPreferences
+
+data class VoiceSpeakerOption(val id: String, val label: String)
+
+data class HiddenDeviceRecord(val stableId: String, val displayName: String)
+
+data class VoicePreferences(
+    val speakerId: String = DefaultSpeakerId,
+    val continuousCall: Boolean = true,
+    val autoSpeak: Boolean = true,
+    val allowInterrupt: Boolean = true,
+) {
+    companion object {
+        const val DefaultSpeakerId = "zh_female_vv_uranus_bigtts"
+        val Speakers = listOf(
+            VoiceSpeakerOption("zh_female_vv_uranus_bigtts", "甜美女声（默认）"),
+            VoiceSpeakerOption("zh_male_M392_conversation_wvae_bigtts", "自然男声"),
+            VoiceSpeakerOption("zh_female_cancan_mars_bigtts", "温柔女声"),
+        )
+    }
+}
+
+/**
+ * Stores non-secret UI customization (custom device names, hidden devices, voice preferences)
+ * locally in SharedPreferences. Credentials never enter this store.
+ */
+class LocalPreferencesStore(context: Context) {
+    private val prefs: SharedPreferences =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun customNames(): Map<String, String> =
+        prefs.all.mapNotNull { (key, value) ->
+            if (key.startsWith(PREFIX_RENAME) && value is String && value.isNotBlank()) {
+                key.removePrefix(PREFIX_RENAME) to value
+            } else null
+        }.toMap()
+
+    fun setCustomName(stableId: String, customName: String?) {
+        val trimmed = customName?.trim().orEmpty()
+        prefs.edit().apply {
+            if (trimmed.isEmpty()) remove(PREFIX_RENAME + stableId)
+            else putString(PREFIX_RENAME + stableId, trimmed.take(40))
+        }.apply()
+    }
+
+    fun hiddenDevices(): List<HiddenDeviceRecord> =
+        prefs.all.mapNotNull { (key, value) ->
+            if (key.startsWith(PREFIX_HIDDEN) && value is String) {
+                HiddenDeviceRecord(key.removePrefix(PREFIX_HIDDEN), value.ifBlank { "未命名设备" })
+            } else null
+        }.sortedBy { it.displayName }
+
+    fun hiddenIds(): Set<String> =
+        prefs.all.keys.filter { it.startsWith(PREFIX_HIDDEN) }.map { it.removePrefix(PREFIX_HIDDEN) }.toSet()
+
+    fun setHidden(stableId: String, displayName: String, hidden: Boolean) {
+        prefs.edit().apply {
+            if (hidden) putString(PREFIX_HIDDEN + stableId, displayName.trim().ifBlank { "未命名设备" })
+            else remove(PREFIX_HIDDEN + stableId)
+        }.apply()
+    }
+
+    fun voicePreferences(): VoicePreferences = VoicePreferences(
+        speakerId = prefs.getString(KEY_SPEAKER, VoicePreferences.DefaultSpeakerId)
+            ?.takeIf { it.isNotBlank() } ?: VoicePreferences.DefaultSpeakerId,
+        continuousCall = prefs.getBoolean(KEY_CONTINUOUS_CALL, true),
+        autoSpeak = prefs.getBoolean(KEY_AUTO_SPEAK, true),
+        allowInterrupt = prefs.getBoolean(KEY_ALLOW_INTERRUPT, true),
+    )
+
+    fun updateVoicePreferences(transform: (VoicePreferences) -> VoicePreferences): VoicePreferences {
+        val updated = transform(voicePreferences())
+        prefs.edit()
+            .putString(KEY_SPEAKER, updated.speakerId)
+            .putBoolean(KEY_CONTINUOUS_CALL, updated.continuousCall)
+            .putBoolean(KEY_AUTO_SPEAK, updated.autoSpeak)
+            .putBoolean(KEY_ALLOW_INTERRUPT, updated.allowInterrupt)
+            .apply()
+        return updated
+    }
+
+    private companion object {
+        const val PREFS_NAME = "aqara_v3_local_prefs"
+        const val PREFIX_RENAME = "rename::"
+        const val PREFIX_HIDDEN = "hidden::"
+        const val KEY_SPEAKER = "voice_speaker_id"
+        const val KEY_CONTINUOUS_CALL = "voice_continuous_call"
+        const val KEY_AUTO_SPEAK = "voice_auto_speak"
+        const val KEY_ALLOW_INTERRUPT = "voice_allow_interrupt"
+    }
+}
