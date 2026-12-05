@@ -133,8 +133,8 @@ internal class AndroidPcmMicrophone(
     }
 
     private companion object {
-        const val MAX_DURATION_NANOS = 20_000_000_000L
-        const val MAX_SEND_MILLIS = 600L
+        const val MAX_DURATION_NANOS = 45_000_000_000L
+        const val MAX_SEND_MILLIS = 800L
         const val POLL_MILLIS = 8L
     }
 }

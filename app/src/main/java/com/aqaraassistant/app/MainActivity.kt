@@ -244,6 +244,17 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private val voiceReplyCaptionMutable = MutableStateFlow<String?>(null)
     internal val voiceReplyCaption = voiceReplyCaptionMutable.asStateFlow()
 
+    // Home page in-place Gemini glowing voice bar state (never leaves Home)
+    private val homeBarActiveMutable = MutableStateFlow(false)
+    internal val homeBarActive = homeBarActiveMutable.asStateFlow()
+    private val homeBarStatusMutable = MutableStateFlow<String?>(null)
+    internal val homeBarStatus = homeBarStatusMutable.asStateFlow()
+    private val homeBarTranscriptMutable = MutableStateFlow<String?>(null)
+    internal val homeBarTranscript = homeBarTranscriptMutable.asStateFlow()
+    private var homeVoiceJob: Job? = null
+    private var homeSilenceJob: Job? = null
+    private var homeTurn: AndroidPcmMicrophone.Turn? = null
+
     @Volatile private var foreground = false
     private val azMicrophone = AndroidPcmMicrophone(application) { foreground }
     private val azPlayback = AndroidPcmPlayback()
@@ -392,23 +403,220 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         mutable.update { it.copy(assistantText = null, assistantHint = null) }
     }
 
-    // --- Integrated Hold-to-Talk in AI Chat input box (Doubao ASR -> auto-send on release) ---
-    internal fun startHoldToTalk() {
-        if (!foreground || !hasMicrophonePermission() || holdActiveMutable.value ||
-            assistantTurn?.isActive == true || voiceState.value.isVoiceRunning()
-        ) return
-        if (state.value.voiceStt !in usableVoiceCredentials) {
-            mutable.update { it.copy(assistantHint = "请先在「我的 → 声音」配置豆包实时语音识别。") }
+    /** Immediately aborts ALL active TTS playback so the microphone never records speaker output. */
+    private fun stopAllPlaybackNow() {
+        autoSpeakJob?.cancel()
+        autoSpeakJob = null
+        voiceTestJob?.cancel()
+        voiceTestJob = null
+        if (voiceState.value.isVoiceRunning()) {
+            interruptVoice()
+        }
+    }
+
+    private suspend fun speakBlocking(text: String) {
+        val clean = text.trim().take(420)
+        if (clean.isEmpty() || state.value.voiceTts !in usableVoiceCredentials) return
+        var session: com.aqaraassistant.voice.PlaybackOutput.Session? = null
+        try {
+            session = azPlayback.open()
+            dynamicTts.synthesize(clean).collect { frame -> session.enqueue(frame) }
+            session.drain()
+        } catch (c: CancellationException) {
+            session?.abort()
+            throw c
+        } catch (_: Exception) {
+            session?.abort()
+        }
+    }
+
+    // --- Home Page In-Place Gemini Voice Bar (never leaves Home page!) ---
+    internal fun stopHomeVoiceBar() {
+        homeSilenceJob?.cancel()
+        homeSilenceJob = null
+        homeTurn?.finishInput()
+        homeTurn = null
+        homeVoiceJob?.cancel()
+        homeVoiceJob = null
+        stopAllPlaybackNow()
+        homeBarActiveMutable.value = false
+        homeBarStatusMutable.value = null
+        homeBarTranscriptMutable.value = null
+    }
+
+    internal fun tapHomeGeminiBar() {
+        if (!foreground) return
+        if (homeBarActiveMutable.value) {
+            stopHomeVoiceBar()
             return
         }
+        if (!hasMicrophonePermission() || state.value.voiceStt !in usableVoiceCredentials || state.value.textCredential() !in usableVoiceCredentials) {
+            homeBarStatusMutable.value = "请先在「我的」配置模型与语音识别并允许麦克风"
+            return
+        }
+        stopAllPlaybackNow()
+        cancelHoldToTalk()
+        homeBarActiveMutable.value = true
+        homeBarTranscriptMutable.value = null
+        homeBarStatusMutable.value = "怎么啦，需要我做什么？"
+        homeVoiceJob = viewModelScope.launch {
+            try {
+                // 1) Speak greeting first so mic opens ONLY after speaker finishes
+                speakBlocking("怎么啦，需要我做什么？")
+                delay(220L)
+                ensureActive()
+                // 2) Open mic and listen with auto-endpointing (1.4s silence after speech)
+                homeBarStatusMutable.value = "🎙 正在听你说…"
+                val turn = azMicrophone.newTurn()
+                homeTurn = turn
+                var latestInterim = ""
+                var finalText = ""
+                val asr = DoubaoRealtimeAsr { localSpeechKey(VOICE_STT) }
+                try {
+                    asr.recognize(turn.frames).collect { item ->
+                        when (item) {
+                            is Transcript.Interim -> {
+                                latestInterim = item.text
+                                homeBarTranscriptMutable.value = "🎙 ${item.text}"
+                                if (item.text.isNotBlank()) {
+                                    homeSilenceJob?.cancel()
+                                    homeSilenceJob = viewModelScope.launch {
+                                        delay(1400L)
+                                        homeTurn?.finishInput()
+                                    }
+                                }
+                            }
+                            is Transcript.Final -> {
+                                finalText = item.text
+                                homeBarTranscriptMutable.value = "🎙 ${item.text}"
+                            }
+                        }
+                    }
+                } finally {
+                    homeSilenceJob?.cancel()
+                    homeSilenceJob = null
+                    homeTurn = null
+                }
+                val heard = finalText.trim().ifBlank { latestInterim.trim() }
+                if (heard.isBlank()) {
+                    homeBarStatusMutable.value = null
+                    homeBarTranscriptMutable.value = null
+                    return@launch
+                }
+                // 3) Process via AI + MCP right on Home, then speak reply
+                homeBarStatusMutable.value = "✦ 正在处理…"
+                appendChat(V3ChatRole.User, heard)
+                val reply = executeLlmWithHomeTools(heard, forVoice = true)
+                    .trim().ifBlank { "好的，已完成。" }
+                appendChat(V3ChatRole.Assistant, reply)
+                homeBarTranscriptMutable.value = reply.take(60)
+                homeBarStatusMutable.value = "🔊 正在回复…"
+                speakBlocking(reply)
+                homeBarStatusMutable.value = null
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                homeBarStatusMutable.value = "语音处理未完成，请再试一次"
+            } finally {
+                homeBarActiveMutable.value = false
+                homeTurn = null
+            }
+        }
+    }
+
+    internal fun startHomeHoldToTalk() {
+        if (!foreground || !hasMicrophonePermission()) return
+        if (state.value.voiceStt !in usableVoiceCredentials || state.value.textCredential() !in usableVoiceCredentials) {
+            homeBarStatusMutable.value = "请先在「我的」配置模型与语音识别"
+            return
+        }
+        stopHomeVoiceBar()
+        cancelHoldToTalk()
+        homeBarActiveMutable.value = true
+        homeBarTranscriptMutable.value = null
+        homeBarStatusMutable.value = "🎙 正在听… 松手自动发送"
+        homeVoiceJob = viewModelScope.launch {
+            var latestInterim = ""
+            var finalText = ""
+            try {
+                // Wait 180ms after aborting playback so speaker audio never leaks into mic
+                delay(180L)
+                ensureActive()
+                val turn = azMicrophone.newTurn()
+                homeTurn = turn
+                val asr = DoubaoRealtimeAsr { localSpeechKey(VOICE_STT) }
+                asr.recognize(turn.frames).collect { item ->
+                    when (item) {
+                        is Transcript.Interim -> {
+                            latestInterim = item.text
+                            homeBarTranscriptMutable.value = "🎙 ${item.text}（松手发送）"
+                        }
+                        is Transcript.Final -> {
+                            finalText = item.text
+                            homeBarTranscriptMutable.value = "🎙 ${item.text}"
+                        }
+                    }
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                homeBarStatusMutable.value = "识别未完成，请重试"
+            } finally {
+                homeTurn = null
+                val recognized = finalText.trim().ifBlank { latestInterim.trim() }
+                if (recognized.isNotBlank() && foreground) {
+                    homeBarStatusMutable.value = "✦ 正在执行…"
+                    homeBarTranscriptMutable.value = recognized
+                    appendChat(V3ChatRole.User, recognized)
+                    val reply = try {
+                        executeLlmWithHomeTools(recognized, forVoice = true).trim().ifBlank { "好的，已完成。" }
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Exception) {
+                        "处理失败，请重试。"
+                    }
+                    appendChat(V3ChatRole.Assistant, reply)
+                    homeBarTranscriptMutable.value = reply.take(60)
+                    homeBarStatusMutable.value = "🔊 正在回复…"
+                    speakBlocking(reply)
+                    homeBarStatusMutable.value = null
+                } else {
+                    homeBarTranscriptMutable.value = null
+                }
+                homeBarActiveMutable.value = false
+            }
+        }
+    }
+
+    internal fun releaseHomeHoldToTalk() {
+        homeTurn?.finishInput()
+    }
+
+    // --- Integrated Hold-to-Talk in AI Chat input box (interrupts playback anytime, zero echo bleed) ---
+    internal fun startHoldToTalk() {
+        if (!foreground || !hasMicrophonePermission()) return
+        if (state.value.voiceStt !in usableVoiceCredentials) {
+            mutable.update { it.copy(assistantHint = "请先在「我的 → 模型配置」配置豆包实时语音识别。") }
+            return
+        }
+        // Interrupt any ongoing TTS playback or in-flight AI turn immediately!
+        stopAllPlaybackNow()
+        assistantTurn?.cancel()
+        assistantTurn = null
+        holdJob?.cancel()
+        holdTurn?.finishInput()
         holdActiveMutable.value = true
         holdTranscriptMutable.value = null
-        val turn = azMicrophone.newTurn()
-        holdTurn = turn
+        mutable.update { it.copy(assistantMode = V3AssistantMode.Idle, assistantHint = null) }
         holdJob = viewModelScope.launch {
             var latestInterim = ""
             var finalText = ""
             try {
+                // Wait 180ms after stopping AudioTrack so playback audio is never captured by the mic
+                delay(180L)
+                ensureActive()
+                val turn = azMicrophone.newTurn()
+                holdTurn = turn
                 val asr = DoubaoRealtimeAsr { localSpeechKey(VOICE_STT) }
                 asr.recognize(turn.frames).collect { item ->
                     when (item) {
@@ -452,6 +660,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onCleared() {
+        stopHomeVoiceBar()
         azVoice.interrupt()
         azPlayback.close()
         super.onCleared()
@@ -463,6 +672,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         voiceUserCaptionMutable.value = heard
         appendChat(V3ChatRole.User, heard)
         val reply = executeLlmWithHomeTools(heard, forVoice = true)
+            .trim()
+            .ifBlank { "好的，已经处理好了。" }
+            .take(450)
         voiceReplyCaptionMutable.value = reply
         appendChat(V3ChatRole.Assistant, reply)
         return VoiceResolution.Reply(reply)
@@ -918,7 +1130,13 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     }
                     historyMessages += LlmMessage.Assistant(buffer.toString().ifBlank { null }, proposals)
                     for (proposal in proposals) {
-                        val toolResult = executeSmartHomeTool(proposal)
+                        val toolResult = try {
+                            executeSmartHomeTool(proposal)
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (_: Exception) {
+                            "工具执行遇到参数异常，请重新说明你的指令。"
+                        }
                         historyMessages += LlmMessage.ToolResult(proposal.callId, toolResult)
                     }
                     return@repeat
@@ -1301,6 +1519,14 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     fun deleteAutomation(id: String) {
         aiAutomationsMutable.value = aiStore.deleteAutomation(id)
+    }
+
+    fun addMemoryTriple(subject: String, relation: String, target: String, category: String, detail: String) {
+        memoryTriplesMutable.value = memoryGraph.upsertTriple(subject, relation, target, category, detail)
+    }
+
+    fun updateMemoryTriple(id: String, subject: String, relation: String, target: String, category: String, detail: String) {
+        memoryTriplesMutable.value = memoryGraph.updateTriple(id, subject, relation, target, category, detail)
     }
 
     fun deleteMemoryTriple(id: String) {
@@ -2046,6 +2272,9 @@ class MainActivity : ComponentActivity() {
                 val aiAutomations by model.aiAutomations.collectAsState()
                 val aiSceneFeedback by model.aiSceneFeedback.collectAsState()
                 val memoryTriples by model.memoryTriples.collectAsState()
+                val homeBarActive by model.homeBarActive.collectAsState()
+                val homeBarStatus by model.homeBarStatus.collectAsState()
+                val homeBarTranscript by model.homeBarTranscript.collectAsState()
                 var destination by remember { mutableStateOf(V3Destination.Home) }
                 LaunchedEffect(assistVoiceLaunchCounter) {
                     if (assistVoiceLaunchCounter > 0) {
@@ -2200,6 +2429,8 @@ class MainActivity : ComponentActivity() {
                         onToggleAutoSpeak = model::setAutoSpeak,
                         onToggleAllowInterrupt = model::setAllowInterrupt,
                         onSelectThemeMode = model::setThemeMode,
+                        onAddMemoryTriple = model::addMemoryTriple,
+                        onUpdateMemoryTriple = model::updateMemoryTriple,
                         onDeleteMemoryTriple = model::deleteMemoryTriple,
                         onClearMemoryGraph = model::clearMemoryGraph,
                         onTestVoicePlayback = model::testVoicePlayback,
@@ -2305,20 +2536,23 @@ class MainActivity : ComponentActivity() {
                         onToggleDevice = { key, _ -> model.tapDeviceCard(key) },
                         onSelectDestination = navigate,
                         onOpenVoiceCall = {
-                            model.clearLight()
-                            openedDevice = null
-                            openedScenes = false
-                            destination = V3Destination.Assistant
-                            if (screen.voiceConfigured()) {
-                                if (microphoneGranted) model.enterVoiceCall(autoStart = true)
-                                else {
-                                    model.enterVoiceCall(autoStart = false)
-                                    permission.launch(Manifest.permission.RECORD_AUDIO)
-                                }
+                            if (!microphoneGranted) {
+                                permission.launch(Manifest.permission.RECORD_AUDIO)
                             } else {
-                                model.enterVoiceCall(autoStart = false)
+                                model.tapHomeGeminiBar()
                             }
                         },
+                        onStartHomeHoldToTalk = {
+                            if (!microphoneGranted) {
+                                permission.launch(Manifest.permission.RECORD_AUDIO)
+                            } else {
+                                model.startHomeHoldToTalk()
+                            }
+                        },
+                        onReleaseHomeHoldToTalk = model::releaseHomeHoldToTalk,
+                        homeVoiceActive = homeBarActive,
+                        homeVoiceStatus = homeBarStatus,
+                        homeVoiceTranscript = homeBarTranscript,
                         onOpenScenes = {
                             model.clearLight()
                             openedDevice = null

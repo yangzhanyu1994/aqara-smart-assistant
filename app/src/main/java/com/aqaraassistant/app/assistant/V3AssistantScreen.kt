@@ -304,11 +304,11 @@ private fun V3ChatSurface(
                         .pointerInput(Unit) {
                             awaitEachGesture {
                                 awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                val upEarly = withTimeoutOrNull(350L) {
+                                val upEarly = withTimeoutOrNull(320L) {
                                     waitForUpOrCancellation(PointerEventPass.Initial)
                                 }
                                 if (upEarly == null) {
-                                    // Held >= 350ms -> start Doubao hold-to-talk STT
+                                    // Held >= 320ms -> interrupt any ongoing TTS playback & start fresh Doubao STT
                                     keyboard?.hide()
                                     if (!voiceReady) {
                                         waitForUpOrCancellation(PointerEventPass.Initial)

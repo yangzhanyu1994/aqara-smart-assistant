@@ -165,6 +165,8 @@ fun V3SettingsScreen(
     onToggleAutoSpeak: (Boolean) -> Unit = {},
     onToggleAllowInterrupt: (Boolean) -> Unit = {},
     onSelectThemeMode: (ThemePreference) -> Unit = {},
+    onAddMemoryTriple: (String, String, String, String, String) -> Unit = { _, _, _, _, _ -> },
+    onUpdateMemoryTriple: (String, String, String, String, String, String) -> Unit = { _, _, _, _, _, _ -> },
     onDeleteMemoryTriple: (String) -> Unit = {},
     onClearMemoryGraph: () -> Unit = {},
     onTestVoicePlayback: (() -> Unit)? = null,
@@ -470,19 +472,13 @@ fun V3SettingsScreen(
 
                             Spacer(Modifier.height(4.dp))
                             SectionHeader("记忆偏好知识图谱（${uiState.memoryTriples.size} 条）", ready = true)
-                            if (uiState.memoryTriples.isEmpty()) {
-                                SettingRow("暂无偏好记忆", "AI 会在对话和场景配置中自动记住你的灯光、作息和房间偏好。")
-                            } else {
-                                for (triple in uiState.memoryTriples.take(12)) {
-                                    SettingRow(
-                                        triple.displayLine(),
-                                        "分类：${triple.category} · 点击删除此条记忆",
-                                    ) { onDeleteMemoryTriple(triple.id) }
-                                }
-                                SettingRow("清空全部偏好图谱", "仅清除本机记忆偏好，不影响设备凭据") {
-                                    onClearMemoryGraph()
-                                }
-                            }
+                            MemoryGraphSection(
+                                triples = uiState.memoryTriples,
+                                onAddTriple = onAddMemoryTriple,
+                                onUpdateTriple = onUpdateMemoryTriple,
+                                onDeleteTriple = onDeleteMemoryTriple,
+                                onClearAll = onClearMemoryGraph,
+                            )
 
                             Spacer(Modifier.height(4.dp))
                             SectionHeader("本地技能", ready = true)

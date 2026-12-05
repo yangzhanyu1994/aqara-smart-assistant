@@ -91,6 +91,34 @@ class MemoryGraphStore(context: Context) {
         return updated
     }
 
+    fun updateTriple(
+        id: String,
+        subject: String,
+        relation: String,
+        target: String,
+        category: String,
+        detail: String,
+    ): List<MemoryGraphTriple> {
+        val s = subject.trim().ifBlank { "用户" }.take(32)
+        val r = relation.trim().ifBlank { "偏好" }.take(24)
+        val t = target.trim().take(64)
+        if (t.isEmpty()) return triples()
+        val updated = triples().map { item ->
+            if (item.id == id) {
+                item.copy(
+                    subject = s,
+                    relation = r,
+                    target = t,
+                    category = category.trim().ifBlank { "偏好" }.take(16),
+                    detail = detail.trim().take(80),
+                    updatedAtMs = System.currentTimeMillis(),
+                )
+            } else item
+        }
+        saveTriples(updated)
+        return updated
+    }
+
     fun clearAll(): List<MemoryGraphTriple> {
         prefs.edit().remove(KEY_TRIPLES).apply()
         return emptyList()
