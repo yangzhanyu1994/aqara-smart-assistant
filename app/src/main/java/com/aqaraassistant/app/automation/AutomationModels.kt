@@ -16,6 +16,11 @@ enum class AutomationConstraintKind {
     WEEKDAY,
 }
 
+enum class AutomationConstraintLogic {
+    AND,
+    OR,
+}
+
 enum class AutomationActionKind {
     DEVICE_CONTROL,
     RUN_SCENE,
@@ -147,6 +152,7 @@ data class LocalAutomationRule(
     val enabled: Boolean = true,
     val trigger: AutomationTrigger,
     val constraints: List<AutomationConstraint> = emptyList(),
+    val constraintLogic: AutomationConstraintLogic = AutomationConstraintLogic.AND,
     val actions: List<AutomationAction>,
     val cooldownSeconds: Int = 60,
     val debounceMs: Long = 30_000L,

@@ -61,6 +61,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -190,30 +191,8 @@ fun V3HomeScreen(
                     .padding(start = 22.dp, end = 22.dp, top = 28.dp, bottom = 12.dp),
             ) {
                 val locationText = when (homeLocation) {
-                    HomeLocationChip.Locating -> stringResource(R.string.home_location_locating)
-                    HomeLocationChip.Unauthorized -> stringResource(R.string.home_location_unauthorized)
-                    HomeLocationChip.Unavailable -> null
-                    is HomeLocationChip.Ready -> homeLocation.label
-                }
-                if (locationText != null) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        Box(
-                            Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(palette.chipFill)
-                                .clickable(role = Role.Button, onClick = onHomeLocationClick)
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                        ) {
-                            Text(
-                                locationText,
-                                color = palette.secondaryText,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(6.dp))
+                    is HomeLocationChip.Ready -> homeLocation.label.takeIf { it.isNotBlank() }
+                    else -> null
                 }
                 V3Text(uiState.greeting, 30, 42)
                 val subtitle = if (home == null) {
@@ -221,7 +200,35 @@ fun V3HomeScreen(
                 } else {
                     home.onlineDeviceCount?.let { "${home.name} · ${it} 台设备在线" } ?: home.name
                 }
-                V3Text(subtitle, 13, 18, color = palette.secondaryText)
+                val subtitleStyle = androidx.compose.ui.text.TextStyle(
+                    color = palette.secondaryText,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        subtitle,
+                        modifier = Modifier.weight(1f),
+                        style = subtitleStyle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (locationText != null) {
+                        Text(
+                            locationText,
+                            modifier = Modifier
+                                .clickable(role = Role.Button, onClick = onHomeLocationClick),
+                            style = subtitleStyle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.End,
+                        )
+                    }
+                }
                 if (updateBannerVersion != null) {
                     Spacer(Modifier.height(10.dp))
                     HomeUpdateBanner(
@@ -328,32 +335,21 @@ fun V3HomeScreen(
                     .navigationBarsPadding()
                     .imePadding(),
                 centerContent = {
-                    V3Text("✦", 20, 24, color = if (homeVoiceActive) Color(0xFF4EEBFF) else Color(0xFF60A5FA))
+                    FlowVoiceInputLeadingStar(homeVoiceActive)
                     val primary = homeVoiceTranscript?.takeIf { it.isNotBlank() }
                         ?: homeVoiceStatus?.takeIf { it.isNotBlank() }
                     if (homeVoiceActive && !primary.isNullOrBlank()) {
-                        Column(Modifier.weight(1f)) {
-                            V3Text(primary, 14, 20, color = palette.onGlass, maxLines = 2)
-                            V3Text(
-                                stringResource(R.string.home_voice_active),
-                                11, 15,
-                                color = Color(0xFF38BDF8),
-                                maxLines = 1,
-                            )
-                        }
+                        FlowVoiceInputIdleHint(
+                            hint = stringResource(R.string.home_voice_active),
+                            hintColor = Color(0xFF38BDF8),
+                            subtitle = primary,
+                            subtitleColor = palette.onGlass,
+                        )
                     } else {
-                        Column(
-                            Modifier.weight(1f),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                        ) {
-                            V3Text(
-                                stringResource(R.string.input_hold_to_talk),
-                                12, 16,
-                                color = palette.secondaryText,
-                                maxLines = 1,
-                            )
-                        }
+                        FlowVoiceInputIdleHint(
+                            hint = stringResource(R.string.input_hold_to_talk),
+                            hintColor = palette.secondaryText,
+                        )
                     }
                 },
             )
@@ -696,15 +692,24 @@ private fun HomeEntry(
     semanticsLabel: String? = null,
     onClick: () -> Unit,
 ) {
-    Row(
+    Box(
         Modifier.fillMaxWidth().heightIn(min = 64.dp).homeGlass(26.dp, highContrast)
             .then(if (semanticsLabel != null) Modifier.semantics { contentDescription = semanticsLabel } else Modifier)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(start = 20.dp, end = 22.dp, top = 12.dp, bottom = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(horizontal = 22.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        V3Text(label, 18, 25, Modifier.weight(1f))
-        V3Text("›", 24, 30)
+        Text(
+            label,
+            modifier = Modifier.fillMaxWidth().padding(end = 28.dp),
+            color = LocalV3Glass.current.onGlass,
+            fontSize = 18.sp,
+            lineHeight = 25.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+        )
+        Text("›", fontSize = 24.sp, lineHeight = 30.sp, modifier = Modifier.align(Alignment.CenterEnd))
     }
 }
 

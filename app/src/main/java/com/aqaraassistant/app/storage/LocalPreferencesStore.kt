@@ -211,6 +211,11 @@ class LocalPreferencesStore(context: Context) {
     fun cachedHomeLocation(): String? =
         prefs.getString(KEY_HOME_LOC_LABEL, null)?.takeIf { it.isNotBlank() }
 
+    fun cachedHomeCoordinates(): Pair<Double, Double>? {
+        if (!prefs.contains(KEY_HOME_LOC_LAT) || !prefs.contains(KEY_HOME_LOC_LON)) return null
+        return prefs.getFloat(KEY_HOME_LOC_LAT, 0f).toDouble() to prefs.getFloat(KEY_HOME_LOC_LON, 0f).toDouble()
+    }
+
     fun saveHomeLocationCache(label: String, lat: Double, lon: Double) {
         prefs.edit()
             .putString(KEY_HOME_LOC_LABEL, label.take(64))

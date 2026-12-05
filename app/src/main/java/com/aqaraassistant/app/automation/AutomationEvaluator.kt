@@ -24,28 +24,35 @@ object AutomationEvaluator {
         }
 
     fun constraintsMet(rule: LocalAutomationRule, now: ZonedDateTime = ZonedDateTime.now()): Boolean {
-        for (c in rule.constraints) {
-            when (c.kind) {
-                AutomationConstraintKind.WEEKDAY -> {
-                    val required = c.weekday?.weekdays ?: continue
-                    if (required.isNotEmpty() && weekdayIso(now.toLocalDate()) !in required) return false
-                }
-                AutomationConstraintKind.TIME_WINDOW -> {
-                    val tw = c.timeWindow ?: continue
-                    val t = now.toLocalTime()
-                    val start = LocalTime.of(tw.startHour.coerceIn(0, 23), tw.startMinute.coerceIn(0, 59))
-                    val end = LocalTime.of(tw.endHour.coerceIn(0, 23), tw.endMinute.coerceIn(0, 59))
-                    if (start <= end) {
-                        if (t.isBefore(start) || t.isAfter(end)) return false
-                    } else {
-                        // crosses midnight
-                        if (t.isAfter(end) && t.isBefore(start)) return false
-                    }
-                }
-            }
+        if (rule.constraints.isEmpty()) return true
+        val results = rule.constraints.map { constraintSatisfied(it, now) }
+        return when (rule.constraintLogic) {
+            AutomationConstraintLogic.AND -> results.all { it }
+            AutomationConstraintLogic.OR -> results.any { it }
         }
-        return true
     }
+
+    fun constraintSatisfied(c: AutomationConstraint, now: ZonedDateTime): Boolean = when (c.kind) {
+        AutomationConstraintKind.WEEKDAY -> {
+            val required = c.weekday?.weekdays ?: return true
+            required.isEmpty() || weekdayIso(now.toLocalDate()) in required
+        }
+        AutomationConstraintKind.TIME_WINDOW -> {
+            val tw = c.timeWindow ?: return true
+            timeWithinWindow(
+                now.toLocalTime(),
+                LocalTime.of(tw.startHour.coerceIn(0, 23), tw.startMinute.coerceIn(0, 59)),
+                LocalTime.of(tw.endHour.coerceIn(0, 23), tw.endMinute.coerceIn(0, 59)),
+            )
+        }
+    }
+
+    fun timeWithinWindow(t: LocalTime, start: LocalTime, end: LocalTime): Boolean =
+        if (start <= end) {
+            !t.isBefore(start) && !t.isAfter(end)
+        } else {
+            !t.isAfter(end) || !t.isBefore(start)
+        }
 
     fun timeTriggerMatches(
         trigger: AutomationTimeTrigger,

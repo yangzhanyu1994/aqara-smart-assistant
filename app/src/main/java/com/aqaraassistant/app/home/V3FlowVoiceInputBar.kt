@@ -17,17 +17,22 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
@@ -37,6 +42,13 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
@@ -62,6 +74,13 @@ import com.aqaraassistant.designsystem.V3Orb
 import com.aqaraassistant.designsystem.V3OrbExpression
 import com.aqaraassistant.designsystem.V3OrbMode
 import kotlinx.coroutines.withTimeoutOrNull
+
+/** Trailing phone/orb control — row height anchor for home + chat bars. */
+private val FlowBarTrailingSize = 42.dp
+/** Vertical inset inside the aurora shell (≈6dp × 2 + 42dp ≈ 54dp compact). */
+private val FlowBarVerticalPad = 6.dp
+private val FlowBarCompactMinHeight = FlowBarTrailingSize + FlowBarVerticalPad * 2
+private val FlowBarCapsuleRadius = 28.dp
 
 /** Home bottom bar: show work orb only while inline assist is active. */
 fun homeFlowTrailingOrb(active: Boolean, statusLine: String?): V3OrbExpression? {
@@ -123,7 +142,7 @@ fun V3FlowVoiceInputBar(
             }
         }
     }
-    val shape = RoundedCornerShape(28.dp)
+    val shape = RoundedCornerShape(FlowBarCapsuleRadius)
     val auroraColorInts = remember {
         intArrayOf(
             0xFF4285F4.toInt(),
@@ -139,13 +158,13 @@ fun V3FlowVoiceInputBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 66.dp)
-            .shadow(if (active) 16.dp else 8.dp, shape, ambientColor = Color(0x554285F4), spotColor = Color(0x669B72CB))
+            .heightIn(min = FlowBarCompactMinHeight)
+            .shadow(if (active) 12.dp else 6.dp, shape, ambientColor = Color(0x554285F4), spotColor = Color(0x669B72CB))
             .clip(shape)
             .background(if (highContrast) V3Glass.ContrastFill else palette.cardFill)
             .drawWithContent {
                 drawContent()
-                val cornerPx = 28.dp.toPx()
+                val cornerPx = minOf(size.height / 2f, FlowBarCapsuleRadius.toPx())
                 val strokePx = (if (active) 2.8.dp else 1.6.dp).toPx()
                 val glowPx = (if (active) 6.5.dp else 3.5.dp).toPx()
                 val shader = android.graphics.SweepGradient(center.x, center.y, auroraColorInts, null)
@@ -187,12 +206,12 @@ fun V3FlowVoiceInputBar(
                     }
                 }
             }
-            .padding(start = 18.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+            .padding(start = 14.dp, end = 8.dp, top = FlowBarVerticalPad, bottom = FlowBarVerticalPad),
     ) {
         Row(
-            Modifier.fillMaxWidth(),
+            Modifier.fillMaxWidth().heightIn(min = FlowBarTrailingSize),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             centerContent()
             alternateTrailing?.invoke()
@@ -204,6 +223,118 @@ fun V3FlowVoiceInputBar(
                 )
             }
         }
+    }
+}
+
+/** Leading ✦ marker shared by home and chat idle bars (no background layer). */
+@Composable
+fun FlowVoiceInputLeadingStar(active: Boolean) {
+    Text(
+        "✦",
+        fontSize = 17.sp,
+        lineHeight = 20.sp,
+        color = if (active) Color(0xFF4EEBFF) else Color(0xFF60A5FA),
+    )
+}
+
+/**
+ * Home / hold-to-talk idle hint in the bar center. Uses a plain [Box], not Material [TextField],
+ * so no DecorationBox surface strip appears under the hint on device.
+ */
+@Composable
+fun RowScope.FlowVoiceInputIdleHint(
+    hint: String,
+    hintColor: Color,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    subtitleColor: Color = Color(0xFF38BDF8),
+) {
+    Box(
+        modifier.weight(1f).then(modifier),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (subtitle.isNullOrBlank()) {
+            Text(
+                hint,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                color = hintColor,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+            )
+        } else {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    subtitle,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    color = subtitleColor,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                )
+                Text(
+                    hint,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    color = hintColor,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Chat text entry without Material3 [androidx.compose.material3.TextField].
+ * Root cause of the device “black bar”: TextField's DecorationBox keeps a themed container
+ * min-height even when [androidx.compose.material3.TextFieldDefaults.colors] container is Transparent.
+ */
+@Composable
+fun RowScope.FlowVoiceInputChatField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    hint: String,
+    textColor: Color,
+    hintColor: Color,
+    cursorColor: Color,
+    onSend: () -> Unit,
+    modifier: Modifier = Modifier,
+    focusRequester: FocusRequester? = null,
+) {
+    Box(
+        modifier = modifier
+            .weight(1f)
+            .heightIn(min = 20.dp, max = 96.dp)
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
+        contentAlignment = if (value.isBlank()) Alignment.Center else Alignment.CenterStart,
+    ) {
+        if (value.isBlank()) {
+            Text(
+                hint,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                color = hintColor,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = Modifier.fillMaxWidth(),
+            textStyle = TextStyle(
+                color = textColor,
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+                textAlign = if (value.isBlank()) TextAlign.Center else TextAlign.Start,
+            ),
+            cursorBrush = SolidColor(cursorColor),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+            keyboardActions = KeyboardActions(onSend = { onSend() }),
+            maxLines = 4,
+            singleLine = false,
+        )
     }
 }
 
@@ -220,7 +351,7 @@ private fun FlowInputPhoneOrOrbSlot(
     val showOrb = orbExpression != null
     Box(
         Modifier
-            .size(38.dp)
+            .size(FlowBarTrailingSize)
             .clip(CircleShape)
             .background(
                 if (showOrb) badgeBrush
@@ -254,13 +385,13 @@ private fun FlowInputPhoneOrOrbSlot(
                     imageVector = Icons.Filled.Phone,
                     contentDescription = null,
                     tint = if (phoneEnabled) Color.White else Color(0x88FFFFFF),
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(19.dp),
                 )
             } else {
                 V3Orb(
                     mode = V3OrbMode.Animated,
                     expression = expr,
-                    size = 32.dp,
+                    size = 36.dp,
                 )
             }
         }

@@ -154,7 +154,6 @@ object AppPermissionStatus {
         AppPermissionRow(AppPermissionKind.InstallPackages, canRequestPackageInstalls(context)),
         AppPermissionRow(AppPermissionKind.ExactAlarm, canScheduleExactAlarms(context)),
         AppPermissionRow(AppPermissionKind.BatteryOptimization, isIgnoringBatteryOptimizations(context)),
-        AppPermissionRow(AppPermissionKind.AutostartGuide, autostartAssumedConfigured()),
     )
 
     fun settingsIntent(context: Context, kind: AppPermissionKind): Intent = when (kind) {

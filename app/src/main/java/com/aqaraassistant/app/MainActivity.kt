@@ -258,6 +258,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     internal val phoneAutoDraft = phoneAutoDraftMutable.asStateFlow()
     private val sensorAutoDraftMutable = MutableStateFlow<AutomationAiDraft?>(null)
     internal val sensorAutoDraft = sensorAutoDraftMutable.asStateFlow()
+    private val manualAutomationEditorMutable = MutableStateFlow<com.aqaraassistant.app.home.ManualAutomationEditorState?>(null)
+    internal val manualAutomationEditor = manualAutomationEditorMutable.asStateFlow()
     private val phoneAutoBusyMutable = MutableStateFlow(false)
     internal val phoneAutoBusy = phoneAutoBusyMutable.asStateFlow()
     private val sensorAutoBusyMutable = MutableStateFlow(false)
@@ -267,13 +269,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private val aiSceneBusyMutable = MutableStateFlow(false)
     internal val aiSceneBusy = aiSceneBusyMutable.asStateFlow()
     private val homeLocationResolver by lazy {
-        HomeLocationResolver(
-            getApplication(),
-            prefs,
-        ) {
-            val stored = secrets.load(PermissionRequestHelper.AMAP_SECRET_KEY)
-            (stored as? ProviderSecretStore.ReadResult.Available)?.value
-        }
+        HomeLocationResolver(getApplication(), prefs)
     }
     private val homeLocationMutable = MutableStateFlow<HomeLocationChip>(HomeLocationChip.Locating)
     internal val homeLocation = homeLocationMutable.asStateFlow()
@@ -951,12 +947,22 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             if (customScenes.isNotBlank()) append("AI 自定义场景：$customScenes。")
             if (automations.isNotBlank()) append("AI 定时自动化：$automations。")
             if (memorySummary.isNotBlank()) append("用户个人偏好知识图谱：$memorySummary。")
-            append("支持口语化模糊理解：用户无需说出完整的设备或场景全称（例如说“客厅灯”、“床下那个灯带”、“H1”、“把灯调暖一点/暗一点/亮一点”），请根据上方设备列表主动推断最匹配的设备或房间直接调用工具，不要反问或拒绝；若说“暖一点→3000K，冷一点→5500K，暗一点→30%，亮一点→90%”。当用户说“设置XX模式/场景”时请调用 create_ai_scene；当用户说定时/闹钟/延迟任务时请调用 create_automation；当用户提到生活习惯或灯光偏好时请调用 save_memory_fact 记住。控灯时拿到真实核实结果后再告知用户，如未成功必须如实说明。")
+            append("支持口语化模糊理解：用户无需说出完整的设备或场景全称（例如说“客厅灯”、“床下那个灯带”、“H1”、“把灯调暖一点/暗一点/亮一点”），请根据上方设备列表主动推断最匹配的设备或房间直接调用工具，不要反问或拒绝；若说“暖一点→3000K，冷一点→5500K，暗一点→30%，亮一点→90%”。当用户说“设置XX模式/场景”时请调用 create_ai_scene；当用户说定时/闹钟/延迟任务时请调用 create_automation；当用户提到生活习惯或灯光偏好时请调用 save_memory_fact 记住。")
+            append("地理围栏、蓝牙/WiFi 到场、传感器与时间等手机端自动化请在本 App 内通过 propose_local_automation 或「记忆偏好/场景/自动化」手动创建与试跑，不要引导用户去 Aqara App 配置地理围栏。需要当前城市或区域时请调用 get_current_location。")
+            append("控灯时拿到真实核实结果后再告知用户，如未成功必须如实说明。")
         }
     }
 
     private fun smartHomeToolDefinitions(): List<LlmToolDefinition> {
         val commonTools = listOf(
+            LlmToolDefinition(
+                name = "get_current_location",
+                description = "获取手机当前大致位置（城市/区县文字）。无定位权限时提示用户在本 App「我的」→「权限」开启定位。",
+                inputSchema = buildJsonObject {
+                    put("type", "object")
+                    putJsonObject("properties") {}
+                },
+            ),
             LlmToolDefinition(
                 name = "create_ai_scene",
                 description = "一句话创建并保存 AI 自定义智能场景（如会客模式：客厅所有灯光色温4500K、亮度80），后续可在场景页一键执行或语音触发",
@@ -1176,6 +1182,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         val args = proposal.arguments
         return when (proposal.name) {
             "list_home_devices" -> buildHomeContextPrompt()
+            "get_current_location" -> formatCurrentLocationForLlm(force = true)
             "save_memory_fact" -> {
                 val s = (args["subject"] as? JsonPrimitive)?.content?.trim().orEmpty().ifBlank { "用户" }
                 val r = (args["relation"] as? JsonPrimitive)?.content?.trim().orEmpty().ifBlank { "偏好" }
@@ -1929,6 +1936,51 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         sensorAutoDraftMutable,
         sensorAutoBusyMutable,
     )
+
+    fun openManualPhoneAutomationEditor() {
+        manualAutomationEditorMutable.value = com.aqaraassistant.app.home.ManualAutomationEditorState(
+            com.aqaraassistant.app.home.ManualAutomationEditorMode.Phone,
+        )
+    }
+
+    fun openManualSensorAutomationEditor() {
+        manualAutomationEditorMutable.value = com.aqaraassistant.app.home.ManualAutomationEditorState(
+            com.aqaraassistant.app.home.ManualAutomationEditorMode.Sensor,
+        )
+    }
+
+    fun editLocalAutomation(rule: LocalAutomationRule) {
+        val mode = if (rule.trigger.kind == AutomationTriggerKind.AQARA_SENSOR) {
+            com.aqaraassistant.app.home.ManualAutomationEditorMode.Sensor
+        } else {
+            com.aqaraassistant.app.home.ManualAutomationEditorMode.Phone
+        }
+        manualAutomationEditorMutable.value = com.aqaraassistant.app.home.ManualAutomationEditorState(mode, rule)
+    }
+
+    fun dismissManualAutomationEditor() {
+        manualAutomationEditorMutable.value = null
+    }
+
+    fun saveManualAutomationRule(rule: LocalAutomationRule) {
+        val prev = localAutomationStore.rules().firstOrNull { it.id == rule.id }
+        val toSave = if (prev != null) {
+            rule.copy(lastTriggeredAtMs = prev.lastTriggeredAtMs, lastSensorSnapshot = prev.lastSensorSnapshot)
+        } else rule
+        localAutomationsMutable.value = localAutomationStore.upsert(toSave)
+        manualAutomationEditorMutable.value = null
+        AutomationBootstrap.sync(getApplication())
+        aiSceneFeedbackMutable.value = "已保存自动化「${rule.name}」"
+    }
+
+    fun trialManualAutomationRule(rule: LocalAutomationRule) {
+        viewModelScope.launch {
+            val res = executeLocalAutomationRule(rule)
+            aiSceneFeedbackMutable.value = "试跑「${rule.name}」：$res"
+        }
+    }
+
+    fun defaultGeofenceCoordinates(): Pair<Double, Double>? = prefs.cachedHomeCoordinates()
 
     fun generateAiSceneFromText(text: String) {
         if (text.isBlank() || aiSceneBusyMutable.value) return
@@ -2843,6 +2895,21 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         launch(perms)
     }
 
+    private suspend fun formatCurrentLocationForLlm(force: Boolean): String {
+        val chip = withContext(Dispatchers.IO) { homeLocationResolver.resolve(force) }
+        homeLocationMutable.value = chip
+        return when (chip) {
+            HomeLocationChip.Unauthorized ->
+                "尚未授予定位权限。请在本 App「我的」→「权限与授权」中开启定位（精确或粗略位置）。"
+            HomeLocationChip.Unavailable ->
+                "暂时无法解析当前位置。请确认系统定位服务已开启后重试。"
+            HomeLocationChip.Locating -> "正在定位，请稍后再问一次。"
+            is HomeLocationChip.Ready ->
+                if (chip.label.isBlank()) "已定位，但暂无城市/区县描述。"
+                else "当前大致位置：${chip.label}"
+        }
+    }
+
     fun refreshHomeLocation(force: Boolean = false) {
         if (!foreground) return
         viewModelScope.launch {
@@ -3495,7 +3562,9 @@ class MainActivity : ComponentActivity() {
                 val aiScenes by model.aiScenes.collectAsState()
                 val aiAutomations by model.aiAutomations.collectAsState()
                 val aiSceneFeedback by model.aiSceneFeedback.collectAsState()
+                val manualAutomationEditor by model.manualAutomationEditor.collectAsState()
                 val memoryTriples by model.memoryTriples.collectAsState()
+                val geofenceDefaults = remember { model.defaultGeofenceCoordinates() }
                 val proactiveRecs by model.proactiveCards.collectAsState()
                 val homeBarActive by model.homeBarActive.collectAsState()
                 val homeBarStatus by model.homeBarStatus.collectAsState()
@@ -3656,6 +3725,15 @@ class MainActivity : ComponentActivity() {
                         onDismissSensorAutoDraft = model::dismissSensorAutoDraft,
                         onConfirmSensorAutoDraft = model::confirmSensorAutoDraft,
                         onGenerateSensorAutomation = model::generateSensorAutomationFromText,
+                        onManualCreatePhoneAutomation = model::openManualPhoneAutomationEditor,
+                        onManualCreateSensorAutomation = model::openManualSensorAutomationEditor,
+                        manualAutomationEditor = manualAutomationEditor,
+                        onDismissManualAutomationEditor = model::dismissManualAutomationEditor,
+                        onSaveManualAutomationRule = model::saveManualAutomationRule,
+                        onTrialManualAutomationRule = model::trialManualAutomationRule,
+                        onEditLocalAutomation = model::editLocalAutomation,
+                        defaultGeofenceLat = geofenceDefaults?.first,
+                        defaultGeofenceLon = geofenceDefaults?.second,
                     )
                     destination == V3Destination.Profile -> V3SettingsScreen(
                         uiState = V3SettingsUiState(

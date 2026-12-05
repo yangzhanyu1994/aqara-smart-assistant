@@ -21,6 +21,7 @@ object AutomationJsonCodec {
         put("enabled", rule.enabled)
         put("trigger", encodeTrigger(rule.trigger))
         put("constraints", buildJsonArray { rule.constraints.forEach { add(encodeConstraint(it)) } })
+        put("constraintLogic", rule.constraintLogic.name)
         put("actions", buildJsonArray { rule.actions.forEach { add(encodeAction(it)) } })
         put("cooldownSeconds", rule.cooldownSeconds)
         put("debounceMs", rule.debounceMs)
@@ -37,12 +38,15 @@ object AutomationJsonCodec {
         if (actions.isEmpty()) return null
         val constraints = (obj["constraints"] as? JsonArray).orEmpty()
             .mapNotNull { decodeConstraint(it as? JsonObject ?: return@mapNotNull null) }
+        val logicRaw = (obj["constraintLogic"] as? JsonPrimitive)?.content.orEmpty()
+        val constraintLogic = runCatching { AutomationConstraintLogic.valueOf(logicRaw) }.getOrDefault(AutomationConstraintLogic.AND)
         return LocalAutomationRule(
             id = id,
             name = name,
             enabled = (obj["enabled"] as? JsonPrimitive)?.booleanOrNull ?: true,
             trigger = trigger,
             constraints = constraints,
+            constraintLogic = constraintLogic,
             actions = actions,
             cooldownSeconds = ((obj["cooldownSeconds"] as? JsonPrimitive)?.intOrNull ?: 60).coerceIn(0, 86_400),
             debounceMs = ((obj["debounceMs"] as? JsonPrimitive)?.longOrNull ?: 30_000L).coerceIn(0L, 600_000L),

@@ -228,8 +228,6 @@ fun V3SettingsScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val permSnapshot = permRefreshTick + permissionRefreshSeed
-    var amapKeyEditor by remember { mutableStateOf(false) }
-    var amapKeyInput by remember { mutableStateOf("") }
     val skillScope = rememberCoroutineScope()
     val skillPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && !skillImporting) {
@@ -499,12 +497,6 @@ fun V3SettingsScreen(
                                 ready = permReady,
                                 state = fold,
                             ) {
-                                SettingRow(
-                                    stringResource(R.string.settings_amap_key),
-                                    if (uiState.amapWebKeyConfigured) stringResource(R.string.settings_status_configured)
-                                    else stringResource(R.string.settings_status_not_configured),
-                                    ready = uiState.amapWebKeyConfigured,
-                                ) { amapKeyEditor = true }
                                 for (row in permRows) {
                                     val label = when (row.kind) {
                                         AppPermissionKind.DefaultAssistant -> stringResource(R.string.perm_default_assistant)
@@ -864,37 +856,6 @@ fun V3SettingsScreen(
         )
     }
 
-    if (amapKeyEditor) {
-        AlertDialog(
-            onDismissRequest = { amapKeyEditor = false },
-            title = { Text(stringResource(R.string.settings_amap_key)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(stringResource(R.string.settings_amap_key_hint))
-                    OutlinedTextField(
-                        value = amapKeyInput,
-                        onValueChange = { amapKeyInput = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        visualTransformation = PasswordVisualTransformation(),
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    onSaveAmapWebKey(amapKeyInput)
-                    amapKeyInput = ""
-                    amapKeyEditor = false
-                }) { Text(stringResource(R.string.action_save_local)) }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    onRemoveAmapWebKey()
-                    amapKeyInput = ""
-                    amapKeyEditor = false
-                }) { Text(stringResource(R.string.action_remove)) }
-            },
-        )
-    }
 }
 
 @Composable
