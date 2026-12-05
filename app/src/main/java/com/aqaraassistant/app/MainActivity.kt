@@ -15,12 +15,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -49,10 +52,8 @@ import com.aqaraassistant.app.home.V3HomeRoom
 import com.aqaraassistant.app.home.V3HomeScreen
 import com.aqaraassistant.app.home.V3HomeSummary
 import com.aqaraassistant.app.home.V3HomeUiState
-import com.aqaraassistant.app.home.V3LightConfirmation
 import com.aqaraassistant.app.home.V3LightPowerPanel
 import com.aqaraassistant.app.home.V3LightPowerUi
-import com.aqaraassistant.app.home.V3LightTarget
 import com.aqaraassistant.app.home.V3SceneItem
 import com.aqaraassistant.app.home.V3SceneScreen
 import com.aqaraassistant.app.home.V3SceneUiState
@@ -67,13 +68,16 @@ import com.aqaraassistant.app.settings.V3SettingsScreen
 import com.aqaraassistant.app.settings.V3SettingsUiState
 import com.aqaraassistant.app.storage.HiddenDeviceRecord
 import com.aqaraassistant.app.storage.LocalPreferencesStore
+import com.aqaraassistant.app.storage.ThemePreference
 import com.aqaraassistant.app.storage.VoicePreferences
 import com.aqaraassistant.app.voice.AndroidPcmMicrophone
 import com.aqaraassistant.app.voice.AndroidPcmPlayback
 import com.aqaraassistant.app.voice.VoiceStartDecision
 import com.aqaraassistant.app.voice.decideVoiceStart
 import com.aqaraassistant.app.voice.voiceStatusForDisplay
+import com.aqaraassistant.designsystem.LocalV3Glass
 import com.aqaraassistant.designsystem.V3Destination
+import com.aqaraassistant.designsystem.V3GlassPalette
 import com.aqaraassistant.llm.DeepSeekGateway
 import com.aqaraassistant.llm.GeminiTextGateway
 import com.aqaraassistant.llm.LlmEvent
@@ -97,7 +101,6 @@ import com.aqaraassistant.voice.VoiceState
 import host.LocalExecutionAttempt
 import host.LocalExecutionHistory
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -108,7 +111,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -117,19 +119,14 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import mcp.AqaraCatalogHome
 import mcp.AqaraCatalogId
-import mcp.AqaraCatalogLight
 import mcp.AqaraCatalogProblem
 import mcp.AqaraCatalogResult
 import mcp.AqaraCatalogScene
 import mcp.AqaraCatalogSnapshot
+import mcp.AqaraDeviceController
+import mcp.AqaraDeviceEndpoint
+import mcp.AqaraDeviceStatus
 import mcp.AqaraHomeCatalog
-import mcp.AqaraLightChange
-import mcp.AqaraLightDiscovery
-import mcp.AqaraLightEndpoint
-import mcp.AqaraLightFullReading
-import mcp.AqaraLightFullState
-import mcp.AqaraLightPowerController
-import mcp.AqaraLightProblem
 import mcp.AqaraMcp
 import mcp.AqaraPower
 import mcp.AqaraSceneCatalogResult
@@ -175,11 +172,13 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private var latestSnapshot: AqaraCatalogSnapshot? = null
     private var syncedScenes: List<AqaraCatalogScene> = emptyList()
     private val sceneById = mutableMapOf<String, AqaraCatalogScene>()
-    private val lightStatesByKey = mutableMapOf<String, AqaraLightFullState>()
+    private var deviceBindings = emptyMap<String, DeviceBinding>()
+    private val endpointIdByKey = mutableMapOf<String, String>()
+    private val deviceStatusesByKey = mutableMapOf<String, AqaraDeviceStatus>()
     private val busyKeys = mutableSetOf<String>()
 
     private var refresh: Job? = null
-    private var lightSyncJob: Job? = null
+    private var deviceSyncJob: Job? = null
     private var sceneProbeJob: Job? = null
     private var sceneRunJob: Job? = null
     private var sceneProbeEpoch = 0L
@@ -190,20 +189,21 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private var deepSeekChange: Job? = null
     private var geminiChange: Job? = null
     private var assistantTurn: Job? = null
+    private var autoSpeakJob: Job? = null
     private var voiceTestJob: Job? = null
+    private var silenceAutoSubmitJob: Job? = null
     private val voiceChanges = mutableMapOf<String, Job>()
 
     private val lightMutable = MutableStateFlow<V3LightPowerUi?>(null)
     internal val lightState = lightMutable.asStateFlow()
     private val historyMutable = MutableStateFlow(LocalExecutionHistory())
     internal val executionHistory = historyMutable.asStateFlow()
-    private var lightTargets = emptyMap<String, LightBinding>()
 
     private val chatIdGen = AtomicLong(1L)
     private val chatMutable = MutableStateFlow<List<V3ChatMessage>>(emptyList())
     internal val chatMessages = chatMutable.asStateFlow()
 
-    // Hold-to-talk STT state for chat input bar
+    // Hold-to-talk STT state for integrated chat input box
     private val holdActiveMutable = MutableStateFlow(false)
     internal val holdToTalkActive = holdActiveMutable.asStateFlow()
     private val holdTranscriptMutable = MutableStateFlow<String?>(null)
@@ -211,9 +211,11 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private var holdTurn: AndroidPcmMicrophone.Turn? = null
     private var holdJob: Job? = null
 
-    // Continuous Voice Call state
+    // Continuous bidirectional Voice Call state
     private val voiceCallActiveMutable = MutableStateFlow(false)
     internal val voiceCallMode = voiceCallActiveMutable.asStateFlow()
+    private val voiceUserCaptionMutable = MutableStateFlow<String?>(null)
+    internal val voiceUserCaption = voiceUserCaptionMutable.asStateFlow()
     private val voiceReplyCaptionMutable = MutableStateFlow<String?>(null)
     internal val voiceReplyCaption = voiceReplyCaptionMutable.asStateFlow()
 
@@ -246,24 +248,21 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     internal val voicePreparing = preparingVoice.asStateFlow()
     private var lightJob: Job? = null
     private var writeJob: Job? = null
-    private var session: LightSession? = null
 
-    private data class LightBinding(
+    private data class DeviceBinding(
+        val key: String,
         val stableId: String,
-        val target: V3LightTarget,
-        val light: AqaraCatalogLight,
-        val homeIds: Set<AqaraCatalogId>,
-        val uniqueSpokenAlias: Boolean,
+        val catalogId: AqaraCatalogId,
+        val deviceName: String,
+        val endpointName: String,
+        val deviceType: String,
+        val roomName: String,
+        val kind: V3HomeDeviceKind,
+        val switchable: Boolean,
+        val isLight: Boolean,
     ) {
-        override fun toString() = "LightBinding(redacted)"
+        override fun toString() = "DeviceBinding(redacted)"
     }
-
-    private class LightSession(
-        val controller: AqaraLightPowerController,
-        val endpoint: AqaraLightEndpoint,
-        val basis: V3LightConfirmation,
-        val binding: LightBinding,
-    )
 
     fun setForeground(active: Boolean) {
         foreground = active
@@ -296,6 +295,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     internal fun enterVoiceCall(autoStart: Boolean = true) {
         cancelHoldToTalk()
         voiceCallActiveMutable.value = true
+        voiceUserCaptionMutable.value = null
         voiceReplyCaptionMutable.value = null
         if (autoStart && hasMicrophonePermission() && state.value.voiceConfigured()) {
             startVoice(confirmed = true)
@@ -303,7 +303,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     internal fun exitVoiceCall() {
+        silenceAutoSubmitJob?.cancel()
+        silenceAutoSubmitJob = null
         voiceCallActiveMutable.value = false
+        voiceUserCaptionMutable.value = null
         voiceReplyCaptionMutable.value = null
         interruptVoice()
         showVoice.value = false
@@ -341,6 +344,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     internal fun finishOrInterruptVoice() {
+        silenceAutoSubmitJob?.cancel()
+        silenceAutoSubmitJob = null
         if (voiceState.value is VoiceState.Listening && !micFinished.value) {
             micFinished.value = true
             micTurn?.finishInput()
@@ -350,6 +355,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     internal fun interruptVoice() {
+        silenceAutoSubmitJob?.cancel()
+        silenceAutoSubmitJob = null
         ++voiceStartEpoch
         voicePrepare?.cancel()
         voicePrepare = null
@@ -360,7 +367,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         mutable.update { it.copy(assistantText = null, assistantHint = null) }
     }
 
-    // --- Hold-to-Talk in AI Chat (Doubao ASR -> auto-send on release) ---
+    // --- Integrated Hold-to-Talk in AI Chat input box (Doubao ASR -> auto-send on release) ---
     internal fun startHoldToTalk() {
         if (!foreground || !hasMicrophonePermission() || holdActiveMutable.value ||
             assistantTurn?.isActive == true || voiceState.value.isVoiceRunning()
@@ -425,12 +432,14 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         super.onCleared()
     }
 
-    // --- Voice Call Turn Resolution via LLM + Aqara MCP ---
+    // --- Bidirectional Voice Call Turn Resolution via LLM + Aqara MCP ---
     private suspend fun resolveVoiceTurn(heard: String): VoiceResolution {
         coroutineContext.ensureActive()
+        voiceUserCaptionMutable.value = heard
         appendChat(V3ChatRole.User, heard)
         val reply = executeLlmWithHomeTools(heard, forVoice = true)
         voiceReplyCaptionMutable.value = reply
+        appendChat(V3ChatRole.Assistant, reply)
         return VoiceResolution.Reply(reply)
     }
 
@@ -456,28 +465,23 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private fun buildHomeContextPrompt(): String {
         val customNames = prefs.customNames()
         val hiddenIds = prefs.hiddenIds()
-        val devicesSummary = lightTargets.values
+        val devicesSummary = deviceBindings.values
             .filter { it.stableId !in hiddenIds }
             .joinToString("；") { binding ->
-                val display = customNames[binding.stableId] ?: binding.target.name
-                val state = lightStatesByKey.entries.firstOrNull { lightTargets[it.key] == binding }?.value
-                val powerText = when (state?.power) {
-                    AqaraPower.ON -> "开"
-                    AqaraPower.OFF -> "关"
-                    null -> "未知"
-                }
-                "${binding.target.room}的「$display」（原名：${binding.target.name}，状态：$powerText）"
+                val display = customNames[binding.stableId] ?: binding.deviceName
+                val st = deviceStatusesByKey[binding.key]?.summary ?: "未知"
+                val role = if (binding.isLight) "灯具(支持开关/亮度/色温)" else if (binding.switchable) "开关(支持开关)" else binding.kind.label
+                "${binding.roomName}的「$display」[$role，当前：$st]"
             }
         val scenesSummary = syncedScenes.joinToString("、") { "「${it.name}」" }
         return buildString {
-            append("你是 Aqara 智慧家居语音与对话助手。")
+            append("你是用户的私人智能家居语音与对话助手，可以自由聊天交流，也可以通过工具控制用户的 Aqara 智能家居设备。")
             if (devicesSummary.isNotBlank() || scenesSummary.isNotBlank()) {
-                append("你可以通过工具直接控制用户的 Aqara 灯光和生活场景，并在拿到真实执行结果后用简短自然的中文告诉用户。")
-                if (devicesSummary.isNotBlank()) append("当前可控制灯具：$devicesSummary。")
-                if (scenesSummary.isNotBlank()) append("当前可执行场景：$scenesSummary。")
-                append("用户要求开关灯、调亮度、调色温或执行场景时，请优先调用工具，不要凭空声称已执行。")
+                if (devicesSummary.isNotBlank()) append("当前家庭设备：$devicesSummary。")
+                if (scenesSummary.isNotBlank()) append("当前生活场景：$scenesSummary。")
+                append("当用户要求开关灯、控制墙壁开关、调节亮度(1-100)、调节色温(2700-6500K)或执行场景时，请调用对应工具，拿到真实结果后再用自然简短的中文告诉用户。")
             } else {
-                append("当前未连接 Aqara 家庭，请如实告知用户先到设置页连接 Aqara 家庭后再控制设备。")
+                append("当前尚未连接 Aqara 家庭，普通聊天正常回答；如涉及控家请提醒用户先到「我的」连接 Aqara。")
             }
         }
     }
@@ -487,13 +491,13 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         return listOf(
             LlmToolDefinition(
                 name = "control_light",
-                description = "控制家中指定灯具的开关、亮度(1-100)或色温(2700-6500K)",
+                description = "控制家中灯具或开关（如客厅灯、墙壁开关H1）的开关、亮度(1-100)或色温(2700-6500K)",
                 inputSchema = buildJsonObject {
                     put("type", "object")
                     putJsonObject("properties") {
                         putJsonObject("device_name") {
                             put("type", "string")
-                            put("description", "灯具名称或房间+灯具名称，例如：客厅灯")
+                            put("description", "设备或灯具名称，例如：客厅灯、墙壁开关H1")
                         }
                         putJsonObject("action") {
                             put("type", "string")
@@ -505,7 +509,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                         }
                         putJsonObject("color_temperature") {
                             put("type", "integer")
-                            put("description", "色温 2700 到 6500，可选")
+                            put("description", "色温 2700 到 6500（暖光约2700-3500，中性4000，冷白5500-6500），可选")
                         }
                     }
                     put("required", buildJsonArray { add(JsonPrimitive("device_name")) })
@@ -527,7 +531,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             ),
             LlmToolDefinition(
                 name = "list_home_devices",
-                description = "查询当前已同步的灯具、状态和生活场景列表",
+                description = "查询当前家中所有设备（灯具、开关、传感器等）的最新状态和场景列表",
                 inputSchema = buildJsonObject {
                     put("type", "object")
                     putJsonObject("properties") {}
@@ -542,15 +546,12 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             "list_home_devices" -> buildHomeContextPrompt()
             "run_scene" -> {
                 val query = (args["scene_name"] as? JsonPrimitive)?.content?.trim().orEmpty()
-                if (syncedScenes.isEmpty()) {
-                    loadScenesInternal()
-                }
+                if (syncedScenes.isEmpty()) loadScenesInternal()
                 val target = syncedScenes.firstOrNull { it.name.equals(query, ignoreCase = true) }
                     ?: syncedScenes.firstOrNull { it.name.contains(query, ignoreCase = true) || query.contains(it.name, ignoreCase = true) }
                     ?: return "未找到名称匹配「$query」的场景。"
                 val ok = runSceneInternal(target)
-                val pill = if (ok) "✓ 已执行场景「${target.name}」" else "✕ 执行场景「${target.name}」失败"
-                appendChat(V3ChatRole.Tool, pill)
+                appendChat(V3ChatRole.Tool, if (ok) "✓ 已执行场景「${target.name}」" else "✕ 执行场景「${target.name}」失败")
                 if (ok) "已成功执行场景「${target.name}」。" else "执行场景「${target.name}」失败。"
             }
             "control_light" -> {
@@ -558,25 +559,23 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 val action = (args["action"] as? JsonPrimitive)?.content?.trim()?.lowercase()
                 val brightness = (args["brightness"] as? JsonPrimitive)?.intOrNull
                 val kelvin = (args["color_temperature"] as? JsonPrimitive)?.intOrNull
-                val matchedEntry = findLightBindingByQuery(query)
-                    ?: return "没有找到匹配「$query」的可控灯具。"
-                val (key, binding) = matchedEntry
-                val displayName = prefs.customNames()[binding.stableId] ?: binding.target.name
+                val binding = findDeviceBindingByQuery(query)
+                    ?: return "没有找到匹配「$query」的可控设备。"
+                val displayName = prefs.customNames()[binding.stableId] ?: binding.deviceName
                 val notes = mutableListOf<String>()
                 if (action == "on" || action == "off") {
                     val desired = if (action == "on") AqaraPower.ON else AqaraPower.OFF
-                    val res = directSetLightPower(key, binding, desired)
-                    notes += res
+                    notes += directSetDevicePower(binding, desired)
                 }
                 if (brightness != null) {
-                    val ok = directSetLightBrightness(key, binding, brightness)
+                    val ok = directSetDeviceBrightness(binding, brightness)
                     notes += if (ok) "亮度已调至 ${brightness.coerceIn(1, 100)}%" else "亮度调节失败"
                 }
                 if (kelvin != null) {
-                    val ok = directSetLightColorTemp(key, binding, kelvin)
+                    val ok = directSetDeviceColorTemp(binding, kelvin)
                     notes += if (ok) "色温已调至 ${kelvin.coerceIn(2700, 6500)}K" else "色温调节失败"
                 }
-                if (notes.isEmpty()) return "未提供有效的灯光控制参数（开关、亮度或色温）。"
+                if (notes.isEmpty()) return "未提供有效的设备控制参数（开关、亮度或色温）。"
                 val summary = "「$displayName」：" + notes.joinToString("，")
                 appendChat(V3ChatRole.Tool, "✦ $summary")
                 summary
@@ -585,20 +584,20 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun findLightBindingByQuery(query: String): Map.Entry<String, LightBinding>? {
+    private fun findDeviceBindingByQuery(query: String): DeviceBinding? {
         val clean = query.trim()
         if (clean.isEmpty()) return null
         val custom = prefs.customNames()
-        val entries = lightTargets.entries
-        return entries.firstOrNull { (_, b) ->
+        val all = deviceBindings.values
+        return all.firstOrNull { b ->
             val alias = custom[b.stableId]
-            alias.equals(clean, ignoreCase = true) || b.target.name.equals(clean, ignoreCase = true) ||
-                "${b.target.room}${b.target.name}".equals(clean, ignoreCase = true)
-        } ?: entries.firstOrNull { (_, b) ->
+            alias.equals(clean, true) || b.deviceName.equals(clean, true) ||
+                "${b.roomName}${b.deviceName}".equals(clean, true)
+        } ?: all.firstOrNull { b ->
             val alias = custom[b.stableId].orEmpty()
-            val full = "${b.target.room}${b.target.name}"
+            val full = "${b.roomName}${b.deviceName}"
             (alias.isNotBlank() && (alias.contains(clean, true) || clean.contains(alias, true))) ||
-                b.target.name.contains(clean, true) || clean.contains(b.target.name, true) ||
+                b.deviceName.contains(clean, true) || clean.contains(b.deviceName, true) ||
                 full.contains(clean, true)
         }
     }
@@ -615,10 +614,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         val tools = if (gemini == null) smartHomeToolDefinitions() else emptyList()
         val historyMessages = mutableListOf<LlmMessage>(
             LlmMessage.System(
-                buildHomeContextPrompt() + if (forVoice) " 回复尽量简洁自然，适合语音朗读。" else "",
+                buildHomeContextPrompt() + if (forVoice) " 请用自然口语化的简短中文回复，适合语音对话朗读。" else "",
             ),
         )
-        // Include recent conversation turns for natural multi-turn chat context
         val recent = chatMessages.value.dropLast(1).takeLast(8)
         for (m in recent) {
             when (m.role) {
@@ -698,18 +696,31 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // --- Direct Single-Tap Light Toggle + Brightness + Color Temperature ---
-    fun quickToggleLight(key: String) {
+    // --- Universal Device Tap: Toggle switchable devices OR immediately refresh sensor/device status ---
+    fun tapDeviceCard(key: String) {
         if (!foreground || aqaraChange?.isActive == true || refresh?.isActive == true) return
-        val binding = lightTargets[key] ?: return
+        val binding = deviceBindings[key] ?: return
         if (key in busyKeys) return
         busyKeys += key
         rebuildHomeFromSnapshot()
         viewModelScope.launch {
             try {
-                val current = lightStatesByKey[key]?.power
-                val desired = if (current == AqaraPower.ON) AqaraPower.OFF else AqaraPower.ON
-                directSetLightPower(key, binding, desired)
+                val existing = deviceStatusesByKey[key]
+                val canSwitch = binding.switchable || existing?.power != null
+                if (canSwitch) {
+                    val currentPower = existing?.power
+                    if (currentPower != null) {
+                        directSetDevicePower(binding, currentPower.opposite)
+                    } else {
+                        // First fetch latest status; if it has power, toggle it!
+                        val fresh = fetchSingleDeviceStatus(binding)
+                        if (fresh?.power != null) {
+                            directSetDevicePower(binding, fresh.power.opposite)
+                        }
+                    }
+                } else {
+                    fetchSingleDeviceStatus(binding)
+                }
             } finally {
                 busyKeys -= key
                 rebuildHomeFromSnapshot()
@@ -717,66 +728,82 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private suspend fun directSetLightPower(key: String, binding: LightBinding, desired: AqaraPower): String {
+    private suspend fun resolveEndpointId(controller: AqaraDeviceController, binding: DeviceBinding): String? {
+        endpointIdByKey[binding.key]?.let { return it }
+        val discovered = controller.discoverAll() ?: return null
+        val matched = discovered.firstOrNull { it.matchesCatalogId(binding.catalogId) }
+            ?: discovered.firstOrNull {
+                it.deviceName == binding.deviceName && it.endpointName == binding.endpointName &&
+                    (binding.roomName.isEmpty() || it.roomName == binding.roomName)
+            } ?: return null
+        endpointIdByKey[binding.key] = matched.id
+        return matched.id
+    }
+
+    private suspend fun fetchSingleDeviceStatus(binding: DeviceBinding): AqaraDeviceStatus? {
         val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
-        if (stored !is ProviderSecretStore.ReadResult.Available) return "未配置 Aqara Token"
+        if (stored !is ProviderSecretStore.ReadResult.Available) return null
         val credentials = McpCredentialProvider { id -> if (id == AqaraMcp.serverId) stored.value else null }
-        val controller = AqaraLightPowerController(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
-        var attempt = LocalExecutionAttempt.PRE_DISPATCH
-        try {
-            val discovery = controller.discover() as? AqaraLightDiscovery.Ready ?: return "无法连接灯具服务"
-            val endpoint = binding.target.match(discovery.endpoints)
-                ?.takeIf { it.matchesCatalogId(binding.light.id) } ?: return "未匹配到该灯具端点"
-            val before = controller.readFullState(endpoint) as? AqaraLightFullReading.Ready
-                ?: return "无法读取当前灯具状态"
-            lightStatesByKey[key] = before.state
-            if (before.state.power == desired) {
+        val controller = AqaraDeviceController(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
+        return try {
+            val epId = resolveEndpointId(controller, binding) ?: return null
+            controller.readStatus(epId)?.also { st ->
+                deviceStatusesByKey[binding.key] = st
                 rebuildHomeFromSnapshot()
-                return "当前已是${desired.reading}状态"
-            }
-            attempt = LocalExecutionAttempt.DELIVERY_UNKNOWN
-            val change = controller.setPower(endpoint, before.state.power, desired)
-            attempt = when (change) {
-                is AqaraLightChange.Verified -> LocalExecutionAttempt.READBACK_VERIFIED
-                is AqaraLightChange.NotSent -> LocalExecutionAttempt.PROVIDER_CONFIRMED_NOT_SENT
-                is AqaraLightChange.NotVerified -> LocalExecutionAttempt.DELIVERY_UNKNOWN
-            }
-            return when (change) {
-                is AqaraLightChange.Verified -> {
-                    lightStatesByKey[key] = before.state.copy(power = change.power)
-                    rebuildHomeFromSnapshot()
-                    "已${desired.action}"
-                }
-                is AqaraLightChange.NotSent -> "未发送开关命令"
-                is AqaraLightChange.NotVerified -> {
-                    change.observed?.let { lightStatesByKey[key] = before.state.copy(power = it) }
-                    rebuildHomeFromSnapshot()
-                    "命令已发送但未核实结果"
-                }
             }
         } catch (c: CancellationException) {
             throw c
         } catch (_: Exception) {
-            return "控制灯具时发生网络异常"
+            null
+        } finally {
+            withContext(NonCancellable) { controller.close() }
+        }
+    }
+
+    private suspend fun directSetDevicePower(binding: DeviceBinding, desired: AqaraPower): String {
+        val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
+        if (stored !is ProviderSecretStore.ReadResult.Available) return "未配置 Aqara Token"
+        val credentials = McpCredentialProvider { id -> if (id == AqaraMcp.serverId) stored.value else null }
+        val controller = AqaraDeviceController(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
+        var attempt = LocalExecutionAttempt.PRE_DISPATCH
+        try {
+            val epId = resolveEndpointId(controller, binding) ?: return "未匹配到设备端点"
+            attempt = LocalExecutionAttempt.DELIVERY_UNKNOWN
+            val updated = controller.setPower(epId, desired)
+            return if (updated != null) {
+                attempt = LocalExecutionAttempt.READBACK_VERIFIED
+                deviceStatusesByKey[binding.key] = updated
+                rebuildHomeFromSnapshot()
+                if (desired == AqaraPower.ON) "已开启" else "已关闭"
+            } else {
+                "控制命令未确认，请重试"
+            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+            return "控制设备时发生网络异常"
         } finally {
             historyMutable.update { it.recordManualDeviceControl(attempt) }
             withContext(NonCancellable) { controller.close() }
         }
     }
 
-    private suspend fun directSetLightBrightness(key: String, binding: LightBinding, percent: Int): Boolean {
+    private suspend fun directSetDeviceBrightness(binding: DeviceBinding, percent: Int): Boolean {
         val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
         if (stored !is ProviderSecretStore.ReadResult.Available) return false
         val credentials = McpCredentialProvider { id -> if (id == AqaraMcp.serverId) stored.value else null }
-        val controller = AqaraLightPowerController(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
+        val controller = AqaraDeviceController(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
         return try {
-            val discovery = controller.discover() as? AqaraLightDiscovery.Ready ?: return false
-            val endpoint = binding.target.match(discovery.endpoints)
-                ?.takeIf { it.matchesCatalogId(binding.light.id) } ?: return false
-            val ok = controller.setBrightness(endpoint, percent)
+            val epId = resolveEndpointId(controller, binding) ?: return false
+            val ok = controller.setBrightness(epId, percent)
             if (ok) {
-                val prev = lightStatesByKey[key] ?: AqaraLightFullState(AqaraPower.ON)
-                lightStatesByKey[key] = prev.copy(power = AqaraPower.ON, brightnessPercent = percent.coerceIn(1, 100))
+                val clamped = percent.coerceIn(1, 100)
+                val prev = deviceStatusesByKey[binding.key]
+                deviceStatusesByKey[binding.key] = (prev ?: AqaraDeviceStatus(summary = "已开启")).copy(
+                    power = AqaraPower.ON,
+                    brightnessPercent = clamped,
+                    summary = "已开启 · $clamped%",
+                )
                 rebuildHomeFromSnapshot()
             }
             ok
@@ -785,19 +812,21 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private suspend fun directSetLightColorTemp(key: String, binding: LightBinding, kelvin: Int): Boolean {
+    private suspend fun directSetDeviceColorTemp(binding: DeviceBinding, kelvin: Int): Boolean {
         val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
         if (stored !is ProviderSecretStore.ReadResult.Available) return false
         val credentials = McpCredentialProvider { id -> if (id == AqaraMcp.serverId) stored.value else null }
-        val controller = AqaraLightPowerController(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
+        val controller = AqaraDeviceController(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
         return try {
-            val discovery = controller.discover() as? AqaraLightDiscovery.Ready ?: return false
-            val endpoint = binding.target.match(discovery.endpoints)
-                ?.takeIf { it.matchesCatalogId(binding.light.id) } ?: return false
-            val ok = controller.setColorTemperature(endpoint, kelvin)
+            val epId = resolveEndpointId(controller, binding) ?: return false
+            val ok = controller.setColorTemperature(epId, kelvin)
             if (ok) {
-                val prev = lightStatesByKey[key] ?: AqaraLightFullState(AqaraPower.ON)
-                lightStatesByKey[key] = prev.copy(colorTempKelvin = kelvin.coerceIn(2700, 6500))
+                val clamped = kelvin.coerceIn(2700, 6500)
+                val prev = deviceStatusesByKey[binding.key]
+                deviceStatusesByKey[binding.key] = (prev ?: AqaraDeviceStatus(summary = "已开启")).copy(
+                    colorTempKelvin = clamped,
+                    summary = prev?.summary ?: "已开启 · ${clamped}K",
+                )
                 rebuildHomeFromSnapshot()
             }
             ok
@@ -811,22 +840,13 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         lightJob?.cancel()
         lightJob = null
         writeJob?.cancel()
-        val old = session
-        session = null
-        if (old != null) viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            withContext(NonCancellable) { old.controller.close() }
-        }
     }
 
     fun openLight(key: String) {
-        if (!foreground || writeJob?.isCompleted == false || aqaraChange?.isActive == true || refresh?.isActive == true) return
+        if (!foreground || aqaraChange?.isActive == true || refresh?.isActive == true) return
         clearLight()
-        val binding = lightTargets[key]
-        if (binding == null) {
-            lightMutable.value = V3LightPowerUi(key, hint = "此灯具未能唯一识别，不可控制。")
-            return
-        }
-        val cached = lightStatesByKey[key]
+        val binding = deviceBindings[key] ?: return
+        val cached = deviceStatusesByKey[key]
         lightMutable.value = V3LightPowerUi(
             key = key,
             busy = true,
@@ -836,137 +856,70 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             hint = "正在读取实时亮度与色温…",
         )
         lightJob = viewModelScope.launch {
-            var controller: AqaraLightPowerController? = null
-            try {
-                val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
-                if (stored !is ProviderSecretStore.ReadResult.Available) {
-                    lightMutable.value = V3LightPowerUi(key, hint = "请先在本机保存 Aqara Token。")
-                    return@launch
-                }
-                val credentials = McpCredentialProvider { id -> if (id == AqaraMcp.serverId) stored.value else null }
-                val active = AqaraLightPowerController(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
-                controller = active
-                val discovered = active.discover()
-                ensureActive()
-                val endpoint = (discovered as? AqaraLightDiscovery.Ready)?.endpoints
-                    ?.let(binding.target::match)?.takeIf { it.matchesCatalogId(binding.light.id) }
-                if (endpoint == null) {
-                    lightMutable.value = V3LightPowerUi(key, hint = "无法核实该灯具端点，不可控制。")
-                    return@launch
-                }
-                val reading = active.readFullState(endpoint)
-                ensureActive()
-                if (reading is AqaraLightFullReading.Ready) {
-                    lightStatesByKey[key] = reading.state
-                    rebuildHomeFromSnapshot()
-                    session = LightSession(active, endpoint, V3LightConfirmation(binding.target, reading.state.power), binding)
-                    controller = null
-                    lightMutable.value = V3LightPowerUi(
-                        key = key,
-                        power = reading.state.power,
-                        brightnessPercent = reading.state.brightnessPercent,
-                        colorTempKelvin = reading.state.colorTempKelvin,
-                        ready = true,
-                    )
-                } else {
-                    lightMutable.value = V3LightPowerUi(key, hint = "无法核实实时状态，请重试。")
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                ensureActive()
-                lightMutable.value = V3LightPowerUi(key, hint = "无法核实实时状态，请重试。")
-            } finally {
-                withContext(NonCancellable) { controller?.close() }
+            val fresh = fetchSingleDeviceStatus(binding)
+            ensureActive()
+            if (fresh != null) {
+                lightMutable.value = V3LightPowerUi(
+                    key = key,
+                    power = fresh.power,
+                    brightnessPercent = fresh.brightnessPercent,
+                    colorTempKelvin = fresh.colorTempKelvin,
+                    ready = true,
+                )
+            } else {
+                lightMutable.value = V3LightPowerUi(key, ready = true, hint = "暂未读到最新状态，仍可直接尝试调节。")
             }
         }
     }
 
     fun toggleOpenedLightPower(key: String) {
-        val active = session ?: return
+        val binding = deviceBindings[key] ?: return
         val ui = lightMutable.value ?: return
         if (!foreground || ui.key != key || ui.busy) return
-        val currentPower = ui.power ?: active.basis.expected
-        val desired = currentPower.opposite
+        val desired = (ui.power ?: AqaraPower.OFF).opposite
         lightMutable.value = ui.copy(busy = true, hint = "正在${desired.action}…")
         writeJob = viewModelScope.launch {
-            val result = active.controller.setPower(active.endpoint, currentPower, desired)
-            ensureActive()
-            when (result) {
-                is AqaraLightChange.Verified -> {
-                    val updated = (lightStatesByKey[key] ?: AqaraLightFullState(result.power)).copy(power = result.power)
-                    lightStatesByKey[key] = updated
-                    rebuildHomeFromSnapshot()
-                    // Re-read full state to refresh session confirmation basis for subsequent clicks
-                    val refreshed = active.controller.readFullState(active.endpoint) as? AqaraLightFullReading.Ready
-                    val finalState = refreshed?.state ?: updated
-                    lightStatesByKey[key] = finalState
-                    session = LightSession(active.controller, active.endpoint, V3LightConfirmation(active.binding.target, finalState.power), active.binding)
-                    lightMutable.value = V3LightPowerUi(
-                        key = key,
-                        power = finalState.power,
-                        brightnessPercent = finalState.brightnessPercent,
-                        colorTempKelvin = finalState.colorTempKelvin,
-                        ready = true,
-                        hint = "已${desired.action}",
-                    )
-                }
-                else -> {
-                    lightMutable.value = ui.copy(busy = false, hint = "开关未能确认，请重试。")
-                }
-            }
+            val msg = directSetDevicePower(binding, desired)
+            val latest = deviceStatusesByKey[key]
+            lightMutable.value = ui.copy(
+                busy = false,
+                power = latest?.power ?: desired,
+                brightnessPercent = latest?.brightnessPercent ?: ui.brightnessPercent,
+                colorTempKelvin = latest?.colorTempKelvin ?: ui.colorTempKelvin,
+                ready = true,
+                hint = msg,
+            )
         }
     }
 
     fun setOpenedLightBrightness(key: String, percent: Int) {
-        val active = session ?: return
+        val binding = deviceBindings[key] ?: return
         val ui = lightMutable.value ?: return
         if (!foreground || ui.key != key || ui.busy) return
         lightMutable.value = ui.copy(busy = true, hint = "正在调节亮度至 $percent%…")
         writeJob = viewModelScope.launch {
-            val ok = active.controller.setBrightness(active.endpoint, percent)
-            ensureActive()
-            if (ok) {
-                val updated = (lightStatesByKey[key] ?: AqaraLightFullState(AqaraPower.ON)).copy(
-                    power = AqaraPower.ON,
-                    brightnessPercent = percent,
-                )
-                lightStatesByKey[key] = updated
-                rebuildHomeFromSnapshot()
-                lightMutable.value = ui.copy(
-                    busy = false,
-                    power = AqaraPower.ON,
-                    brightnessPercent = percent,
-                    hint = "亮度已调至 $percent%",
-                )
-            } else {
-                lightMutable.value = ui.copy(busy = false, hint = "该灯具不支持亮度调节或调节失败。")
-            }
+            val ok = directSetDeviceBrightness(binding, percent)
+            lightMutable.value = ui.copy(
+                busy = false,
+                power = if (ok) AqaraPower.ON else ui.power,
+                brightnessPercent = if (ok) percent else ui.brightnessPercent,
+                hint = if (ok) "亮度已调至 $percent%" else "该灯具不支持亮度调节或调节失败。",
+            )
         }
     }
 
     fun setOpenedLightColorTemp(key: String, kelvin: Int) {
-        val active = session ?: return
+        val binding = deviceBindings[key] ?: return
         val ui = lightMutable.value ?: return
         if (!foreground || ui.key != key || ui.busy) return
         lightMutable.value = ui.copy(busy = true, hint = "正在调节色温至 ${kelvin}K…")
         writeJob = viewModelScope.launch {
-            val ok = active.controller.setColorTemperature(active.endpoint, kelvin)
-            ensureActive()
-            if (ok) {
-                val updated = (lightStatesByKey[key] ?: AqaraLightFullState(AqaraPower.ON)).copy(
-                    colorTempKelvin = kelvin,
-                )
-                lightStatesByKey[key] = updated
-                rebuildHomeFromSnapshot()
-                lightMutable.value = ui.copy(
-                    busy = false,
-                    colorTempKelvin = kelvin,
-                    hint = "色温已调至 ${kelvin}K",
-                )
-            } else {
-                lightMutable.value = ui.copy(busy = false, hint = "该灯具不支持色温调节或调节失败。")
-            }
+            val ok = directSetDeviceColorTemp(binding, kelvin)
+            lightMutable.value = ui.copy(
+                busy = false,
+                colorTempKelvin = if (ok) kelvin else ui.colorTempKelvin,
+                hint = if (ok) "色温已调至 ${kelvin}K" else "该灯具不支持色温调节或调节失败。",
+            )
         }
     }
 
@@ -1009,17 +962,42 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         mutable.update { it.copy(voicePrefs = updated) }
     }
 
+    fun setThemeMode(mode: ThemePreference) {
+        val updated = prefs.updateVoicePreferences { it.copy(themeMode = mode) }
+        mutable.update { it.copy(voicePrefs = updated) }
+    }
+
+    private fun speakTextReplyIfEnabled(reply: String) {
+        if (!foreground || reply.isBlank()) return
+        if (!state.value.voicePrefs.autoSpeak || state.value.voiceTts !in usableVoiceCredentials) return
+        autoSpeakJob?.cancel()
+        autoSpeakJob = viewModelScope.launch {
+            val session = azPlayback.open()
+            try {
+                dynamicTts.synthesize(reply.take(500)).collect { frame ->
+                    session.enqueue(frame)
+                }
+                session.drain()
+            } catch (c: CancellationException) {
+                session.abort()
+                throw c
+            } catch (_: Exception) {
+                session.abort()
+            }
+        }
+    }
+
     fun testVoicePlayback() {
         if (!foreground || voiceTestJob?.isActive == true) return
         voiceTestJob = viewModelScope.launch {
             mutable.update { it.copy(voiceTestHint = "正在通过豆包流式合成试听…") }
             val session = azPlayback.open()
             try {
-                dynamicTts.synthesize("你好，豆包实时语音已连接，可以随时语音控制家里的灯光和场景。").collect { frame ->
+                dynamicTts.synthesize("你好，豆包实时语音已连接，可以随时语音控制家里的灯光、开关和场景。").collect { frame ->
                     session.enqueue(frame)
                 }
                 session.drain()
-                mutable.update { it.copy(voiceTestHint = "豆包语音播报测试成功。") }
+                mutable.update { it.copy(voiceTestHint = "✓ 豆包语音播报测试成功。") }
             } catch (c: CancellationException) {
                 session.abort()
                 throw c
@@ -1060,15 +1038,42 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 )
             }
         }
-        // Continuous Voice Call loop: automatically resume listening after TTS finishes
+        // Bidirectional Voice Call manager:
+        // 1) Auto-endpointing: when user pauses for 1.35s after speaking in Listening state, auto-submit to LLM + TTS!
+        // 2) Continuous loop: when TTS completes or NoSpeech occurs, automatically resume listening!
         viewModelScope.launch {
             voiceState.collect { st ->
-                if (st is VoiceState.Completed && voiceCallActiveMutable.value &&
-                    state.value.voicePrefs.continuousCall && foreground
-                ) {
-                    delay(350)
-                    if (voiceCallActiveMutable.value && foreground && !voiceState.value.isVoiceRunning()) {
-                        startVoice(confirmed = true)
+                when (st) {
+                    is VoiceState.Listening -> {
+                        val interim = st.interim?.trim().orEmpty()
+                        if (interim.isNotEmpty() && voiceCallActiveMutable.value) {
+                            voiceUserCaptionMutable.value = interim
+                            silenceAutoSubmitJob?.cancel()
+                            val turnId = st.id
+                            silenceAutoSubmitJob = viewModelScope.launch {
+                                delay(1350)
+                                val now = voiceState.value
+                                if (voiceCallActiveMutable.value && foreground &&
+                                    now is VoiceState.Listening && now.id == turnId && !micFinished.value
+                                ) {
+                                    finishOrInterruptVoice()
+                                }
+                            }
+                        }
+                    }
+                    is VoiceState.Completed, is VoiceState.NoSpeech -> {
+                        silenceAutoSubmitJob?.cancel()
+                        silenceAutoSubmitJob = null
+                        if (voiceCallActiveMutable.value && state.value.voicePrefs.continuousCall && foreground) {
+                            delay(350)
+                            if (voiceCallActiveMutable.value && foreground && !voiceState.value.isVoiceRunning()) {
+                                startVoice(confirmed = true)
+                            }
+                        }
+                    }
+                    else -> {
+                        silenceAutoSubmitJob?.cancel()
+                        silenceAutoSubmitJob = null
                     }
                 }
             }
@@ -1147,10 +1152,11 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             if (aqaraChange?.isActive == true) return
             closeSceneShape()
             clearLight()
-            lightSyncJob?.cancel()
+            deviceSyncJob?.cancel()
             latestSnapshot = null
-            lightTargets = emptyMap()
-            lightStatesByKey.clear()
+            deviceBindings = emptyMap()
+            endpointIdByKey.clear()
+            deviceStatusesByKey.clear()
             syncedScenes = emptyList()
             sceneById.clear()
             refresh?.cancel()
@@ -1279,8 +1285,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 runningSceneId = null,
                 feedback = if (ok) "✓ 已执行「${item.name}」" else "✕ 执行「${item.name}」失败，请重试",
             )
-            // Refresh light states shortly after running a scene so home cards reflect changes
-            if (ok) syncLightStatesInBackground()
+            if (ok) syncAllDeviceStatusesInBackground()
         }
     }
 
@@ -1294,10 +1299,11 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         if (refresh?.isActive == true || aqaraChange?.isActive == true) return
         closeSceneShape()
         clearLight()
-        lightSyncJob?.cancel()
+        deviceSyncJob?.cancel()
         latestSnapshot = null
-        lightTargets = emptyMap()
-        lightStatesByKey.clear()
+        deviceBindings = emptyMap()
+        endpointIdByKey.clear()
+        deviceStatusesByKey.clear()
         refresh = viewModelScope.launch {
             mutable.update {
                 it.copy(
@@ -1334,14 +1340,14 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             val snapshot = (result as? AqaraCatalogResult.Ready)?.snapshot
             latestSnapshot = snapshot
             val projected = snapshot?.let(::toUiState)
-            lightTargets = projected?.second.orEmpty()
+            deviceBindings = projected?.second.orEmpty()
             mutable.update { old ->
                 when (result) {
                     is AqaraCatalogResult.Ready -> old.copy(
                         home = projected?.first ?: V3HomeUiState(),
                         aqara = V3CredentialStatus.Verified,
                         loading = false,
-                        connectionHint = "家庭已同步，正在读取灯具实时状态…",
+                        connectionHint = "✓ 已配置成功，正在同步全部设备与传感器实时状态…",
                     )
                     is AqaraCatalogResult.Unavailable -> old.copy(
                         home = V3HomeUiState(),
@@ -1362,8 +1368,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 }
             }
             if (result is AqaraCatalogResult.Ready) {
-                syncLightStatesInBackground()
-                // Pre-load scenes for AI tool context
+                syncAllDeviceStatusesInBackground()
                 viewModelScope.launch {
                     try { loadScenesInternal() } catch (_: Exception) {}
                 }
@@ -1371,32 +1376,35 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun syncLightStatesInBackground() {
-        val targetsSnapshot = lightTargets.toMap()
-        if (targetsSnapshot.isEmpty()) return
-        lightSyncJob?.cancel()
-        lightSyncJob = viewModelScope.launch {
+    private fun syncAllDeviceStatusesInBackground() {
+        val bindingsSnapshot = deviceBindings.toMap()
+        if (bindingsSnapshot.isEmpty()) return
+        deviceSyncJob?.cancel()
+        deviceSyncJob = viewModelScope.launch {
             val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
             if (stored !is ProviderSecretStore.ReadResult.Available) return@launch
             val credentials = McpCredentialProvider { id -> if (id == AqaraMcp.serverId) stored.value else null }
-            val controller = AqaraLightPowerController(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
+            val controller = AqaraDeviceController(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
             try {
-                val discovery = controller.discover() as? AqaraLightDiscovery.Ready ?: return@launch
-                for ((key, binding) in targetsSnapshot) {
+                val discovered = controller.discoverAll() ?: return@launch
+                for ((key, binding) in bindingsSnapshot) {
                     ensureActive()
-                    val endpoint = binding.target.match(discovery.endpoints)
-                        ?.takeIf { it.matchesCatalogId(binding.light.id) } ?: continue
-                    val full = controller.readFullState(endpoint)
-                    if (full is AqaraLightFullReading.Ready) {
-                        lightStatesByKey[key] = full.state
+                    val ep = discovered.firstOrNull { it.matchesCatalogId(binding.catalogId) }
+                        ?: discovered.firstOrNull {
+                            it.deviceName == binding.deviceName && it.endpointName == binding.endpointName
+                        } ?: continue
+                    endpointIdByKey[key] = ep.id
+                    val status = controller.readStatus(ep.id)
+                    if (status != null) {
+                        deviceStatusesByKey[key] = status
                         rebuildHomeFromSnapshot()
                     }
                 }
-                mutable.update { it.copy(connectionHint = "家庭与灯具状态已同步。") }
+                mutable.update { it.copy(connectionHint = "✓ 家庭与全部设备实时状态已同步。") }
             } catch (c: CancellationException) {
                 throw c
             } catch (_: Exception) {
-                // Keep synced device catalog even if individual state reads fail
+                // Keep synced device catalog even if individual reads fail
             } finally {
                 withContext(NonCancellable) { controller.close() }
             }
@@ -1406,8 +1414,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private fun rebuildHomeFromSnapshot() {
         val snapshot = latestSnapshot ?: return
         val selectedRoomId = state.value.home.home?.selectedRoomId
-        val (projected, targets) = toUiState(snapshot)
-        lightTargets = targets
+        val (projected, bindings) = toUiState(snapshot)
+        deviceBindings = bindings
         val withSelection = projected.copy(
             home = projected.home?.copy(selectedRoomId = selectedRoomId),
         )
@@ -1433,17 +1441,21 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             return
         }
         appendChat(V3ChatRole.User, prompt)
+        autoSpeakJob?.cancel()
         assistantTurn = viewModelScope.launch {
             mutable.update { it.copy(assistantMode = V3AssistantMode.Processing, assistantText = null,
                 assistantHint = "${selected.label} 正在思考…") }
             val reply = executeLlmWithHomeTools(prompt, forVoice = false)
             ensureActive()
             mutable.update { it.copy(assistantMode = V3AssistantMode.Idle, assistantText = reply, assistantHint = null) }
+            speakTextReplyIfEnabled(reply)
         }
     }
 
     fun cancelAssistant() {
         interruptVoice()
+        autoSpeakJob?.cancel()
+        autoSpeakJob = null
         voiceCallActiveMutable.value = false
         showVoice.value = false
         assistantTurn?.cancel()
@@ -1466,11 +1478,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         else -> V3CredentialStatus.Unavailable
     }
 
-    private fun toUiState(snapshot: AqaraCatalogSnapshot): Pair<V3HomeUiState, Map<String, LightBinding>> {
+    private fun toUiState(snapshot: AqaraCatalogSnapshot): Pair<V3HomeUiState, Map<String, DeviceBinding>> {
         if (snapshot.homes.isEmpty()) return V3HomeUiState() to emptyMap()
         val home = snapshot.currentHome
-        val targets = mutableMapOf<String, LightBinding>()
-        val homeIds = snapshot.homes.map { it.id }.toSet()
+        val bindings = mutableMapOf<String, DeviceBinding>()
         val customNames = prefs.customNames()
         val hiddenIds = prefs.hiddenIds()
         val devicesByRoom = snapshot.devices.groupBy { it.room?.id }
@@ -1480,55 +1491,57 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             val devices = devicesByRoom[room?.id].orEmpty().mapIndexedNotNull { i, device ->
                 val stableId = "$roomName|${device.deviceName}|${device.endpointName}"
                 if (stableId in hiddenIds) return@mapIndexedNotNull null
-                val kind = when (device.deviceType.lowercase().filter(Char::isLetterOrDigit)) {
-                    "airconditioner", "airconditioning", "ac" -> V3HomeDeviceKind.AirConditioner
-                    "light", "lightstrip", "lighting" -> V3HomeDeviceKind.Light
-                    "windowcovering", "curtain", "blind" -> V3HomeDeviceKind.Curtain
-                    "outlet", "plug", "socket" -> V3HomeDeviceKind.Outlet
+                val normType = device.deviceType.lowercase().filter(Char::isLetterOrDigit)
+                val kind = when {
+                    normType in setOf("airconditioner", "airconditioning", "ac") -> V3HomeDeviceKind.AirConditioner
+                    normType in setOf("light", "lightstrip", "lighting") -> V3HomeDeviceKind.Light
+                    normType in setOf("switch", "wallswitch", "relay") || device.deviceName.contains("开关") -> V3HomeDeviceKind.Switch
+                    normType in setOf("windowcovering", "curtain", "blind") -> V3HomeDeviceKind.Curtain
+                    normType in setOf("outlet", "plug", "socket") || device.deviceName.contains("插座") -> V3HomeDeviceKind.Outlet
+                    normType.contains("sensor") || normType.contains("cube") || normType.contains("motion") ||
+                        normType.contains("contact") || normType.contains("door") ||
+                        device.deviceName.contains("传感器") || device.deviceName.contains("魔方") -> V3HomeDeviceKind.Sensor
                     else -> V3HomeDeviceKind.Other
                 }
+                val isLight = kind == V3HomeDeviceKind.Light
+                val switchable = kind == V3HomeDeviceKind.Light || kind == V3HomeDeviceKind.Switch || kind == V3HomeDeviceKind.Outlet
                 val key = "room-$roomIndex-device-$i"
-                if (device is AqaraCatalogLight && device.deviceName.isNotBlank() &&
-                    device.endpointName.isNotBlank() && room != null
-                ) targets[key] = LightBinding(
+                bindings[key] = DeviceBinding(
+                    key = key,
                     stableId = stableId,
-                    target = V3LightTarget(device.deviceName, device.endpointName, room.name),
-                    light = device,
-                    homeIds = homeIds,
-                    uniqueSpokenAlias = snapshot.devices.count { it.deviceName == device.deviceName } == 1,
+                    catalogId = device.id,
+                    deviceName = device.deviceName,
+                    endpointName = device.endpointName,
+                    deviceType = device.deviceType,
+                    roomName = roomName,
+                    kind = kind,
+                    switchable = switchable,
+                    isLight = isLight,
                 )
-                val fullState = lightStatesByKey[key]
+                val statusObj = deviceStatusesByKey[key]
+                val effectiveSwitchable = switchable || statusObj?.power != null
                 V3HomeDevice(
                     id = key,
                     stableId = stableId,
                     originalName = device.deviceName,
                     kind = kind,
                     name = customNames[stableId] ?: device.deviceName,
-                    power = fullState?.power?.let { it == AqaraPower.ON },
-                    brightnessPercent = fullState?.brightnessPercent,
-                    colorTempKelvin = fullState?.colorTempKelvin,
+                    power = statusObj?.power?.let { it == AqaraPower.ON },
+                    brightnessPercent = statusObj?.brightnessPercent,
+                    colorTempKelvin = statusObj?.colorTempKelvin,
                     busy = key in busyKeys,
+                    canTogglePower = effectiveSwitchable,
+                    canOpenControls = isLight,
+                    status = statusObj?.summary ?: if (effectiveSwitchable) "点击开关" else "点击刷新状态",
                 )
             }
             V3HomeRoom(id = "room-$roomIndex", name = roomName, devices = devices)
         }
-        val counts = targets.values.groupingBy { it.target }.eachCount()
-        val controllable = targets.filterValues { counts[it.target] == 1 }
-        val visibleRooms = rooms.map { room ->
-            room.copy(devices = room.devices.map { device ->
-                val canControl = device.id in controllable
-                device.copy(
-                    canTogglePower = canControl,
-                    canOpenControls = canControl,
-                    status = if (canControl) "点击开关 · 长按调节" else "长按改名或隐藏",
-                )
-            })
-        }
         return V3HomeUiState(home = V3HomeSummary(
             name = home?.name ?: "Aqara 当前家庭",
-            onlineDeviceCount = visibleRooms.sumOf { it.devices.size },
-            rooms = visibleRooms,
-        )) to controllable
+            onlineDeviceCount = rooms.sumOf { it.devices.size },
+            rooms = rooms,
+        )) to bindings
     }
 }
 
@@ -1567,12 +1580,29 @@ class MainActivity : ComponentActivity() {
         )
         model = ViewModelProvider(this)[V3LocalHomeModel::class.java]
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
-                val screen by model.state.collectAsState()
+            val screen by model.state.collectAsState()
+            val systemDark = isSystemInDarkTheme()
+            val useDark = when (screen.voicePrefs.themeMode) {
+                ThemePreference.System -> systemDark
+                ThemePreference.Day -> false
+                ThemePreference.Night -> true
+            }
+            val palette = if (useDark) V3GlassPalette.Night else V3GlassPalette.Day
+            LaunchedEffect(useDark) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (useDark) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+                    navigationBarStyle = if (useDark) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+                )
+            }
+            CompositionLocalProvider(LocalV3Glass provides palette) {
+            MaterialTheme(colorScheme = if (useDark) darkColorScheme() else lightColorScheme()) {
                 val voice by model.voiceState.collectAsState()
                 val voiceVisible by model.voiceVisible.collectAsState()
                 val voiceCallMode by model.voiceCallMode.collectAsState()
-                val voiceCaption by model.voiceReplyCaption.collectAsState()
+                val voiceUserCaption by model.voiceUserCaption.collectAsState()
+                val voiceReplyCaption by model.voiceReplyCaption.collectAsState()
                 val inputFinished by model.voiceInputFinished.collectAsState()
                 val voicePreparing by model.voicePreparing.collectAsState()
                 val holdActive by model.holdToTalkActive.collectAsState()
@@ -1609,7 +1639,6 @@ class MainActivity : ComponentActivity() {
                     destination = target
                 }
 
-                // Rename device dialog
                 renamingDevice?.let { target ->
                     var text by remember(target.stableId) { mutableStateOf(target.name) }
                     AlertDialog(
@@ -1640,7 +1669,6 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
-                // Long-press dialog for non-light devices (rename or hide)
                 managingOtherDevice?.let { target ->
                     AlertDialog(
                         onDismissRequest = { managingOtherDevice = null },
@@ -1718,6 +1746,7 @@ class MainActivity : ComponentActivity() {
                         onToggleContinuousCall = model::setContinuousCall,
                         onToggleAutoSpeak = model::setAutoSpeak,
                         onToggleAllowInterrupt = model::setAllowInterrupt,
+                        onSelectThemeMode = model::setThemeMode,
                         onTestVoicePlayback = model::testVoicePlayback,
                         initialOpenHomeConnection = openHiddenInSettings,
                     )
@@ -1739,9 +1768,11 @@ class MainActivity : ComponentActivity() {
                                 else -> "${screen.textProvider.label} 尚未配置"
                             },
                             headline = if (voiceCallMode) null else "智能助手",
-                            detail = if (voiceCallMode) {
-                                (voice as? VoiceState.Listening)?.interim ?: voiceCaption
-                            } else screen.assistantText,
+                            detail = if (voiceCallMode) voiceReplyCaption else screen.assistantText,
+                            voiceUserCaption = if (voiceCallMode) {
+                                (voice as? VoiceState.Listening)?.interim?.takeIf { it.isNotBlank() } ?: voiceUserCaption
+                            } else null,
+                            voiceReplyCaption = if (voiceCallMode) voiceReplyCaption else null,
                             statusLabel = if (voicePreparing) {
                                 "正在核对本机语音配置…"
                             } else if (voiceCallMode) {
@@ -1815,7 +1846,7 @@ class MainActivity : ComponentActivity() {
                         uiState = screen.home,
                         toggleThumb = thumb,
                         onSelectRoom = model::selectRoom,
-                        onToggleDevice = { key, _ -> model.quickToggleLight(key) },
+                        onToggleDevice = { key, _ -> model.tapDeviceCard(key) },
                         onSelectDestination = navigate,
                         onOpenVoiceCall = {
                             model.clearLight()
@@ -1838,10 +1869,10 @@ class MainActivity : ComponentActivity() {
                             openedScenes = true
                             model.loadScenes()
                         },
-                        onOpenDevice = { key -> model.quickToggleLight(key) },
+                        onOpenDevice = { key -> model.tapDeviceCard(key) },
                         onLongPressDevice = { key ->
                             val target = screen.home.home?.rooms?.flatMap { it.devices }?.singleOrNull { it.id == key }
-                            if (target?.kind == V3HomeDeviceKind.Light && target.canOpenControls) {
+                            if (target?.kind == V3HomeDeviceKind.Light) {
                                 openedDevice = key
                                 model.openLight(key)
                             } else if (target != null) {
@@ -1855,6 +1886,7 @@ class MainActivity : ComponentActivity() {
                         },
                     )
                 }
+            }
             }
         }
     }

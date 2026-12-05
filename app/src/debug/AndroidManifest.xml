@@ -4,11 +4,6 @@
             android:name=".AqaraMcpSmokeActivity"
             android:exported="true"
             android:label="Aqara MCP 验证"
-            android:taskAffinity="com.aqaraassistant.app.mcp.smoke">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
+            android:taskAffinity="com.aqaraassistant.app.mcp.smoke" />
     </application>
 </manifest>

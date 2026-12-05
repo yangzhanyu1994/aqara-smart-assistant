@@ -519,33 +519,26 @@ private fun PanelFrame(
     modifier: Modifier,
     body: @Composable ColumnScope.() -> Unit,
 ) {
-    Box(modifier.fillMaxSize().background(V3Glass.ContrastFill), contentAlignment = Alignment.TopCenter) {
-        Box(Modifier.widthIn(max = 520.dp).fillMaxSize().clip(RoundedCornerShape(36.dp))) {
-            if (background != null && !highContrast) {
-                PanelBackdrop(background, scrim, Modifier.matchParentSize())
-                PanelBackdrop(
-                    background, scrim,
-                    Modifier.matchParentSize().drawWithCache {
-                        val inset = 8.dp.toPx()
-                        val clip = Path().apply {
-                            addRoundRect(RoundRect(inset, inset, size.width - inset, size.height - inset, CornerRadius(34.dp.toPx())))
-                        }
-                        onDrawWithContent { clipPath(clip) { this@onDrawWithContent.drawContent() } }
-                    }.blur(9.dp, BlurredEdgeTreatment.Unbounded),
-                )
-            }
-            Box(Modifier.matchParentSize().padding(8.dp).panelGlass(34.dp, highContrast))
-            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets(bottom = 24.dp)))) {
-                Column(
-                    Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
-                        .padding(start = 28.dp, end = 28.dp, top = 31.dp, bottom = 12.dp),
-                    content = body,
-                )
-                PanelNavigation(
-                    onNavigate, highContrast,
-                    Modifier.align(Alignment.CenterHorizontally),
-                )
-            }
+    val palette = com.aqaraassistant.designsystem.LocalV3Glass.current
+    Box(modifier.fillMaxSize().background(palette.baseBg)) {
+        if (background != null && !highContrast) {
+            Image(
+                background, null,
+                Modifier.fillMaxSize().blur(10.dp, BlurredEdgeTreatment.Unbounded),
+                contentScale = ContentScale.Crop,
+            )
+            Box(Modifier.fillMaxSize().background(palette.roomScrim))
+        }
+        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets(bottom = 16.dp)))) {
+            Column(
+                Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                    .padding(start = 22.dp, end = 22.dp, top = 22.dp, bottom = 12.dp),
+                content = body,
+            )
+            PanelNavigation(
+                onNavigate, highContrast,
+                Modifier.align(Alignment.CenterHorizontally),
+            )
         }
     }
 }

@@ -70,10 +70,22 @@ private fun powerArguments(endpoint: AqaraLightEndpoint, desired: AqaraPower) =
     JsonObject(targetArguments(endpoint) + mapOf("attribute" to JsonPrimitive("on_off"), "action" to JsonPrimitive(desired.wire)))
 
 private fun brightnessArguments(endpoint: AqaraLightEndpoint, percent: Int) =
-    JsonObject(targetArguments(endpoint) + mapOf("attribute" to JsonPrimitive("brightness"), "value" to JsonPrimitive(percent.coerceIn(1, 100).toString())))
+    JsonObject(
+        targetArguments(endpoint) + mapOf(
+            "attribute" to JsonPrimitive("brightness"),
+            "action" to JsonPrimitive("set"),
+            "value" to JsonPrimitive(percent.coerceIn(1, 100).toString()),
+        ),
+    )
 
 private fun colorTempArguments(endpoint: AqaraLightEndpoint, kelvin: Int) =
-    JsonObject(targetArguments(endpoint) + mapOf("attribute" to JsonPrimitive("color_temperature"), "value" to JsonPrimitive(kelvin.coerceIn(2700, 6500).toString())))
+    JsonObject(
+        targetArguments(endpoint) + mapOf(
+            "attribute" to JsonPrimitive("color_temperature"),
+            "action" to JsonPrimitive("set"),
+            "value" to JsonPrimitive(kelvin.coerceIn(2700, 6500).toString()),
+        ),
+    )
 
 /** This policy belongs only to the local controller's private runtime, never to the agent. */
 internal class AqaraOneUseLightAuthorization : McpAuthorization {

@@ -7,11 +7,18 @@ data class VoiceSpeakerOption(val id: String, val label: String)
 
 data class HiddenDeviceRecord(val stableId: String, val displayName: String)
 
+enum class ThemePreference(val label: String) {
+    System("跟随系统（自动切换日/夜磨砂）"),
+    Day("日间磨砂玻璃"),
+    Night("夜间磨砂玻璃"),
+}
+
 data class VoicePreferences(
     val speakerId: String = DefaultSpeakerId,
     val continuousCall: Boolean = true,
     val autoSpeak: Boolean = true,
     val allowInterrupt: Boolean = true,
+    val themeMode: ThemePreference = ThemePreference.System,
 ) {
     companion object {
         const val DefaultSpeakerId = "zh_female_vv_uranus_bigtts"
@@ -24,7 +31,7 @@ data class VoicePreferences(
 }
 
 /**
- * Stores non-secret UI customization (custom device names, hidden devices, voice preferences)
+ * Stores non-secret UI customization (custom device names, hidden devices, voice & theme preferences)
  * locally in SharedPreferences. Credentials never enter this store.
  */
 class LocalPreferencesStore(context: Context) {
@@ -69,6 +76,9 @@ class LocalPreferencesStore(context: Context) {
         continuousCall = prefs.getBoolean(KEY_CONTINUOUS_CALL, true),
         autoSpeak = prefs.getBoolean(KEY_AUTO_SPEAK, true),
         allowInterrupt = prefs.getBoolean(KEY_ALLOW_INTERRUPT, true),
+        themeMode = prefs.getString(KEY_THEME_MODE, ThemePreference.System.name)
+            ?.let { saved -> ThemePreference.entries.firstOrNull { it.name == saved } }
+            ?: ThemePreference.System,
     )
 
     fun updateVoicePreferences(transform: (VoicePreferences) -> VoicePreferences): VoicePreferences {
@@ -78,6 +88,7 @@ class LocalPreferencesStore(context: Context) {
             .putBoolean(KEY_CONTINUOUS_CALL, updated.continuousCall)
             .putBoolean(KEY_AUTO_SPEAK, updated.autoSpeak)
             .putBoolean(KEY_ALLOW_INTERRUPT, updated.allowInterrupt)
+            .putString(KEY_THEME_MODE, updated.themeMode.name)
             .apply()
         return updated
     }
@@ -90,5 +101,6 @@ class LocalPreferencesStore(context: Context) {
         const val KEY_CONTINUOUS_CALL = "voice_continuous_call"
         const val KEY_AUTO_SPEAK = "voice_auto_speak"
         const val KEY_ALLOW_INTERRUPT = "voice_allow_interrupt"
+        const val KEY_THEME_MODE = "ui_theme_mode"
     }
 }

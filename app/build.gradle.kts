@@ -21,12 +21,20 @@ android {
     namespace = "com.aqaraassistant.app"
     compileSdk = 35
     defaultConfig { applicationId = "com.aqaraassistant.app"; minSdk = 33; targetSdk = 35; versionCode = 1; versionName = "0.1.0" }
-    if (aqaraReleaseSigningEnabled) {
-        signingConfigs.create("privateRelease") {
-            storeFile = file(requireNotNull(aqaraReleaseStoreFile))
-            storePassword = requireNotNull(aqaraReleaseStorePassword)
-            keyAlias = requireNotNull(aqaraReleaseKeyAlias)
-            keyPassword = requireNotNull(aqaraReleaseKeyPassword)
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+        if (aqaraReleaseSigningEnabled) {
+            create("privateRelease") {
+                storeFile = file(requireNotNull(aqaraReleaseStoreFile))
+                storePassword = requireNotNull(aqaraReleaseStorePassword)
+                keyAlias = requireNotNull(aqaraReleaseKeyAlias)
+                keyPassword = requireNotNull(aqaraReleaseKeyPassword)
+            }
         }
     }
     buildTypes {
@@ -35,7 +43,10 @@ android {
                 signingConfig = signingConfigs.getByName("privateRelease")
             }
         }
-        getByName("debug") { applicationIdSuffix = ".m1check" }
+        getByName("debug") {
+            applicationIdSuffix = ".m1check"
+            signingConfig = signingConfigs.getByName("debug")
+        }
         create("preview") {
             initWith(getByName("debug"))
             applicationIdSuffix = ".v3preview"

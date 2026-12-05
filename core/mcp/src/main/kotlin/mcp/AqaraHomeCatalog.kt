@@ -189,25 +189,28 @@ class AqaraHomeCatalog(
         }
     }
 
-    /** Executes an explicit synced Aqara scene once via MCP run_scenes. */
+    /** Executes an explicit synced Aqara scene once via official MCP scene_run. */
     suspend fun runScene(scene: AqaraCatalogScene): Boolean = mutex.withLock {
         if (closed) return@withLock false
-        val runSceneTool = ToolId(AqaraMcp.serverId, "run_scenes")
+        val primaryTool = ToolId(AqaraMcp.serverId, "scene_run")
+        val legacyTool = ToolId(AqaraMcp.serverId, "run_scenes")
         val runtime = McpRuntime(factory, credentials, McpAuthorization { id, _ ->
-            id == runSceneTool
+            id == primaryTool || id == legacyTool
         }, timeoutMillis = timeoutMillis).apply { register(AqaraMcp.config()) }
         try {
             val tools = runtime.discoverServer(AqaraMcp.serverId)
-            val discovered = tools.firstOrNull { it.id == runSceneTool }
-            val schemaObj = discovered?.inputSchemaJson?.let(::parseCatalogJson)
+            val discovered = tools.firstOrNull { it.id == primaryTool }
+                ?: tools.firstOrNull { it.id == legacyTool }
+                ?: return@withLock false
+            val schemaObj = parseCatalogJson(discovered.inputSchemaJson)
             val schemaKeys = (schemaObj?.get("properties") as? JsonObject)?.keys.orEmpty()
             val arguments = when {
-                "scenes" in schemaKeys -> JsonObject(mapOf("scenes" to JsonArray(listOf(JsonPrimitive(scene.id.rawValue)))))
                 "scene_ids" in schemaKeys -> JsonObject(mapOf("scene_ids" to JsonArray(listOf(JsonPrimitive(scene.id.rawValue)))))
+                "scenes" in schemaKeys -> JsonObject(mapOf("scenes" to JsonArray(listOf(JsonPrimitive(scene.id.rawValue)))))
                 "scene_id" in schemaKeys -> JsonObject(mapOf("scene_id" to JsonPrimitive(scene.id.rawValue)))
-                else -> JsonObject(mapOf("scenes" to JsonArray(listOf(JsonPrimitive(scene.id.rawValue)))))
+                else -> JsonObject(mapOf("scene_ids" to JsonArray(listOf(JsonPrimitive(scene.id.rawValue)))))
             }
-            when (val result = runtime.invoke(runSceneTool, arguments.toString())) {
+            when (val result = runtime.invoke(discovered.id, arguments.toString())) {
                 is ToolResult.Success -> {
                     val parsed = parseCatalogJson(result.contentJson)
                     parsed == null || !catalogServiceError(parsed)
