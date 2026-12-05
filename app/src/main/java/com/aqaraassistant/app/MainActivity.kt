@@ -34,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
@@ -61,9 +62,24 @@ import com.aqaraassistant.app.home.V3SceneUiState
 import com.aqaraassistant.app.home.action
 import com.aqaraassistant.app.home.opposite
 import com.aqaraassistant.app.home.reading
-import com.aqaraassistant.app.security.GeminiTextCredential
+import com.aqaraassistant.app.model.TextModelProfile
+import com.aqaraassistant.app.model.migrateLegacyCredentials
+import com.aqaraassistant.app.model.openTextModelGateway
+import com.aqaraassistant.app.model.textModelSupportsTools
+import com.aqaraassistant.app.permissions.AppPermissionKind
+import com.aqaraassistant.app.permissions.AppPermissionStatus
+import com.aqaraassistant.app.update.ApkDownloadResult
+import com.aqaraassistant.app.update.AppUpdateChecker
+import com.aqaraassistant.app.update.AppUpdateManifest
+import com.aqaraassistant.app.update.UpdateCheckResult
+import com.aqaraassistant.app.storage.AppLanguagePreference
+import com.aqaraassistant.designsystem.V3Orb
+import com.aqaraassistant.designsystem.V3OrbExpression
+import com.aqaraassistant.designsystem.V3OrbMode
+import androidx.core.content.FileProvider
 import com.aqaraassistant.app.security.ProviderSecretStore
-import com.aqaraassistant.app.settings.TextProvider
+import com.aqaraassistant.app.BuildConfig
+import com.aqaraassistant.app.R
 import com.aqaraassistant.app.settings.V3CredentialStatus
 import com.aqaraassistant.app.settings.V3SettingsScreen
 import com.aqaraassistant.app.settings.V3SettingsUiState
@@ -85,8 +101,6 @@ import com.aqaraassistant.app.voice.voiceStatusForDisplay
 import com.aqaraassistant.designsystem.LocalV3Glass
 import com.aqaraassistant.designsystem.V3Destination
 import com.aqaraassistant.designsystem.V3GlassPalette
-import com.aqaraassistant.llm.DeepSeekGateway
-import com.aqaraassistant.llm.GeminiTextGateway
 import com.aqaraassistant.llm.LlmEvent
 import com.aqaraassistant.llm.LlmException
 import com.aqaraassistant.llm.LlmFinishReason
@@ -152,9 +166,14 @@ import kotlin.coroutines.coroutineContext
 data class V3LocalHomeState(
     val home: V3HomeUiState = V3HomeUiState(),
     val aqara: V3CredentialStatus = V3CredentialStatus.NotConfigured,
-    val deepSeek: V3CredentialStatus = V3CredentialStatus.NotConfigured,
-    val gemini: V3CredentialStatus = V3CredentialStatus.NotConfigured,
-    val textProvider: TextProvider = TextProvider.DeepSeek,
+    val textModelProfiles: List<TextModelProfile> = emptyList(),
+    val activeTextModelId: String? = null,
+    val textModelStatusById: Map<String, V3CredentialStatus> = emptyMap(),
+    val appLanguage: AppLanguagePreference = AppLanguagePreference.System,
+    val autoUpdateEnabled: Boolean = true,
+    val updateManifestUrl: String = AppUpdateManifest.DEFAULT_MANIFEST_URL,
+    val updateMessage: String? = null,
+    val pendingUpdate: AppUpdateManifest? = null,
     val voiceStt: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val voiceTts: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val voicePrefs: VoicePreferences = VoicePreferences(),
@@ -211,8 +230,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     internal val sceneShapeStatus = sceneShape.asStateFlow()
 
     private var aqaraChange: Job? = null
-    private var deepSeekChange: Job? = null
-    private var geminiChange: Job? = null
+    private var textModelChange: Job? = null
+    @Volatile private var voiceCallNeedsGreeting = false
+    private var updateJob: Job? = null
     private var assistantTurn: Job? = null
     private var autoSpeakJob: Job? = null
     private var voiceTestJob: Job? = null
@@ -330,6 +350,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     internal fun enterVoiceCall(autoStart: Boolean = true) {
         cancelHoldToTalk()
+        voiceCallNeedsGreeting = true
         voiceCallActiveMutable.value = true
         voiceUserCaptionMutable.value = null
         voiceReplyCaptionMutable.value = null
@@ -354,8 +375,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         preparingVoice.value = true
         voicePrepare = viewModelScope.launch {
             try {
-                val activeTextKey = state.value.textProvider.storageKey
-                val credentialsAvailable = listOf(VOICE_STT, VOICE_TTS, activeTextKey)
+                val activeProfile = activeTextProfile()
+                val activeTextKey = activeProfile?.secretStorageKey()
+                val credentialsAvailable = activeTextKey != null &&
+                    listOf(VOICE_STT, VOICE_TTS, activeTextKey)
                     .all { provider -> !localSpeechKey(provider).isNullOrBlank() }
                 ensureActive()
                 if (voiceStartEpoch != epoch ||
@@ -372,6 +395,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 showVoice.value = true
                 voiceCallActiveMutable.value = true
                 mutable.update { it.copy(assistantText = null, assistantHint = null) }
+                if (voiceCallNeedsGreeting) {
+                    voiceCallNeedsGreeting = false
+                    speakBlocking(getApplication<Application>().getString(R.string.voice_greeting))
+                }
                 azVoice.start(turn.frames)
             } finally {
                 if (voiceStartEpoch == epoch) preparingVoice.value = false
@@ -450,7 +477,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             stopHomeVoiceBar()
             return
         }
-        if (!hasMicrophonePermission() || state.value.voiceStt !in usableVoiceCredentials || state.value.textCredential() !in usableVoiceCredentials) {
+        if (!hasMicrophonePermission() || state.value.voiceStt !in usableVoiceCredentials || state.value.activeTextCredential() !in usableVoiceCredentials) {
             homeBarStatusMutable.value = "请先在「我的」配置模型与语音识别并允许麦克风"
             return
         }
@@ -526,7 +553,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     internal fun startHomeHoldToTalk() {
         if (!foreground || !hasMicrophonePermission()) return
-        if (state.value.voiceStt !in usableVoiceCredentials || state.value.textCredential() !in usableVoiceCredentials) {
+        if (state.value.voiceStt !in usableVoiceCredentials || state.value.activeTextCredential() !in usableVoiceCredentials) {
             homeBarStatusMutable.value = "请先在「我的」配置模型与语音识别"
             return
         }
@@ -1106,15 +1133,17 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     private suspend fun executeLlmWithHomeTools(prompt: String, forVoice: Boolean): String {
-        val selected = state.value.textProvider
-        val stored = withContext(Dispatchers.IO) { secrets.load(selected.storageKey) }
+        val profile = activeTextProfile()
+        if (profile == null) {
+            return "请先到「我的」添加并选择文字模型配置。"
+        }
+        val stored = withContext(Dispatchers.IO) { secrets.load(profile.secretStorageKey()) }
         coroutineContext.ensureActive()
         val secret = (stored as? ProviderSecretStore.ReadResult.Available)?.value
-        val gemini = if (selected == TextProvider.Gemini) secret?.let { GeminiTextCredential.decode(it) } else null
-        if (secret == null || (selected == TextProvider.Gemini && gemini == null)) {
-            return "请先到「我的」配置 ${selected.label} API Key。"
+        if (secret == null) {
+            return "请先到「我的」配置 ${profile.name} 的 API Key。"
         }
-        val tools = if (gemini == null) smartHomeToolDefinitions() else emptyList()
+        val tools = if (textModelSupportsTools(profile)) smartHomeToolDefinitions() else emptyList()
         val historyMessages = mutableListOf<LlmMessage>(
             LlmMessage.System(
                 buildHomeContextPrompt() + if (forVoice) " 请用自然口语化的简短中文回复，适合语音对话朗读。" else "",
@@ -1132,9 +1161,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
         var owned: AutoCloseable? = null
         try {
-            val client: LlmGateway = if (gemini != null) GeminiTextGateway { gemini.key }.also { owned = it }
-            else DeepSeekGateway { secret }.also { owned = it }
-            val modelName = gemini?.model ?: "deepseek-chat"
+            val client = openTextModelGateway(profile) { secret }
+            owned = client as? AutoCloseable
+            val modelName = profile.model
             var finalReply = ""
             repeat(3) {
                 val buffer = StringBuilder()
@@ -1181,8 +1210,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 }
                 if (finish == LlmFinishReason.STOP && finalReply.isNotBlank()) {
                     mutable.update {
-                        if (selected == TextProvider.Gemini) it.copy(gemini = V3CredentialStatus.Verified)
-                        else it.copy(deepSeek = V3CredentialStatus.Verified)
+                        val statuses = it.textModelStatusById.toMutableMap()
+                        statuses[profile.id] = V3CredentialStatus.Verified
+                        it.copy(textModelStatusById = statuses)
                     }
                     return finalReply
                 }
@@ -1193,9 +1223,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             throw e
         } catch (e: LlmException) {
             return when (e.httpStatus) {
-                401, 403 -> "${selected.label} 未接受这枚 Key，请检查本机配置。"
-                402 -> "${selected.label} 提示额度不足。"
-                429 -> "${selected.label} 请求受限，请稍后重试。"
+                401, 403 -> "${profile.name} 未接受这枚 Key，请检查本机配置。"
+                402 -> "${profile.name} 提示额度不足。"
+                429 -> "${profile.name} 请求受限，请稍后重试。"
                 else -> "模型回复未完成，请检查连接和模型名称后重试。"
             }
         } catch (_: Exception) {
@@ -1673,19 +1703,25 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             }
         }
         viewModelScope.launch {
-            val initial = withContext(Dispatchers.IO) {
-                Triple(credentialStatus(secrets.load("aqara")), credentialStatus(secrets.load("deepseek")),
-                    credentialStatus(secrets.load("gemini")))
+            val aqaraStatus = withContext(Dispatchers.IO) {
+                migrateLegacyCredentials(secrets, prefs)
+                credentialStatus(secrets.load("aqara"))
             }
+            reloadTextModelState()
             mutable.update { current ->
                 current.copy(
-                    aqara = if (aqaraChange == null) initial.first else current.aqara,
-                    deepSeek = if (deepSeekChange == null) initial.second else current.deepSeek,
-                    gemini = if (geminiChange == null) initial.third else current.gemini,
+                    aqara = if (aqaraChange == null) aqaraStatus else current.aqara,
+                    appLanguage = prefs.appLanguage(),
+                    autoUpdateEnabled = prefs.autoUpdateEnabled(),
+                    updateManifestUrl = prefs.updateManifestUrl(),
                 )
             }
-            if (aqaraChange == null && initial.first == V3CredentialStatus.SavedLocally) {
+            if (aqaraChange == null && aqaraStatus == V3CredentialStatus.SavedLocally) {
                 refreshAqara()
+            }
+            val app = getApplication<AqaraApplication>()
+            app.backgroundUpdateManifest?.let { manifest ->
+                mutable.update { it.copy(pendingUpdate = manifest, updateMessage = app.backgroundUpdateMessage) }
             }
         }
         // Bidirectional Voice Call manager:
@@ -1742,42 +1778,166 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     fun saveAqara(token: String) = changeCredential("aqara", token)
-    fun saveDeepSeek(key: String) = changeCredential("deepseek", key)
     fun removeAqara() = changeCredential("aqara", null)
-    fun removeDeepSeek() = changeCredential("deepseek", null)
 
-    fun saveGemini(model: String, key: String) {
-        val entry = GeminiTextCredential.create(model, key) ?: return
-        updateGemini(entry)
+    private fun activeTextProfile(): TextModelProfile? {
+        val id = state.value.activeTextModelId ?: return null
+        return state.value.textModelProfiles.firstOrNull { it.id == id }
     }
 
-    fun removeGemini() = updateGemini(null)
-
-    internal fun chooseTextProvider(provider: TextProvider) {
-        if (!foreground || (provider == TextProvider.Gemini &&
-            (state.value.gemini !in usableVoiceCredentials || geminiChange?.isActive == true))
-        ) return
-        cancelAssistant()
-        mutable.update { it.copy(textProvider = provider) }
-    }
-
-    private fun updateGemini(entry: GeminiTextCredential?) {
-        if (geminiChange?.isActive == true) return
-        cancelAssistant()
-        geminiChange = viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                if (entry == null) secrets.remove("gemini") else secrets.save("gemini", entry.encode())
-            }
-            val status = when (result) {
-                ProviderSecretStore.WriteResult.Saved -> V3CredentialStatus.SavedLocally
-                ProviderSecretStore.WriteResult.Removed -> V3CredentialStatus.NotConfigured
-                else -> V3CredentialStatus.Unavailable
-            }
-            mutable.update {
-                it.copy(gemini = status, textProvider = if (status == V3CredentialStatus.SavedLocally)
-                    it.textProvider else TextProvider.DeepSeek)
+    private suspend fun reloadTextModelState() {
+        val profiles = prefs.loadTextModelProfiles()
+        val statuses = withContext(Dispatchers.IO) {
+            profiles.associate { profile ->
+                profile.id to credentialStatus(secrets.load(profile.secretStorageKey()))
             }
         }
+        val active = prefs.activeTextModelId()?.takeIf { id -> profiles.any { it.id == id } }
+            ?: profiles.firstOrNull()?.id
+        if (active != prefs.activeTextModelId()) prefs.setActiveTextModelId(active)
+        mutable.update {
+            it.copy(
+                textModelProfiles = profiles,
+                activeTextModelId = active,
+                textModelStatusById = statuses,
+            )
+        }
+    }
+
+    fun saveTextModelProfile(profile: TextModelProfile, apiKey: String) {
+        if (textModelChange?.isActive == true) return
+        cancelAssistant()
+        textModelChange = viewModelScope.launch {
+            val profiles = prefs.loadTextModelProfiles().filterNot { it.id == profile.id } + profile
+            val write = withContext(Dispatchers.IO) { secrets.save(profile.secretStorageKey(), apiKey.trim()) }
+            if (write != ProviderSecretStore.WriteResult.Saved) return@launch
+            prefs.saveTextModelProfiles(profiles)
+            if (prefs.activeTextModelId() == null) prefs.setActiveTextModelId(profile.id)
+            reloadTextModelState()
+        }
+    }
+
+    fun removeTextModelProfile(id: String) {
+        if (textModelChange?.isActive == true) return
+        textModelChange = viewModelScope.launch {
+            val profiles = prefs.loadTextModelProfiles().filterNot { it.id == id }
+            withContext(Dispatchers.IO) { secrets.remove(TextModelProfile.secretStorageKey(id)) }
+            prefs.saveTextModelProfiles(profiles)
+            if (prefs.activeTextModelId() == id) {
+                prefs.setActiveTextModelId(profiles.firstOrNull()?.id)
+            }
+            reloadTextModelState()
+        }
+    }
+
+    fun setActiveTextModel(id: String) {
+        if (state.value.textModelProfiles.none { it.id == id }) return
+        prefs.setActiveTextModelId(id)
+        mutable.update { it.copy(activeTextModelId = id) }
+    }
+
+    fun testTextModelConnection(id: String) {
+        val profile = state.value.textModelProfiles.firstOrNull { it.id == id } ?: return
+        viewModelScope.launch {
+            val result = executeLlmWithHomeTools("回复 OK", forVoice = false)
+            mutable.update {
+                it.copy(updateMessage = if (result.contains("OK", ignoreCase = true) || result.length > 2) {
+                    "${profile.name} 连接正常"
+                } else result.take(120))
+            }
+        }
+    }
+
+    fun checkForUpdate() {
+        updateJob?.cancel()
+        updateJob = viewModelScope.launch {
+            val checker = AppUpdateChecker(getApplication())
+            when (val check = checker.checkForUpdate(prefs.updateManifestUrl(), BuildConfig.VERSION_CODE)) {
+                UpdateCheckResult.Unavailable -> mutable.update {
+                    it.copy(updateMessage = getApplication<Application>().getString(R.string.update_unavailable))
+                }
+                is UpdateCheckResult.UpToDate -> mutable.update {
+                    it.copy(
+                        updateMessage = getApplication<Application>().getString(
+                            R.string.update_up_to_date,
+                            check.remoteVersion,
+                        ),
+                        pendingUpdate = null,
+                    )
+                }
+                is UpdateCheckResult.UpdateAvailable -> mutable.update {
+                    it.copy(
+                        pendingUpdate = check.manifest,
+                        updateMessage = getApplication<Application>().getString(
+                            R.string.update_available,
+                            check.manifest.version,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissPendingUpdate() {
+        mutable.update { it.copy(pendingUpdate = null) }
+    }
+
+    fun installPendingUpdate() {
+        val manifest = state.value.pendingUpdate ?: return
+        viewModelScope.launch {
+            mutable.update { it.copy(updateMessage = getApplication<Application>().getString(R.string.update_downloading)) }
+            when (val downloaded = AppUpdateChecker(getApplication()).downloadAndVerify(manifest)) {
+                ApkDownloadResult.HashMismatch -> mutable.update {
+                    it.copy(updateMessage = getApplication<Application>().getString(R.string.update_hash_failed))
+                }
+                ApkDownloadResult.NetworkError -> mutable.update {
+                    it.copy(updateMessage = getApplication<Application>().getString(R.string.update_unavailable))
+                }
+                is ApkDownloadResult.Ready -> {
+                    val context = getApplication<Application>()
+                    if (!AppPermissionStatus.canRequestPackageInstalls(context)) {
+                        mutable.update {
+                            it.copy(updateMessage = getApplication<Application>().getString(R.string.update_install_need_permission))
+                        }
+                        return@launch
+                    }
+                    val uri = FileProvider.getUriForFile(
+                        context,
+                        "${context.packageName}.fileprovider",
+                        downloaded.file,
+                    )
+                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, "application/vnd.android.package-archive")
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(intent)
+                    mutable.update { it.copy(pendingUpdate = null) }
+                }
+            }
+        }
+    }
+
+    fun setAutoUpdateEnabled(enabled: Boolean) {
+        prefs.setAutoUpdateEnabled(enabled)
+        mutable.update { it.copy(autoUpdateEnabled = enabled) }
+    }
+
+    fun setUpdateManifestUrl(url: String) {
+        prefs.setUpdateManifestUrl(url)
+        mutable.update { it.copy(updateManifestUrl = prefs.updateManifestUrl()) }
+    }
+
+    fun selectAppLanguage(preference: AppLanguagePreference) {
+        prefs.setAppLanguage(preference)
+        mutable.update { it.copy(appLanguage = preference) }
+        getApplication<AqaraApplication>().applyLanguage(preference)
+    }
+
+    internal fun openPermissionSettings(kind: AppPermissionKind) {
+        val context = getApplication<Application>()
+        try {
+            context.startActivity(AppPermissionStatus.settingsIntent(context, kind))
+        } catch (_: Exception) {}
     }
 
     fun saveVoiceStt(key: String) = changeVoiceCredential(VOICE_STT, key)
@@ -1823,7 +1983,6 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             refresh?.cancel()
             mutable.update { it.copy(home = V3HomeUiState(), loading = false, savingAqara = true, connectionHint = null, aqaraHomeChoices = emptyList()) }
         } else {
-            deepSeekChange?.cancel()
             cancelAssistant()
         }
         val job = viewModelScope.launch {
@@ -1845,10 +2004,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                         else -> "无法更新本机凭据，请重试。"
                     },
                 )
-                else current.copy(deepSeek = status)
+                else current
             }
         }
-        if (provider == "aqara") aqaraChange = job else deepSeekChange = job
+        if (provider == "aqara") aqaraChange = job
     }
 
     internal fun closeSceneShape() {
@@ -2105,10 +2264,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         if (!foreground || assistantTurn?.isActive == true || voiceState.value.isVoiceRunning() ||
             voicePrepare?.isActive == true
         ) return
-        val selected = state.value.textProvider
-        if (state.value.textCredential() !in usableVoiceCredentials ||
-            (selected == TextProvider.Gemini && geminiChange?.isActive == true) ||
-            (selected == TextProvider.DeepSeek && deepSeekChange?.isActive == true)
+        if (state.value.activeTextCredential() !in usableVoiceCredentials ||
+            textModelChange?.isActive == true
         ) return
         showVoice.value = false
         if (prompt.isBlank() || prompt.length > 2000 ||
@@ -2120,9 +2277,11 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
         appendChat(V3ChatRole.User, prompt)
         autoSpeakJob?.cancel()
+        val profileLabel = state.value.textModelProfiles
+            .firstOrNull { it.id == state.value.activeTextModelId }?.name ?: "文字模型"
         assistantTurn = viewModelScope.launch {
             mutable.update { it.copy(assistantMode = V3AssistantMode.Processing, assistantText = null,
-                assistantHint = "${selected.label} 正在思考…") }
+                assistantHint = "$profileLabel 正在思考…") }
             val reply = executeLlmWithHomeTools(prompt, forVoice = false)
             ensureActive()
             mutable.update { it.copy(assistantMode = V3AssistantMode.Idle, assistantText = reply, assistantHint = null) }
@@ -2228,10 +2387,14 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
 private val usableVoiceCredentials = setOf(V3CredentialStatus.SavedLocally, V3CredentialStatus.Verified)
 
-private fun V3LocalHomeState.textCredential() = if (textProvider == TextProvider.Gemini) gemini else deepSeek
+private fun V3LocalHomeState.activeTextCredential(): V3CredentialStatus {
+    val id = activeTextModelId ?: return V3CredentialStatus.NotConfigured
+    return textModelStatusById[id] ?: V3CredentialStatus.NotConfigured
+}
 
 private fun V3LocalHomeState.voiceConfigured(): Boolean =
-    textCredential() in usableVoiceCredentials && voiceStt in usableVoiceCredentials && voiceTts in usableVoiceCredentials
+    activeTextCredential() in usableVoiceCredentials && voiceStt in usableVoiceCredentials &&
+        voiceTts in usableVoiceCredentials
 
 private fun VoiceState.isVoiceRunning(): Boolean = when (this) {
     is VoiceState.Listening, is VoiceState.Resolving, is VoiceState.Speaking, is VoiceState.AwaitingDeviceResult -> true
@@ -2439,9 +2602,15 @@ class MainActivity : ComponentActivity() {
                         uiState = V3SettingsUiState(
                             homeLabel = screen.home.home?.name,
                             aqara = screen.aqara,
-                            deepSeek = screen.deepSeek,
-                            gemini = screen.gemini,
-                            textProvider = screen.textProvider,
+                            textModelProfiles = screen.textModelProfiles,
+                            activeTextModelId = screen.activeTextModelId,
+                            textModelStatusById = screen.textModelStatusById,
+                            appLanguage = screen.appLanguage,
+                            autoUpdateEnabled = screen.autoUpdateEnabled,
+                            updateManifestUrl = screen.updateManifestUrl,
+                            updateMessage = screen.updateMessage,
+                            versionName = BuildConfig.VERSION_NAME,
+                            versionCode = BuildConfig.VERSION_CODE,
                             voiceStt = screen.voiceStt,
                             voiceTts = screen.voiceTts,
                             voicePrefs = screen.voicePrefs,
@@ -2456,11 +2625,15 @@ class MainActivity : ComponentActivity() {
                         onSelectDestination = navigate,
                         onSaveAqara = model::saveAqara,
                         onRemoveAqara = model::removeAqara,
-                        onSaveDeepSeek = model::saveDeepSeek,
-                        onRemoveDeepSeek = model::removeDeepSeek,
-                        onSaveGemini = model::saveGemini,
-                        onRemoveGemini = model::removeGemini,
-                        onChooseTextProvider = model::chooseTextProvider,
+                        onSaveTextModelProfile = model::saveTextModelProfile,
+                        onRemoveTextModelProfile = model::removeTextModelProfile,
+                        onSetActiveTextModel = model::setActiveTextModel,
+                        onTestTextModel = model::testTextModelConnection,
+                        onCheckForUpdate = model::checkForUpdate,
+                        onToggleAutoUpdate = model::setAutoUpdateEnabled,
+                        onSetUpdateManifestUrl = model::setUpdateManifestUrl,
+                        onSelectAppLanguage = model::selectAppLanguage,
+                        onOpenPermissionSettings = model::openPermissionSettings,
                         onSaveVoiceStt = model::saveVoiceStt,
                         onRemoveVoiceStt = model::removeVoiceStt,
                         onSaveVoiceTts = model::saveVoiceTts,
@@ -2489,13 +2662,17 @@ class MainActivity : ComponentActivity() {
                                 is VoiceState.Failed -> V3AssistantMode.Error
                                 else -> V3AssistantMode.Idle
                             },
-                            connectionLabel = if (voiceCallMode) {
-                                "豆包实时语音 · ${screen.textProvider.label}" +
-                                    if (screen.aqara == V3CredentialStatus.Verified) " · Aqara MCP 已接入" else ""
-                            } else when (screen.textCredential()) {
-                                V3CredentialStatus.Verified -> "${screen.textProvider.label} 已验证"
-                                V3CredentialStatus.SavedLocally -> "${screen.textProvider.label} Key 已保存"
-                                else -> "${screen.textProvider.label} 尚未配置"
+                            connectionLabel = run {
+                                val profileName = screen.textModelProfiles
+                                    .firstOrNull { it.id == screen.activeTextModelId }?.name ?: "文字模型"
+                                if (voiceCallMode) {
+                                    "豆包实时语音 · $profileName" +
+                                        if (screen.aqara == V3CredentialStatus.Verified) " · Aqara MCP 已接入" else ""
+                                } else when (screen.activeTextCredential()) {
+                                    V3CredentialStatus.Verified -> "$profileName 已验证"
+                                    V3CredentialStatus.SavedLocally -> "$profileName Key 已保存"
+                                    else -> "$profileName 尚未配置"
+                                }
                             },
                             headline = if (voiceCallMode) null else "智能助手",
                             detail = if (voiceCallMode) voiceReplyCaption else screen.assistantText,
@@ -2518,7 +2695,7 @@ class MainActivity : ComponentActivity() {
                             voiceEndLabel = if (voice is VoiceState.Listening && !inputFinished) "发给AI" else "打断",
                             textEntryEnabled = !voiceActive && !voicePreparing &&
                                 screen.assistantMode != V3AssistantMode.Processing &&
-                                screen.textCredential() in usableVoiceCredentials,
+                                screen.activeTextCredential() in usableVoiceCredentials,
                             holdToTalkActive = holdActive,
                             holdToTalkTranscript = holdTranscript,
                             messages = chatMessages,
@@ -2619,6 +2796,27 @@ class MainActivity : ComponentActivity() {
                             destination = V3Destination.Profile
                         },
                         onReorderDevices = model::reorderDevices,
+                    )
+                }
+                screen.pendingUpdate?.let { manifest ->
+                    AlertDialog(
+                        onDismissRequest = model::dismissPendingUpdate,
+                        title = {
+                            Text(stringResource(R.string.update_available, manifest.version))
+                        },
+                        text = {
+                            Text(manifest.notes.ifBlank { screen.updateMessage.orEmpty() })
+                        },
+                        confirmButton = {
+                            TextButton(onClick = model::installPendingUpdate) {
+                                Text(stringResource(R.string.about_check_update))
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = model::dismissPendingUpdate) {
+                                Text(stringResource(R.string.action_cancel))
+                            }
+                        },
                     )
                 }
             }

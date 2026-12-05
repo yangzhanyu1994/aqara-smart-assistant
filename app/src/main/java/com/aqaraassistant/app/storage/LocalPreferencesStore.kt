@@ -2,6 +2,7 @@ package com.aqaraassistant.app.storage
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.aqaraassistant.app.model.TextModelProfile
 
 data class VoiceSpeakerOption(val id: String, val label: String)
 
@@ -11,6 +12,12 @@ enum class ThemePreference(val label: String) {
     System("跟随系统（自动切换日/夜磨砂）"),
     Day("日间磨砂玻璃"),
     Night("夜间磨砂玻璃"),
+}
+
+enum class AppLanguagePreference(val tag: String?) {
+    System(null),
+    Chinese("zh"),
+    English("en"),
 }
 
 data class VoicePreferences(
@@ -104,6 +111,50 @@ class LocalPreferencesStore(context: Context) {
         return updated
     }
 
+    fun loadTextModelProfiles(): List<TextModelProfile> =
+        TextModelProfile.decodeProfilesJson(prefs.getString(KEY_TEXT_MODEL_PROFILES, null))
+
+    fun saveTextModelProfiles(profiles: List<TextModelProfile>) {
+        prefs.edit()
+            .putString(KEY_TEXT_MODEL_PROFILES, TextModelProfile.encodeProfilesJson(profiles))
+            .apply()
+    }
+
+    fun activeTextModelId(): String? = prefs.getString(KEY_ACTIVE_TEXT_MODEL, null)?.takeIf { it.isNotBlank() }
+
+    fun setActiveTextModelId(id: String?) {
+        prefs.edit().apply {
+            if (id.isNullOrBlank()) remove(KEY_ACTIVE_TEXT_MODEL) else putString(KEY_ACTIVE_TEXT_MODEL, id)
+        }.apply()
+    }
+
+    fun appLanguage(): AppLanguagePreference =
+        prefs.getString(KEY_APP_LANGUAGE, AppLanguagePreference.System.name)
+            ?.let { saved -> AppLanguagePreference.entries.firstOrNull { it.name == saved } }
+            ?: AppLanguagePreference.System
+
+    fun setAppLanguage(preference: AppLanguagePreference) {
+        prefs.edit().putString(KEY_APP_LANGUAGE, preference.name).apply()
+    }
+
+    fun autoUpdateEnabled(): Boolean = prefs.getBoolean(KEY_AUTO_UPDATE, true)
+
+    fun setAutoUpdateEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_UPDATE, enabled).apply()
+    }
+
+    fun updateManifestUrl(): String =
+        prefs.getString(KEY_UPDATE_MANIFEST_URL, null)?.takeIf { it.startsWith("https://") }
+            ?: com.aqaraassistant.app.update.AppUpdateManifest.DEFAULT_MANIFEST_URL
+
+    fun setUpdateManifestUrl(url: String) {
+        val trimmed = url.trim()
+        prefs.edit().apply {
+            if (trimmed.startsWith("https://")) putString(KEY_UPDATE_MANIFEST_URL, trimmed.take(512))
+            else remove(KEY_UPDATE_MANIFEST_URL)
+        }.apply()
+    }
+
     private companion object {
         const val PREFS_NAME = "aqara_v3_local_prefs"
         const val PREFIX_RENAME = "rename::"
@@ -114,5 +165,10 @@ class LocalPreferencesStore(context: Context) {
         const val KEY_ALLOW_INTERRUPT = "voice_allow_interrupt"
         const val KEY_THEME_MODE = "ui_theme_mode"
         const val KEY_DEVICE_ORDER = "home_device_order"
+        const val KEY_TEXT_MODEL_PROFILES = "text_model_profiles_json"
+        const val KEY_ACTIVE_TEXT_MODEL = "active_text_model_id"
+        const val KEY_APP_LANGUAGE = "app_language"
+        const val KEY_AUTO_UPDATE = "auto_update_enabled"
+        const val KEY_UPDATE_MANIFEST_URL = "update_manifest_url"
     }
 }

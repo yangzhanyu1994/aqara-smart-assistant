@@ -1,0 +1,53 @@
+package com.aqaraassistant.app
+
+import android.app.Application
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.os.LocaleListCompat
+import com.aqaraassistant.app.storage.AppLanguagePreference
+import com.aqaraassistant.app.storage.LocalPreferencesStore
+import com.aqaraassistant.app.update.AppUpdateChecker
+import com.aqaraassistant.app.update.UpdateCheckResult
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+
+class AqaraApplication : Application() {
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val prefs by lazy { LocalPreferencesStore(this) }
+    @Volatile var backgroundUpdateMessage: String? = null
+    @Volatile var backgroundUpdateManifest: com.aqaraassistant.app.update.AppUpdateManifest? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        applyLanguage(prefs.appLanguage())
+        if (prefs.autoUpdateEnabled()) {
+            appScope.launch {
+                val checker = AppUpdateChecker(this@AqaraApplication)
+                when (
+                    val result = checker.checkForUpdate(
+                        prefs.updateManifestUrl(),
+                        BuildConfig.VERSION_CODE,
+                    )
+                ) {
+                    UpdateCheckResult.Unavailable -> Unit
+                    is UpdateCheckResult.UpToDate -> Unit
+                    is UpdateCheckResult.UpdateAvailable -> {
+                        backgroundUpdateManifest = result.manifest
+                        backgroundUpdateMessage = getString(
+                            R.string.update_available_toast,
+                            result.manifest.version,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun applyLanguage(preference: AppLanguagePreference) {
+        val tag = preference.tag
+        val locales = if (tag == null) LocaleListCompat.getEmptyLocaleList()
+        else LocaleListCompat.forLanguageTags(tag)
+        AppCompatDelegate.setApplicationLocales(locales)
+    }
+}

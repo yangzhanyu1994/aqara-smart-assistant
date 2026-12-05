@@ -79,6 +79,10 @@ import com.aqaraassistant.app.R
 import com.aqaraassistant.designsystem.LocalV3Glass
 import com.aqaraassistant.designsystem.V3Destination
 import com.aqaraassistant.designsystem.V3Glass
+import com.aqaraassistant.designsystem.V3Orb
+import com.aqaraassistant.designsystem.V3OrbExpression
+import com.aqaraassistant.designsystem.V3OrbMode
+import androidx.compose.ui.res.stringResource
 
 data class V3HomeUiState(
     val greeting: String = "你好",
@@ -663,13 +667,13 @@ private fun GeminiVoiceInputBar(
                 V3Text(
                     transcriptLine?.takeIf { it.isNotBlank() }
                         ?: statusLine?.takeIf { it.isNotBlank() }
-                        ?: "轻点唤醒小家 · 长按直接说话松手发送",
+                        ?: stringResource(R.string.home_voice_hint),
                     14, 20,
                     color = palette.onGlass,
                     maxLines = 2,
                 )
                 V3Text(
-                    if (active) "流光加速中 · 再次轻点可停止" else "不跳转页面 · 控灯 / 场景 / 定时 / 记忆",
+                    if (active) stringResource(R.string.home_voice_active) else stringResource(R.string.home_voice_sub),
                     11, 15,
                     color = if (active) Color(0xFF38BDF8) else palette.secondaryText,
                     maxLines = 1,
@@ -679,7 +683,11 @@ private fun GeminiVoiceInputBar(
                 Modifier.size(38.dp).clip(CircleShape).background(badgeBrush),
                 contentAlignment = Alignment.Center,
             ) {
-                V3Text(if (active) "◉" else "🎙", 16, 20, color = Color.White)
+                V3Orb(
+                    mode = V3OrbMode.Animated,
+                    expression = if (active) V3OrbExpression.Listening else V3OrbExpression.Idle,
+                    size = 32.dp,
+                )
             }
         }
     }

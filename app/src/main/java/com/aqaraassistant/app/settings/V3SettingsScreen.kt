@@ -66,11 +66,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import com.aqaraassistant.app.R
-import com.aqaraassistant.app.security.AqaraCredentialPaste
-import com.aqaraassistant.app.security.GeminiTextCredential
 import android.content.Intent
 import android.provider.Settings
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import com.aqaraassistant.app.R
+import com.aqaraassistant.app.security.AqaraCredentialPaste
+import com.aqaraassistant.app.model.TextModelProfile
+import com.aqaraassistant.app.model.TextModelProtocol
+import com.aqaraassistant.app.permissions.AppPermissionKind
+import com.aqaraassistant.app.permissions.AppPermissionStatus
+import com.aqaraassistant.app.storage.AppLanguagePreference
 import com.aqaraassistant.app.storage.HiddenDeviceRecord
 import com.aqaraassistant.app.storage.MemoryGraphTriple
 import com.aqaraassistant.app.storage.ThemePreference
@@ -98,16 +104,18 @@ enum class V3CredentialStatus(internal val label: String) {
     Unavailable("凭据暂不可用"),
 }
 
-enum class TextProvider(val label: String, val storageKey: String) {
-    DeepSeek("DeepSeek", "deepseek"), Gemini("Gemini", "gemini"),
-}
-
 data class V3SettingsUiState(
     val homeLabel: String? = null,
     val aqara: V3CredentialStatus = V3CredentialStatus.NotConfigured,
-    val deepSeek: V3CredentialStatus = V3CredentialStatus.NotConfigured,
-    val gemini: V3CredentialStatus = V3CredentialStatus.NotConfigured,
-    val textProvider: TextProvider = TextProvider.DeepSeek,
+    val textModelProfiles: List<TextModelProfile> = emptyList(),
+    val activeTextModelId: String? = null,
+    val textModelStatusById: Map<String, V3CredentialStatus> = emptyMap(),
+    val appLanguage: AppLanguagePreference = AppLanguagePreference.System,
+    val autoUpdateEnabled: Boolean = true,
+    val updateManifestUrl: String = "",
+    val updateMessage: String? = null,
+    val versionName: String = "",
+    val versionCode: Int = 0,
     val aqaraConnectionHint: String? = null,
     val aqaraBusy: Boolean = false,
     val aqaraHomeChoices: List<AqaraCatalogHome> = emptyList(),
@@ -127,7 +135,7 @@ private enum class SettingsTab(val label: String, val semanticsLabel: String) {
 }
 
 private enum class Provider(val label: String) {
-    Aqara("Aqara MCP"), DeepSeek("DeepSeek"), Gemini("Gemini"), VoiceStt("豆包实时语音识别"), VoiceTts("豆包流式语音合成"),
+    Aqara("Aqara MCP"), VoiceStt("豆包实时语音识别"), VoiceTts("豆包流式语音合成"),
 }
 
 private val ExecutionTime = DateTimeFormatter.ofPattern("HH:mm")
@@ -147,11 +155,15 @@ fun V3SettingsScreen(
     onSelectDestination: (V3Destination) -> Unit,
     onSaveAqara: (bearerToken: String) -> Unit,
     onRemoveAqara: () -> Unit,
-    onSaveDeepSeek: (apiKey: String) -> Unit,
-    onRemoveDeepSeek: () -> Unit,
-    onSaveGemini: (String, String) -> Unit,
-    onRemoveGemini: () -> Unit,
-    onChooseTextProvider: (TextProvider) -> Unit,
+    onSaveTextModelProfile: (TextModelProfile, apiKey: String) -> Unit,
+    onRemoveTextModelProfile: (String) -> Unit,
+    onSetActiveTextModel: (String) -> Unit,
+    onTestTextModel: (String) -> Unit,
+    onCheckForUpdate: () -> Unit,
+    onToggleAutoUpdate: (Boolean) -> Unit,
+    onSetUpdateManifestUrl: (String) -> Unit,
+    onSelectAppLanguage: (AppLanguagePreference) -> Unit,
+    onOpenPermissionSettings: (AppPermissionKind) -> Unit,
     onSaveVoiceStt: (String) -> Unit,
     onRemoveVoiceStt: () -> Unit,
     onSaveVoiceTts: (String) -> Unit,
@@ -223,16 +235,23 @@ fun V3SettingsScreen(
     val scroll = androidx.compose.runtime.key(selectedTab) { rememberScrollState() }
 
     // Readiness calculation
-    val workModelReady = uiState.deepSeek in UsableStatuses || uiState.gemini in UsableStatuses
+    val workModelReady = uiState.textModelProfiles.any { profile ->
+        uiState.textModelStatusById[profile.id] in UsableStatuses &&
+            (uiState.activeTextModelId == null || uiState.activeTextModelId == profile.id)
+    } && uiState.activeTextModelId != null &&
+        uiState.textModelStatusById[uiState.activeTextModelId] in UsableStatuses
     val sttReady = uiState.voiceStt in UsableStatuses
     val ttsReady = uiState.voiceTts in UsableStatuses
     val mcpReady = uiState.aqara == V3CredentialStatus.Verified
     val missingItems = buildList {
-        if (!workModelReady) add("工作模型")
-        if (!sttReady) add("语音识别模型")
-        if (!ttsReady) add("语音实时交互模型")
-        if (!mcpReady) add("家庭 MCP")
+        if (!workModelReady) add(stringResource(R.string.settings_missing_work_model))
+        if (!sttReady) add(stringResource(R.string.settings_missing_stt))
+        if (!ttsReady) add(stringResource(R.string.settings_missing_tts))
+        if (!mcpReady) add(stringResource(R.string.settings_missing_mcp))
     }
+    val fold = rememberCollapsibleSectionState()
+    var textModelEditor by remember { mutableStateOf<TextModelEditorRequest?>(null) }
+    var showWeChatQr by remember { mutableStateOf(false) }
     val allReady = missingItems.isEmpty()
 
     Box(modifier.fillMaxSize().background(palette.baseBg)) {
@@ -254,9 +273,9 @@ fun V3SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column {
-                        SettingText("我的", 28, 36)
+                        SettingText(stringResource(R.string.settings_title), 28, 36)
                         SettingText(
-                            uiState.homeLabel ?: "未连接家庭",
+                            uiState.homeLabel ?: stringResource(R.string.settings_home_disconnected),
                             13, 18, color = palette.secondaryText,
                         )
                     }
@@ -276,13 +295,14 @@ fun V3SettingsScreen(
                     )
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         SettingText(
-                            if (allReady) "配置就绪 · 全部服务可用" else "配置未完成（缺少 ${missingItems.size} 项）",
+                            if (allReady) stringResource(R.string.settings_ready_title)
+                            else stringResource(R.string.settings_incomplete_title, missingItems.size),
                             15, 20,
                             color = palette.onGlass,
                         )
                         SettingText(
-                            if (allReady) "工作模型、豆包语音识别/实时交互与家庭 MCP 均已就绪。"
-                            else "缺少：${missingItems.joinToString("、")}",
+                            if (allReady) stringResource(R.string.settings_ready_detail)
+                            else stringResource(R.string.settings_incomplete_missing, missingItems.joinToString("、")),
                             12, 17,
                             color = if (allReady) Color(0xFF16A34A) else Color(0xFFF87171),
                         )
@@ -324,71 +344,166 @@ fun V3SettingsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     when (selectedTab) {
                         SettingsTab.Models -> {
-                            // 1. 工作模型
-                            SectionHeader("1. 工作模型", workModelReady)
-                            SettingRow(
-                                "DeepSeek",
-                                "默认工作模型 · ${uiState.deepSeek.label}",
-                                ready = uiState.deepSeek in UsableStatuses,
-                            ) { editor = Provider.DeepSeek }
-                            SettingRow(
-                                "Gemini",
-                                "备选工作模型 · ${uiState.gemini.label}",
-                                ready = uiState.gemini in UsableStatuses,
-                            ) { editor = Provider.Gemini }
-                            SettingRow("当前文字模型：${uiState.textProvider.label}", "文字对话与智能家居控制共用")
-                            SettingAction(
-                                "切换文字模型为 Gemini",
-                                "请先保存 Gemini 配置",
-                                { onChooseTextProvider(TextProvider.Gemini) }.takeIf { uiState.gemini in UsableStatuses },
-                            )
-                            SettingRow("切换文字模型为 DeepSeek", "切换后立即生效") {
-                                onChooseTextProvider(TextProvider.DeepSeek)
+                            CollapsibleSettingsSection(
+                                sectionKey = "custom_models",
+                                title = stringResource(R.string.section_custom_models),
+                                summary = configuredSummary(workModelReady),
+                                ready = workModelReady,
+                                state = fold,
+                            ) {
+                                uiState.activeTextModelId?.let { activeId ->
+                                    uiState.textModelProfiles.firstOrNull { it.id == activeId }?.let { active ->
+                                        SettingRow(
+                                            stringResource(R.string.custom_models_active, active.name),
+                                            uiState.textModelStatusById[active.id]?.label.orEmpty(),
+                                        )
+                                    }
+                                }
+                                for (profile in uiState.textModelProfiles) {
+                                    val ready = uiState.textModelStatusById[profile.id] in UsableStatuses
+                                    SettingRow(
+                                        profile.name,
+                                        when (profile.protocol) {
+                                            TextModelProtocol.OPENAI_COMPATIBLE -> stringResource(R.string.protocol_openai)
+                                            TextModelProtocol.ANTHROPIC -> stringResource(R.string.protocol_anthropic)
+                                            TextModelProtocol.GEMINI_NATIVE -> stringResource(R.string.protocol_gemini)
+                                        },
+                                        ready = ready,
+                                        onClick = { textModelEditor = TextModelEditorRequest(profile) },
+                                    )
+                                    if (ready) {
+                                        SettingAction(
+                                            stringResource(R.string.custom_models_set_active),
+                                            "",
+                                            { onSetActiveTextModel(profile.id) }
+                                                .takeIf { uiState.activeTextModelId != profile.id },
+                                        )
+                                        SettingAction(
+                                            stringResource(R.string.custom_models_test),
+                                            "",
+                                            { onTestTextModel(profile.id) },
+                                        )
+                                        SettingAction(
+                                            stringResource(R.string.action_remove),
+                                            "",
+                                            { onRemoveTextModelProfile(profile.id) },
+                                        )
+                                    }
+                                }
+                                SettingRow(stringResource(R.string.custom_models_add), "") {
+                                    textModelEditor = TextModelEditorRequest()
+                                }
                             }
-
-                            Spacer(Modifier.height(6.dp))
-                            // 2. 语音识别模型
-                            SectionHeader("2. 语音识别模型", sttReady)
-                            SettingRow(
-                                "语音识别 STT",
-                                "豆包实时语音 · ${uiState.voiceStt.label}",
+                            CollapsibleSettingsSection(
+                                sectionKey = "stt",
+                                title = stringResource(R.string.section_stt),
+                                summary = configuredSummary(sttReady),
                                 ready = sttReady,
-                            ) { editor = Provider.VoiceStt }
-
-                            Spacer(Modifier.height(6.dp))
-                            // 3. 语音实时交互模型
-                            SectionHeader("3. 语音实时交互模型", ttsReady)
-                            SettingRow(
-                                "豆包流式 TTS",
-                                "语音播报与通话 · ${uiState.voiceTts.label}",
-                                ready = ttsReady,
-                            ) { editor = Provider.VoiceTts }
-                            val currentSpeaker = VoicePreferences.Speakers.firstOrNull {
-                                it.id == uiState.voicePrefs.speakerId
-                            } ?: VoicePreferences.Speakers.first()
-                            SettingRow("播报音色", "${currentSpeaker.label} · 点击切换") {
-                                val list = VoicePreferences.Speakers
-                                val next = list[(list.indexOf(currentSpeaker) + 1) % list.size]
-                                onSelectSpeaker(next.id)
+                                state = fold,
+                            ) {
+                                SettingRow(
+                                    "语音识别 STT",
+                                    "豆包实时语音 · ${uiState.voiceStt.label}",
+                                    ready = sttReady,
+                                ) { editor = Provider.VoiceStt }
                             }
-                            SettingRow(
-                                "连续语音通话",
-                                if (uiState.voicePrefs.continuousCall) "已开启 · 播报完自动继续聆听" else "已关闭 · 单轮语音",
-                            ) { onToggleContinuousCall(!uiState.voicePrefs.continuousCall) }
-                            SettingRow(
-                                "自动语音播报",
-                                if (uiState.voicePrefs.autoSpeak) "已开启 · AI 对话与通话自动朗读回复" else "已关闭",
-                            ) { onToggleAutoSpeak(!uiState.voicePrefs.autoSpeak) }
-                            SettingRow(
-                                "语音打断",
-                                if (uiState.voicePrefs.allowInterrupt) "已开启 · 播报中可随时打断" else "已关闭",
-                            ) { onToggleAllowInterrupt(!uiState.voicePrefs.allowInterrupt) }
-                            uiState.voiceTestHint?.let { SettingText(it, 13, 18, color = palette.secondaryText) }
-                            SettingAction(
-                                "测试豆包播报",
-                                "请先保存豆包流式 TTS 凭据",
-                                onTestVoicePlayback.takeIf { ttsReady },
-                            )
+                            CollapsibleSettingsSection(
+                                sectionKey = "voice",
+                                title = stringResource(R.string.section_voice),
+                                summary = configuredSummary(ttsReady),
+                                ready = ttsReady,
+                                state = fold,
+                            ) {
+                                SettingRow(
+                                    "豆包流式 TTS",
+                                    "语音播报与通话 · ${uiState.voiceTts.label}",
+                                    ready = ttsReady,
+                                ) { editor = Provider.VoiceTts }
+                                val currentSpeaker = VoicePreferences.Speakers.firstOrNull {
+                                    it.id == uiState.voicePrefs.speakerId
+                                } ?: VoicePreferences.Speakers.first()
+                                SettingRow("播报音色", "${currentSpeaker.label} · 点击切换") {
+                                    val list = VoicePreferences.Speakers
+                                    val next = list[(list.indexOf(currentSpeaker) + 1) % list.size]
+                                    onSelectSpeaker(next.id)
+                                }
+                                SettingRow(
+                                    "连续语音通话",
+                                    if (uiState.voicePrefs.continuousCall) "已开启 · 播报完自动继续聆听" else "已关闭 · 单轮语音",
+                                ) { onToggleContinuousCall(!uiState.voicePrefs.continuousCall) }
+                                SettingRow(
+                                    "自动语音播报",
+                                    if (uiState.voicePrefs.autoSpeak) "已开启 · AI 对话与通话自动朗读回复" else "已关闭",
+                                ) { onToggleAutoSpeak(!uiState.voicePrefs.autoSpeak) }
+                                SettingRow(
+                                    "语音打断",
+                                    if (uiState.voicePrefs.allowInterrupt) "已开启 · 播报中可随时打断" else "已关闭",
+                                ) { onToggleAllowInterrupt(!uiState.voicePrefs.allowInterrupt) }
+                                uiState.voiceTestHint?.let { SettingText(it, 13, 18, color = palette.secondaryText) }
+                                SettingAction(
+                                    "测试豆包播报",
+                                    "请先保存豆包流式 TTS 凭据",
+                                    onTestVoicePlayback.takeIf { ttsReady },
+                                )
+                            }
+                            CollapsibleSettingsSection(
+                                sectionKey = "about",
+                                title = stringResource(R.string.section_about),
+                                summary = uiState.versionName.ifBlank { configuredSummary(true) },
+                                ready = true,
+                                state = fold,
+                            ) {
+                                SettingRow(
+                                    stringResource(R.string.about_contact),
+                                    stringResource(R.string.about_contact_wechat_line, com.aqaraassistant.app.AuthorContact.WECHAT_DISPLAY_NAME),
+                                    onClick = { showWeChatQr = true },
+                                )
+                                SettingRow(
+                                    stringResource(R.string.about_version),
+                                    stringResource(
+                                        R.string.about_version_fmt,
+                                        uiState.versionName,
+                                        uiState.versionCode,
+                                    ),
+                                )
+                                SettingRow(stringResource(R.string.about_check_update), uiState.updateMessage.orEmpty()) {
+                                    onCheckForUpdate()
+                                }
+                                SettingRow(
+                                    stringResource(R.string.about_auto_update),
+                                    if (uiState.autoUpdateEnabled) stringResource(R.string.settings_status_configured)
+                                    else stringResource(R.string.settings_status_not_configured),
+                                ) { onToggleAutoUpdate(!uiState.autoUpdateEnabled) }
+                                SettingRow(stringResource(R.string.about_manifest_url), uiState.updateManifestUrl) {
+                                    // URL edited via long-press cycle preset for now; advanced edit in profile Other tab optional
+                                    onSetUpdateManifestUrl(uiState.updateManifestUrl)
+                                }
+                            }
+                            val permRows = AppPermissionStatus.allRows(skillContext)
+                            val permReady = permRows.all { it.granted }
+                            CollapsibleSettingsSection(
+                                sectionKey = "permissions",
+                                title = stringResource(R.string.section_permissions),
+                                summary = configuredSummary(permReady),
+                                ready = permReady,
+                                state = fold,
+                            ) {
+                                for (row in permRows) {
+                                    val label = when (row.kind) {
+                                        AppPermissionKind.DefaultAssistant -> stringResource(R.string.perm_default_assistant)
+                                        AppPermissionKind.Microphone -> stringResource(R.string.perm_microphone)
+                                        AppPermissionKind.Overlay -> stringResource(R.string.perm_overlay)
+                                        AppPermissionKind.Notifications -> stringResource(R.string.perm_notifications)
+                                        AppPermissionKind.InstallPackages -> stringResource(R.string.perm_install)
+                                    }
+                                    SettingRow(
+                                        label,
+                                        if (row.granted) stringResource(R.string.perm_granted)
+                                        else stringResource(R.string.perm_denied),
+                                        ready = row.granted,
+                                    ) { onOpenPermissionSettings(row.kind) }
+                                }
+                            }
                         }
 
                         SettingsTab.HomeMcp -> {
@@ -432,10 +547,16 @@ fun V3SettingsScreen(
                                 val next = modes[(modes.indexOf(uiState.voicePrefs.themeMode) + 1) % modes.size]
                                 onSelectThemeMode(next)
                             }
-
-                            Spacer(Modifier.height(4.dp))
-                            SectionHeader("权限与安全", ready = true)
-                            SettingRow("权限与安全", "所有凭据仅在本机加密保存，不写入日志或仓库")
+                            val langLabel = when (uiState.appLanguage) {
+                                AppLanguagePreference.System -> stringResource(R.string.locale_system)
+                                AppLanguagePreference.Chinese -> stringResource(R.string.locale_chinese)
+                                AppLanguagePreference.English -> stringResource(R.string.locale_english)
+                            }
+                            SettingRow(stringResource(R.string.locale_title), langLabel) {
+                                val modes = AppLanguagePreference.entries
+                                val next = modes[(modes.indexOf(uiState.appLanguage) + 1) % modes.size]
+                                onSelectAppLanguage(next)
+                            }
 
                             Spacer(Modifier.height(4.dp))
                             SectionHeader("执行记录", ready = true)
@@ -541,14 +662,23 @@ fun V3SettingsScreen(
         )
     }
 
+    AuthorWeChatQrDialog(visible = showWeChatQr, onDismiss = { showWeChatQr = false })
+
+    TextModelProfileEditorDialog(
+        request = textModelEditor,
+        onDismiss = { textModelEditor = null },
+        onSave = { profile, apiKey ->
+            textModelEditor = null
+            onSaveTextModelProfile(profile, apiKey)
+        },
+    )
+
     val provider = editor
     if (provider != null) {
         CredentialEditor(
             provider = provider,
             status = when (provider) {
                 Provider.Aqara -> uiState.aqara
-                Provider.DeepSeek -> uiState.deepSeek
-                Provider.Gemini -> uiState.gemini
                 Provider.VoiceStt -> uiState.voiceStt
                 Provider.VoiceTts -> uiState.voiceTts
             },
@@ -557,8 +687,6 @@ fun V3SettingsScreen(
                 editor = null
                 when (provider) {
                     Provider.Aqara -> onSaveAqara(secret)
-                    Provider.DeepSeek -> onSaveDeepSeek(secret)
-                    Provider.Gemini -> onSaveGemini(endpoint, secret)
                     Provider.VoiceStt -> onSaveVoiceStt(secret)
                     Provider.VoiceTts -> onSaveVoiceTts(secret)
                 }
@@ -567,8 +695,6 @@ fun V3SettingsScreen(
                 editor = null
                 when (provider) {
                     Provider.Aqara -> onRemoveAqara()
-                    Provider.DeepSeek -> onRemoveDeepSeek()
-                    Provider.Gemini -> onRemoveGemini()
                     Provider.VoiceStt -> onRemoveVoiceStt()
                     Provider.VoiceTts -> onRemoveVoiceTts()
                 }
@@ -699,7 +825,11 @@ private fun SettingsNavigation(modifier: Modifier, onSelect: (V3Destination) -> 
             .settingsGlass(28.dp).selectableGroup(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        listOf(V3Destination.Home to "家", V3Destination.Assistant to "AI", V3Destination.Profile to "我的")
+        listOf(
+            V3Destination.Home to stringResource(R.string.nav_home),
+            V3Destination.Assistant to stringResource(R.string.nav_ai),
+            V3Destination.Profile to stringResource(R.string.nav_profile),
+        )
             .forEach { (tab, label) ->
                 Box(
                     Modifier.weight(1f).heightIn(min = 56.dp)
@@ -760,7 +890,6 @@ private fun CredentialEditor(
         val needsEndpoint = provider == Provider.Aqara
         val clipboard = LocalClipboardManager.current
         val aqara = remember(needsEndpoint, secret) { if (needsEndpoint) AqaraCredentialPaste.parse(secret) else null }
-        val validGemini = provider != Provider.Gemini || GeminiTextCredential.create(endpoint, secret) != null
         AlertDialog(
             onDismissRequest = close,
             title = { Text("配置 ${provider.label}") },
@@ -770,15 +899,6 @@ private fun CredentialEditor(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(if (needsEndpoint) "粘贴 Aqara Agent 的整段 MCP 配置，或把服务地址和密钥一起粘贴。" else "仅保存到本机，不会自动连接。替换配置时需重新填写。")
-                    if (provider == Provider.Gemini) {
-                        OutlinedTextField(
-                            value = endpoint,
-                            onValueChange = { endpoint = it },
-                            label = { Text("Gemini 模型 ID") },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                        )
-                    }
                     OutlinedTextField(
                         value = secret,
                         onValueChange = { secret = it },
@@ -804,7 +924,7 @@ private fun CredentialEditor(
             },
             confirmButton = {
                 TextButton(
-                    enabled = if (needsEndpoint) aqara != null else secret.isNotBlank() && validGemini,
+                    enabled = if (needsEndpoint) aqara != null else secret.isNotBlank(),
                     onClick = {
                         val currentEndpoint = endpoint.trim()
                         val currentSecret = aqara?.token ?: secret.trim()

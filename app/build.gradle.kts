@@ -20,7 +20,13 @@ require(!aqaraReleaseSigningEnabled || aqaraReleaseSigning.all { !it.isNullOrBla
 android {
     namespace = "com.aqaraassistant.app"
     compileSdk = 35
-    defaultConfig { applicationId = "com.aqaraassistant.app"; minSdk = 33; targetSdk = 35; versionCode = 2; versionName = "1.0.0" }
+    defaultConfig {
+        applicationId = "com.aqaraassistant.app"
+        minSdk = 33
+        targetSdk = 35
+        versionCode = 3
+        versionName = "1.0.1"
+    }
     signingConfigs {
         getByName("debug") {
             storeFile = file("debug.keystore")
@@ -53,7 +59,7 @@ android {
             matchingFallbacks += listOf("debug")
         }
     }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
 }
 kotlin { jvmToolchain(17) }
@@ -73,5 +79,7 @@ dependencies {
     debugImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
     implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
     implementation("androidx.compose.material3:material3")
 }
