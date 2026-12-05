@@ -807,6 +807,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 rebuildHomeFromSnapshot()
             }
             ok
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+            false
         } finally {
             withContext(NonCancellable) { controller.close() }
         }
@@ -830,6 +834,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 rebuildHomeFromSnapshot()
             }
             ok
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+            false
         } finally {
             withContext(NonCancellable) { controller.close() }
         }
@@ -972,17 +980,18 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         if (!state.value.voicePrefs.autoSpeak || state.value.voiceTts !in usableVoiceCredentials) return
         autoSpeakJob?.cancel()
         autoSpeakJob = viewModelScope.launch {
-            val session = azPlayback.open()
+            var session: com.aqaraassistant.voice.PlaybackOutput.Session? = null
             try {
+                session = azPlayback.open()
                 dynamicTts.synthesize(reply.take(500)).collect { frame ->
                     session.enqueue(frame)
                 }
                 session.drain()
             } catch (c: CancellationException) {
-                session.abort()
+                session?.abort()
                 throw c
             } catch (_: Exception) {
-                session.abort()
+                session?.abort()
             }
         }
     }
@@ -991,18 +1000,19 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         if (!foreground || voiceTestJob?.isActive == true) return
         voiceTestJob = viewModelScope.launch {
             mutable.update { it.copy(voiceTestHint = "正在通过豆包流式合成试听…") }
-            val session = azPlayback.open()
+            var session: com.aqaraassistant.voice.PlaybackOutput.Session? = null
             try {
+                session = azPlayback.open()
                 dynamicTts.synthesize("你好，豆包实时语音已连接，可以随时语音控制家里的灯光、开关和场景。").collect { frame ->
                     session.enqueue(frame)
                 }
                 session.drain()
                 mutable.update { it.copy(voiceTestHint = "✓ 豆包语音播报测试成功。") }
             } catch (c: CancellationException) {
-                session.abort()
+                session?.abort()
                 throw c
             } catch (_: Exception) {
-                session.abort()
+                session?.abort()
                 mutable.update { it.copy(voiceTestHint = "豆包播报测试失败，请检查 TTS Key 或网络。") }
             }
         }
@@ -1036,6 +1046,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     deepSeek = if (deepSeekChange == null) initial.second else current.deepSeek,
                     gemini = if (geminiChange == null) initial.third else current.gemini,
                 )
+            }
+            if (aqaraChange == null && initial.first == V3CredentialStatus.SavedLocally) {
+                refreshAqara()
             }
         }
         // Bidirectional Voice Call manager:
@@ -1333,6 +1346,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     return@launch
                 }
                 catalog.refresh()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                AqaraCatalogResult.Unavailable(AqaraCatalogProblem.UNAVAILABLE)
             } finally {
                 withContext(NonCancellable) { catalog.close() }
             }

@@ -95,7 +95,7 @@ internal object DoubaoAsrWire {
         if (flags and 1 != 0) {
             failUnless(b.remaining() >= 8)
             val sequence = b.int
-            failUnless(if (flags and 2 != 0) sequence < 0 else sequence > 0)
+            failUnless(sequence != 0)
         }
         val size = b.int
         failUnless(size in 1..MAX_RESULT_BYTES && size == b.remaining())

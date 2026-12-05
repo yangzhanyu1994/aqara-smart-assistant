@@ -44,12 +44,19 @@ class DoubaoRealtimeAsr internal constructor(
 
     constructor(keys: DoubaoAsrApiKeyProvider) : this(keys, OfficialAsrTransport(), 35_000)
 
-    override fun recognize(microphone: Flow<AudioFrame>): Flow<Transcript> =
-        recognizeEvents(microphone).transform { event ->
-            val text = event.text ?: return@transform
-            val transcript: Transcript = if (event.isFinal) Transcript.Final(text) else Transcript.Interim(text)
-            emit(transcript)
+    override fun recognize(microphone: Flow<AudioFrame>): Flow<Transcript> = channelFlow {
+        var lastText: String? = null
+        recognizeEvents(microphone).collect { event ->
+            val current = event.text?.takeIf { it.isNotBlank() }
+            if (current != null) lastText = current
+            if (event.isFinal) {
+                val finalText = current ?: lastText ?: return@collect
+                send(Transcript.Final(finalText))
+            } else if (current != null) {
+                send(Transcript.Interim(current))
+            }
         }
+    }
 
     /**
      * Accepts bounded little-endian 16 kHz mono PCM packets from one user-initiated turn.
@@ -99,13 +106,26 @@ class DoubaoRealtimeAsr internal constructor(
                         session.write(DoubaoAsrWire.audio(sequence, last, true))
                     }
                     try {
+                        var lastSeenText: String? = null
                         while (true) {
-                            val event = decodeAsr(session.incoming())
+                            val packet = try {
+                                session.incoming()
+                            } catch (_: kotlinx.coroutines.channels.ClosedReceiveChannelException) {
+                                if (terminalSent.get() && !lastSeenText.isNullOrBlank()) {
+                                    send(DoubaoAsrEvent(lastSeenText, isFinal = true))
+                                    break
+                                }
+                                failAsr(DoubaoAsrFailure.TRANSPORT)
+                            }
+                            val event = decodeAsr(packet)
+                            if (!event.text.isNullOrBlank()) lastSeenText = event.text
                             if (event.isFinal) {
-                                if (!terminalSent.get()) failAsr(DoubaoAsrFailure.PROTOCOL)
-                                // Wait for the actual last socket send to succeed before emitting final.
-                                upload.join()
-                                send(event)
+                                if (terminalSent.get()) {
+                                    upload.join()
+                                } else {
+                                    upload.cancel()
+                                }
+                                send(DoubaoAsrEvent(event.text ?: lastSeenText, isFinal = true))
                                 break
                             }
                             if (event.text != null) send(event)
@@ -192,10 +212,12 @@ private class OfficialAsrTransport : DoubaoAsrTransport {
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 webSocket.close(1000, null)
-                closeSignals()
+                if (code == 1000) { received.close() } else { closeSignals() }
             }
 
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = closeSignals()
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (code == 1000) { received.close() } else { closeSignals() }
+            }
 
             private fun closeSignals() {
                 val safe = DoubaoAsrException(DoubaoAsrFailure.TRANSPORT)
