@@ -176,6 +176,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private val endpointIdByKey = mutableMapOf<String, String>()
     private val deviceStatusesByKey = mutableMapOf<String, AqaraDeviceStatus>()
     private val busyKeys = mutableSetOf<String>()
+    @Volatile private var lastStatusSyncAtMs = 0L
+    @Volatile private var homeNeedsStatusRefresh = false
 
     private var refresh: Job? = null
     private var deviceSyncJob: Job? = null
@@ -462,15 +464,20 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         mutable.update { it.copy(assistantMode = V3AssistantMode.Idle, assistantText = null, assistantHint = null) }
     }
 
+    private fun defaultCardName(endpointName: String, deviceName: String): String {
+        val ep = endpointName.trim()
+        return if (ep.isNotEmpty() && !ep.startsWith("lumi.", ignoreCase = true)) ep else deviceName.trim()
+    }
+
     private fun buildHomeContextPrompt(): String {
         val customNames = prefs.customNames()
         val hiddenIds = prefs.hiddenIds()
         val devicesSummary = deviceBindings.values
             .filter { it.stableId !in hiddenIds }
             .joinToString("；") { binding ->
-                val display = customNames[binding.stableId] ?: binding.deviceName
+                val display = customNames[binding.stableId] ?: defaultCardName(binding.endpointName, binding.deviceName)
                 val st = deviceStatusesByKey[binding.key]?.summary ?: "未知"
-                val role = if (binding.isLight) "灯具(支持开关/亮度/色温)" else if (binding.switchable) "开关(支持开关)" else binding.kind.label
+                val role = if (binding.isLight) "灯具(支持开关/亮度/色温/颜色)" else if (binding.switchable) "开关(支持开关)" else binding.kind.label
                 "${binding.roomName}的「$display」[$role，当前：$st]"
             }
         val scenesSummary = syncedScenes.joinToString("、") { "「${it.name}」" }
@@ -479,7 +486,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             if (devicesSummary.isNotBlank() || scenesSummary.isNotBlank()) {
                 if (devicesSummary.isNotBlank()) append("当前家庭设备：$devicesSummary。")
                 if (scenesSummary.isNotBlank()) append("当前生活场景：$scenesSummary。")
-                append("当用户要求开关灯、控制墙壁开关、调节亮度(1-100)、调节色温(2700-6500K)或执行场景时，请调用对应工具，拿到真实结果后再用自然简短的中文告诉用户。")
+                append("当用户要求开关灯、控制墙壁开关、调节亮度(1-100)、调节色温(2700-6500K)、调节彩光/灯带颜色或执行场景时，请调用对应工具，拿到真实核实结果后再用自然简短的中文告诉用户；如果工具返回失败或状态未改变，必须如实告知用户，不能谎称成功。")
             } else {
                 append("当前尚未连接 Aqara 家庭，普通聊天正常回答；如涉及控家请提醒用户先到「我的」连接 Aqara。")
             }
@@ -491,13 +498,13 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         return listOf(
             LlmToolDefinition(
                 name = "control_light",
-                description = "控制家中灯具或开关（如客厅灯、墙壁开关H1）的开关、亮度(1-100)或色温(2700-6500K)",
+                description = "控制家中灯具、灯带或开关（如客厅灯带、墙壁开关H1）的开关、亮度(1-100)、色温(2700-6500K)或颜色(RGB/英文色名)",
                 inputSchema = buildJsonObject {
                     put("type", "object")
                     putJsonObject("properties") {
                         putJsonObject("device_name") {
                             put("type", "string")
-                            put("description", "设备或灯具名称，例如：客厅灯、墙壁开关H1")
+                            put("description", "设备或灯具卡片名称，例如：客厅灯带、客厅主灯、墙壁开关H1")
                         }
                         putJsonObject("action") {
                             put("type", "string")
@@ -510,6 +517,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                         putJsonObject("color_temperature") {
                             put("type", "integer")
                             put("description", "色温 2700 到 6500（暖光约2700-3500，中性4000，冷白5500-6500），可选")
+                        }
+                        putJsonObject("color") {
+                            put("type", "string")
+                            put("description", "灯带或彩灯颜色，英文色名如 red/orange/yellow/green/cyan/blue/purple/pink/white 或十六进制 #RRGGBB，可选")
                         }
                     }
                     put("required", buildJsonArray { add(JsonPrimitive("device_name")) })
@@ -551,6 +562,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     ?: syncedScenes.firstOrNull { it.name.contains(query, ignoreCase = true) || query.contains(it.name, ignoreCase = true) }
                     ?: return "未找到名称匹配「$query」的场景。"
                 val ok = runSceneInternal(target)
+                if (ok) {
+                    homeNeedsStatusRefresh = true
+                    syncAllDeviceStatusesInBackground()
+                }
                 appendChat(V3ChatRole.Tool, if (ok) "✓ 已执行场景「${target.name}」" else "✕ 执行场景「${target.name}」失败")
                 if (ok) "已成功执行场景「${target.name}」。" else "执行场景「${target.name}」失败。"
             }
@@ -559,9 +574,11 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 val action = (args["action"] as? JsonPrimitive)?.content?.trim()?.lowercase()
                 val brightness = (args["brightness"] as? JsonPrimitive)?.intOrNull
                 val kelvin = (args["color_temperature"] as? JsonPrimitive)?.intOrNull
-                val binding = findDeviceBindingByQuery(query)
+                val color = (args["color"] as? JsonPrimitive)?.content?.trim()
+                val binding = findDeviceBindingByQuery(query, preferSwitchable = true)
                     ?: return "没有找到匹配「$query」的可控设备。"
-                val displayName = prefs.customNames()[binding.stableId] ?: binding.deviceName
+                val displayName = prefs.customNames()[binding.stableId]
+                    ?: defaultCardName(binding.endpointName, binding.deviceName)
                 val notes = mutableListOf<String>()
                 if (action == "on" || action == "off") {
                     val desired = if (action == "on") AqaraPower.ON else AqaraPower.OFF
@@ -575,7 +592,12 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     val ok = directSetDeviceColorTemp(binding, kelvin)
                     notes += if (ok) "色温已调至 ${kelvin.coerceIn(2700, 6500)}K" else "色温调节失败"
                 }
-                if (notes.isEmpty()) return "未提供有效的设备控制参数（开关、亮度或色温）。"
+                if (!color.isNullOrBlank()) {
+                    val ok = directSetDeviceColor(binding, color, fallbackName = color)
+                    notes += if (ok) "颜色已调至 $color" else "颜色调节失败"
+                }
+                if (notes.isEmpty()) return "未提供有效的设备控制参数（开关、亮度、色温或颜色）。"
+                homeNeedsStatusRefresh = true
                 val summary = "「$displayName」：" + notes.joinToString("，")
                 appendChat(V3ChatRole.Tool, "✦ $summary")
                 summary
@@ -584,22 +606,31 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun findDeviceBindingByQuery(query: String): DeviceBinding? {
+    private fun findDeviceBindingByQuery(query: String, preferSwitchable: Boolean = false): DeviceBinding? {
         val clean = query.trim()
         if (clean.isEmpty()) return null
         val custom = prefs.customNames()
-        val all = deviceBindings.values
-        return all.firstOrNull { b ->
-            val alias = custom[b.stableId]
-            alias.equals(clean, true) || b.deviceName.equals(clean, true) ||
-                "${b.roomName}${b.deviceName}".equals(clean, true)
-        } ?: all.firstOrNull { b ->
-            val alias = custom[b.stableId].orEmpty()
-            val full = "${b.roomName}${b.deviceName}"
-            (alias.isNotBlank() && (alias.contains(clean, true) || clean.contains(alias, true))) ||
-                b.deviceName.contains(clean, true) || clean.contains(b.deviceName, true) ||
-                full.contains(clean, true)
+        val all = deviceBindings.values.toList()
+        val pools = if (preferSwitchable) listOf(all.filter { it.switchable || it.isLight }, all) else listOf(all)
+        for (pool in pools) {
+            pool.firstOrNull { b ->
+                val alias = custom[b.stableId]
+                val card = defaultCardName(b.endpointName, b.deviceName)
+                alias.equals(clean, true) || card.equals(clean, true) || b.deviceName.equals(clean, true) ||
+                    "${b.roomName}$card".equals(clean, true) || "${b.roomName}${b.deviceName}".equals(clean, true)
+            }?.let { return it }
+            pool.firstOrNull { b ->
+                val alias = custom[b.stableId].orEmpty()
+                val card = defaultCardName(b.endpointName, b.deviceName)
+                val fullCard = "${b.roomName}$card"
+                val fullDev = "${b.roomName}${b.deviceName}"
+                (alias.isNotBlank() && (alias.contains(clean, true) || clean.contains(alias, true))) ||
+                    card.contains(clean, true) || clean.contains(card, true) ||
+                    b.deviceName.contains(clean, true) || clean.contains(b.deviceName, true) ||
+                    fullCard.contains(clean, true) || fullDev.contains(clean, true)
+            }?.let { return it }
         }
+        return null
     }
 
     private suspend fun executeLlmWithHomeTools(prompt: String, forVoice: Boolean): String {
@@ -776,7 +807,11 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 rebuildHomeFromSnapshot()
                 if (desired == AqaraPower.ON) "已开启" else "已关闭"
             } else {
-                "控制命令未确认，请重试"
+                controller.readStatus(epId)?.let { actual ->
+                    deviceStatusesByKey[binding.key] = actual
+                    rebuildHomeFromSnapshot()
+                }
+                "已发送指令但核实设备状态未改变，请重试"
             }
         } catch (c: CancellationException) {
             throw c
@@ -830,6 +865,33 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 deviceStatusesByKey[binding.key] = (prev ?: AqaraDeviceStatus(summary = "已开启")).copy(
                     colorTempKelvin = clamped,
                     summary = prev?.summary ?: "已开启 · ${clamped}K",
+                )
+                rebuildHomeFromSnapshot()
+            }
+            ok
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+            false
+        } finally {
+            withContext(NonCancellable) { controller.close() }
+        }
+    }
+
+    private suspend fun directSetDeviceColor(binding: DeviceBinding, colorValue: String, fallbackName: String? = null): Boolean {
+        val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
+        if (stored !is ProviderSecretStore.ReadResult.Available) return false
+        val credentials = McpCredentialProvider { id -> if (id == AqaraMcp.serverId) stored.value else null }
+        val controller = AqaraDeviceController(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
+        return try {
+            val epId = resolveEndpointId(controller, binding) ?: return false
+            val ok = controller.setColor(epId, colorValue, fallbackName)
+            if (ok) {
+                val prev = deviceStatusesByKey[binding.key]
+                deviceStatusesByKey[binding.key] = (prev ?: AqaraDeviceStatus(summary = "已开启")).copy(
+                    power = AqaraPower.ON,
+                    colorValue = colorValue,
+                    summary = "已开启 · 彩光",
                 )
                 rebuildHomeFromSnapshot()
             }
@@ -931,7 +993,43 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // --- Device Block Customization (Rename & Hide / Unhide) ---
+    fun setOpenedLightColor(key: String, hex: String, colorName: String) {
+        val binding = deviceBindings[key] ?: return
+        val ui = lightMutable.value ?: return
+        if (!foreground || ui.key != key || ui.busy) return
+        lightMutable.value = ui.copy(busy = true, hint = "正在切换颜色…")
+        writeJob = viewModelScope.launch {
+            val ok = directSetDeviceColor(binding, hex, fallbackName = colorName)
+            lightMutable.value = ui.copy(
+                busy = false,
+                power = if (ok) AqaraPower.ON else ui.power,
+                hint = if (ok) "颜色已切换" else "该灯具不支持颜色调节或切换失败。",
+            )
+        }
+    }
+
+    // --- Device Block Customization (Rename, Hide / Unhide, Drag Reorder) ---
+    fun reorderDevices(orderedVisibleStableIds: List<String>) {
+        if (orderedVisibleStableIds.isEmpty()) return
+        val existing = prefs.deviceOrder().toMutableList()
+        val subset = orderedVisibleStableIds.toSet()
+        val merged = mutableListOf<String>()
+        var inserted = false
+        for (id in existing) {
+            if (id in subset) {
+                if (!inserted) {
+                    merged.addAll(orderedVisibleStableIds)
+                    inserted = true
+                }
+            } else {
+                merged.add(id)
+            }
+        }
+        if (!inserted) merged.addAll(orderedVisibleStableIds)
+        prefs.setDeviceOrder(merged)
+        rebuildHomeFromSnapshot()
+    }
+
     fun renameDevice(stableId: String, customName: String?) {
         prefs.setCustomName(stableId, customName)
         rebuildHomeFromSnapshot()
@@ -1393,9 +1491,21 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun maybeAutoRefreshStatuses(force: Boolean = false) {
+        if (!foreground || state.value.aqara != V3CredentialStatus.Verified) return
+        if (deviceBindings.isEmpty() || deviceSyncJob?.isActive == true) return
+        val now = System.currentTimeMillis()
+        if (force || homeNeedsStatusRefresh || now - lastStatusSyncAtMs > 12_000L) {
+            homeNeedsStatusRefresh = false
+            syncAllDeviceStatusesInBackground()
+        }
+    }
+
     private fun syncAllDeviceStatusesInBackground() {
         val bindingsSnapshot = deviceBindings.toMap()
         if (bindingsSnapshot.isEmpty()) return
+        lastStatusSyncAtMs = System.currentTimeMillis()
+        homeNeedsStatusRefresh = false
         deviceSyncJob?.cancel()
         deviceSyncJob = viewModelScope.launch {
             val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
@@ -1417,6 +1527,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                         rebuildHomeFromSnapshot()
                     }
                 }
+                lastStatusSyncAtMs = System.currentTimeMillis()
                 mutable.update { it.copy(connectionHint = "✓ 家庭与全部设备实时状态已同步。") }
             } catch (c: CancellationException) {
                 throw c
@@ -1501,6 +1612,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         val bindings = mutableMapOf<String, DeviceBinding>()
         val customNames = prefs.customNames()
         val hiddenIds = prefs.hiddenIds()
+        val savedOrder = prefs.deviceOrder().withIndex().associate { it.value to it.index }
         val devicesByRoom = snapshot.devices.groupBy { it.room?.id }
         val roomsWithUnassigned = snapshot.rooms + listOf(null).takeIf { null in devicesByRoom }.orEmpty()
         val rooms = roomsWithUnassigned.mapIndexed { roomIndex, room ->
@@ -1508,15 +1620,17 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             val devices = devicesByRoom[room?.id].orEmpty().mapIndexedNotNull { i, device ->
                 val stableId = "$roomName|${device.deviceName}|${device.endpointName}"
                 if (stableId in hiddenIds) return@mapIndexedNotNull null
+                val cardName = defaultCardName(device.endpointName, device.deviceName)
                 val normType = device.deviceType.lowercase().filter(Char::isLetterOrDigit)
                 val kind = when {
                     normType in setOf("airconditioner", "airconditioning", "ac") -> V3HomeDeviceKind.AirConditioner
-                    normType in setOf("light", "lightstrip", "lighting") -> V3HomeDeviceKind.Light
-                    normType in setOf("switch", "wallswitch", "relay") || device.deviceName.contains("开关") -> V3HomeDeviceKind.Switch
+                    normType in setOf("light", "lightstrip", "lighting") || cardName.contains("灯") -> V3HomeDeviceKind.Light
+                    normType in setOf("switch", "wallswitch", "relay") || cardName.contains("开关") || device.deviceName.contains("开关") -> V3HomeDeviceKind.Switch
                     normType in setOf("windowcovering", "curtain", "blind") -> V3HomeDeviceKind.Curtain
-                    normType in setOf("outlet", "plug", "socket") || device.deviceName.contains("插座") -> V3HomeDeviceKind.Outlet
+                    normType in setOf("outlet", "plug", "socket") || cardName.contains("插座") || device.deviceName.contains("插座") -> V3HomeDeviceKind.Outlet
                     normType.contains("sensor") || normType.contains("cube") || normType.contains("motion") ||
                         normType.contains("contact") || normType.contains("door") ||
+                        cardName.contains("传感器") || cardName.contains("魔方") ||
                         device.deviceName.contains("传感器") || device.deviceName.contains("魔方") -> V3HomeDeviceKind.Sensor
                     else -> V3HomeDeviceKind.Other
                 }
@@ -1540,9 +1654,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 V3HomeDevice(
                     id = key,
                     stableId = stableId,
-                    originalName = device.deviceName,
+                    originalName = cardName,
                     kind = kind,
-                    name = customNames[stableId] ?: device.deviceName,
+                    name = customNames[stableId] ?: cardName,
                     power = statusObj?.power?.let { it == AqaraPower.ON },
                     brightnessPercent = statusObj?.brightnessPercent,
                     colorTempKelvin = statusObj?.colorTempKelvin,
@@ -1551,7 +1665,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     canOpenControls = isLight,
                     status = statusObj?.summary ?: if (effectiveSwitchable) "点击开关" else "点击刷新状态",
                 )
-            }
+            }.sortedWith(compareBy<V3HomeDevice> { savedOrder[it.stableId] ?: Int.MAX_VALUE })
             V3HomeRoom(id = "room-$roomIndex", name = roomName, devices = devices)
         }
         return V3HomeUiState(home = V3HomeSummary(
@@ -1582,6 +1696,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         microphoneGranted = model.hasMicrophonePermission()
         model.setForeground(true)
+        model.maybeAutoRefreshStatuses()
     }
 
     override fun onPause() {
@@ -1654,6 +1769,9 @@ class MainActivity : ComponentActivity() {
                     openedScenes = false
                     openHiddenInSettings = false
                     destination = target
+                    if (target == V3Destination.Home) {
+                        model.maybeAutoRefreshStatuses()
+                    }
                 }
 
                 renamingDevice?.let { target ->
@@ -1851,6 +1969,7 @@ class MainActivity : ComponentActivity() {
                             busy = st?.busy == true,
                             onSetBrightness = if (st?.ready == true) { pct -> model.setOpenedLightBrightness(key, pct) } else null,
                             onSetColorTemp = if (st?.ready == true) { k -> model.setOpenedLightColorTemp(key, k) } else null,
+                            onSetColor = if (st?.ready == true) { hex, name -> model.setOpenedLightColor(key, hex, name) } else null,
                             onRename = { renamingDevice = device },
                             onHide = {
                                 model.clearLight()
@@ -1901,6 +2020,7 @@ class MainActivity : ComponentActivity() {
                             openHiddenInSettings = true
                             destination = V3Destination.Profile
                         },
+                        onReorderDevices = model::reorderDevices,
                     )
                 }
             }

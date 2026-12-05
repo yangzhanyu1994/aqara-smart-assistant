@@ -28,18 +28,31 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -128,11 +141,13 @@ fun V3HomeScreen(
     onOpenScenes: (() -> Unit)? = null,
     hiddenDeviceCount: Int = 0,
     onOpenHiddenDevices: (() -> Unit)? = null,
+    onReorderDevices: ((List<String>) -> Unit)? = null,
 ) {
     val palette = LocalV3Glass.current
     val home = uiState.home
     val room = home?.rooms?.firstOrNull { it.id == home.selectedRoomId }
     val devices = room?.devices ?: home?.rooms.orEmpty().flatMap { it.devices }
+    var reordering by remember(room?.id) { mutableStateOf(false) }
 
     Box(modifier = modifier.fillMaxSize().background(palette.baseBg)) {
         if (!highContrast) {
@@ -149,7 +164,7 @@ fun V3HomeScreen(
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
             Column(
                 Modifier.weight(1f).fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(rememberScrollState(), enabled = !reordering)
                     .padding(start = 22.dp, end = 22.dp, top = 28.dp, bottom = 12.dp),
             ) {
                 V3Text(uiState.greeting, 30, 42)
@@ -174,15 +189,31 @@ fun V3HomeScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    V3Text("设备", 20, 28)
-                    if (hiddenDeviceCount > 0 && onOpenHiddenDevices != null) {
-                        Box(
-                            Modifier.clip(RoundedCornerShape(12.dp))
-                                .background(palette.chipFill)
-                                .clickable(role = Role.Button, onClick = onOpenHiddenDevices)
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
-                        ) {
-                            V3Text("已隐藏 $hiddenDeviceCount", 12, 16, color = palette.secondaryText)
+                    V3Text(if (reordering) "拖动卡片排序" else "设备", 20, 28)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (devices.size > 1 && onReorderDevices != null) {
+                            Box(
+                                Modifier.clip(RoundedCornerShape(12.dp))
+                                    .background(if (reordering) palette.chipSelectedFill else palette.chipFill)
+                                    .clickable(role = Role.Button) { reordering = !reordering }
+                                    .padding(horizontal = 11.dp, vertical = 5.dp),
+                            ) {
+                                V3Text(
+                                    if (reordering) "完成" else "排序",
+                                    12, 16,
+                                    color = if (reordering) palette.chipSelectedText else palette.onGlass,
+                                )
+                            }
+                        }
+                        if (hiddenDeviceCount > 0 && onOpenHiddenDevices != null) {
+                            Box(
+                                Modifier.clip(RoundedCornerShape(12.dp))
+                                    .background(palette.chipFill)
+                                    .clickable(role = Role.Button, onClick = onOpenHiddenDevices)
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                            ) {
+                                V3Text("已隐藏 $hiddenDeviceCount", 12, 16, color = palette.secondaryText)
+                            }
                         }
                     }
                 }
@@ -197,8 +228,10 @@ fun V3HomeScreen(
                 } else {
                     DeviceGrid(
                         devices = devices,
+                        reordering = reordering,
                         onQuickTap = { device -> onToggleDevice(device.id, !(device.power ?: false)) },
                         onLongPress = { device -> onLongPressDevice(device.id) },
+                        onReorder = { newOrder -> onReorderDevices?.invoke(newOrder) },
                         highContrast = highContrast,
                     )
                 }
@@ -287,20 +320,89 @@ private fun EnvironmentCard(readings: V3RoomEnvironment?, highContrast: Boolean)
 @Composable
 private fun DeviceGrid(
     devices: List<V3HomeDevice>,
+    reordering: Boolean,
     onQuickTap: (V3HomeDevice) -> Unit,
     onLongPress: (V3HomeDevice) -> Unit,
+    onReorder: (List<String>) -> Unit,
     highContrast: Boolean,
 ) {
+    val boundsById = remember { mutableStateMapOf<String, Rect>() }
+    var draggingId by remember { mutableStateOf<String?>(null) }
+    var dragOffset by remember { mutableStateOf(Offset.Zero) }
+
+    fun moveDevice(fromIndex: Int, toIndex: Int) {
+        if (fromIndex !in devices.indices || toIndex !in devices.indices || fromIndex == toIndex) return
+        val ids = devices.map { it.stableId }.toMutableList()
+        val moved = ids.removeAt(fromIndex)
+        ids.add(toIndex, moved)
+        onReorder(ids)
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        devices.chunked(2).forEach { pair ->
+        devices.chunked(2).forEachIndexed { rowIdx, pair ->
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                pair.forEach { device ->
+                pair.forEachIndexed { colIdx, device ->
+                    val index = rowIdx * 2 + colIdx
+                    val isDragging = draggingId == device.stableId
+                    val dragModifier = Modifier
+                        .weight(1f)
+                        .zIndex(if (isDragging) 10f else 0f)
+                        .onGloballyPositioned { coords -> boundsById[device.stableId] = coords.boundsInRoot() }
+                        .graphicsLayer {
+                            if (isDragging) {
+                                translationX = dragOffset.x
+                                translationY = dragOffset.y
+                                scaleX = 1.04f
+                                scaleY = 1.04f
+                            }
+                        }
+                        .then(
+                            if (reordering) {
+                                Modifier.pointerInput(device.stableId, devices) {
+                                    detectDragGestures(
+                                        onDragStart = {
+                                            draggingId = device.stableId
+                                            dragOffset = Offset.Zero
+                                        },
+                                        onDragEnd = {
+                                            val rect = boundsById[device.stableId]
+                                            if (rect != null) {
+                                                val center = rect.center + dragOffset
+                                                val targetEntry = boundsById.entries.firstOrNull { (id, box) ->
+                                                    id != device.stableId && box.contains(center)
+                                                }
+                                                if (targetEntry != null) {
+                                                    val targetIdx = devices.indexOfFirst { it.stableId == targetEntry.key }
+                                                    if (targetIdx >= 0) moveDevice(index, targetIdx)
+                                                }
+                                            }
+                                            draggingId = null
+                                            dragOffset = Offset.Zero
+                                        },
+                                        onDragCancel = {
+                                            draggingId = null
+                                            dragOffset = Offset.Zero
+                                        },
+                                        onDrag = { change, amount ->
+                                            change.consume()
+                                            dragOffset += amount
+                                        },
+                                    )
+                                }
+                            } else Modifier,
+                        )
                     DeviceCard(
                         device = device,
+                        reordering = reordering,
+                        isDragging = isDragging,
+                        canMovePrev = index > 0,
+                        canMoveNext = index < devices.lastIndex,
+                        onMovePrev = { moveDevice(index, index - 1) },
+                        onMoveNext = { moveDevice(index, index + 1) },
                         highContrast = highContrast,
-                        onClick = { onQuickTap(device) },
-                        onLongClick = { onLongPress(device) },
-                        modifier = Modifier.weight(1f),
+                        onClick = { if (!reordering) onQuickTap(device) },
+                        onLongClick = { if (!reordering) onLongPress(device) },
+                        modifier = dragModifier,
                     )
                 }
                 if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -313,6 +415,12 @@ private fun DeviceGrid(
 @Composable
 private fun DeviceCard(
     device: V3HomeDevice,
+    reordering: Boolean,
+    isDragging: Boolean,
+    canMovePrev: Boolean,
+    canMoveNext: Boolean,
+    onMovePrev: () -> Unit,
+    onMoveNext: () -> Unit,
     highContrast: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
@@ -325,15 +433,16 @@ private fun DeviceCard(
     val cardModifier = when {
         highContrast -> modifier.heightIn(min = 112.dp).homeGlass(V3Glass.Corner, true)
         isLit -> modifier.heightIn(min = 112.dp)
-            .shadow(8.dp, shape, ambientColor = Color(0x55FFD479), spotColor = Color(0x77FFD479))
+            .shadow(if (isDragging) 14.dp else 8.dp, shape, ambientColor = Color(0x55FFD479), spotColor = Color(0x77FFD479))
             .clip(shape)
             .background(Brush.linearGradient(listOf(LitCardStart, LitCardEnd)))
-            .border(1.2.dp, LitCardBorder, shape)
+            .border(if (reordering) 1.6.dp else 1.2.dp, if (reordering) Color(0xFF38BDF8) else LitCardBorder, shape)
         isDim -> modifier.heightIn(min = 112.dp)
             .clip(shape)
             .background(palette.dimCardFill)
-            .border(V3Glass.BorderWidth, palette.dimCardBorder, shape)
+            .border(if (reordering) 1.5.dp else V3Glass.BorderWidth, if (reordering) Color(0xFF38BDF8) else palette.dimCardBorder, shape)
         else -> modifier.heightIn(min = 112.dp).homeGlass(V3Glass.Corner, false)
+            .then(if (reordering) Modifier.border(1.5.dp, Color(0xFF38BDF8), shape) else Modifier)
     }
 
     val titleColor = if (isLit && !highContrast) LitTitleColor else if (isDim && !highContrast) palette.dimTitle else palette.onGlass
@@ -357,12 +466,16 @@ private fun DeviceCard(
 
     Column(
         cardModifier
-            .combinedClickable(
-                enabled = !device.busy,
-                onClickLabel = if (device.canTogglePower) "开关 ${device.name}" else "刷新 ${device.name}",
-                onLongClickLabel = "调节或管理 ${device.name}",
-                onClick = onClick,
-                onLongClick = onLongClick,
+            .then(
+                if (!reordering) {
+                    Modifier.combinedClickable(
+                        enabled = !device.busy,
+                        onClickLabel = if (device.canTogglePower) "开关 ${device.name}" else "刷新 ${device.name}",
+                        onLongClickLabel = "调节或管理 ${device.name}",
+                        onClick = onClick,
+                        onLongClick = onLongClick,
+                    )
+                } else Modifier,
             )
             .semantics { contentDescription = "${device.name}，$detailLine" }
             .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -374,7 +487,11 @@ private fun DeviceCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             V3Text(device.kind.label, 12, 16, color = subColor)
-            Box(Modifier.size(10.dp).clip(CircleShape).background(indicatorColor))
+            if (reordering) {
+                V3Text("⋮⋮", 14, 16, color = Color(0xFF38BDF8))
+            } else {
+                Box(Modifier.size(10.dp).clip(CircleShape).background(indicatorColor))
+            }
         }
         Spacer(Modifier.height(8.dp))
         Text(
@@ -387,7 +504,22 @@ private fun DeviceCard(
             overflow = TextOverflow.Ellipsis,
         )
         Spacer(Modifier.height(6.dp))
-        V3Text(detailLine, 12, 16, color = subColor, maxLines = 2)
+        if (reordering) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                V3Text(
+                    "← 前移", 11, 16,
+                    modifier = Modifier.clickable(enabled = canMovePrev, onClick = onMovePrev),
+                    color = if (canMovePrev) Color(0xFF38BDF8) else subColor.copy(alpha = 0.35f),
+                )
+                V3Text(
+                    "后移 →", 11, 16,
+                    modifier = Modifier.clickable(enabled = canMoveNext, onClick = onMoveNext),
+                    color = if (canMoveNext) Color(0xFF38BDF8) else subColor.copy(alpha = 0.35f),
+                )
+            }
+        } else {
+            V3Text(detailLine, 12, 16, color = subColor, maxLines = 2)
+        }
     }
 }
 

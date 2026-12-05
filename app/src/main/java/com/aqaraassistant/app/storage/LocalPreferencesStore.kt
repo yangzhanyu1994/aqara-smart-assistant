@@ -70,6 +70,17 @@ class LocalPreferencesStore(context: Context) {
         }.apply()
     }
 
+    fun deviceOrder(): List<String> =
+        prefs.getString(KEY_DEVICE_ORDER, null)
+            ?.split('\n')
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            .orEmpty()
+
+    fun setDeviceOrder(orderedStableIds: List<String>) {
+        prefs.edit().putString(KEY_DEVICE_ORDER, orderedStableIds.distinct().joinToString("\n")).apply()
+    }
+
     fun voicePreferences(): VoicePreferences = VoicePreferences(
         speakerId = prefs.getString(KEY_SPEAKER, VoicePreferences.DefaultSpeakerId)
             ?.takeIf { it.isNotBlank() } ?: VoicePreferences.DefaultSpeakerId,
@@ -102,5 +113,6 @@ class LocalPreferencesStore(context: Context) {
         const val KEY_AUTO_SPEAK = "voice_auto_speak"
         const val KEY_ALLOW_INTERRUPT = "voice_allow_interrupt"
         const val KEY_THEME_MODE = "ui_theme_mode"
+        const val KEY_DEVICE_ORDER = "home_device_order"
     }
 }

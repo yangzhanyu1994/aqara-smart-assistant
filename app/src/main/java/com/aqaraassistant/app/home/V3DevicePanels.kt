@@ -256,14 +256,30 @@ internal fun V3LightPowerPanel(
     busy: Boolean = false,
     onSetBrightness: ((Int) -> Unit)? = null,
     onSetColorTemp: ((Int) -> Unit)? = null,
+    onSetColor: ((hex: String, colorName: String) -> Unit)? = null,
     onRename: (() -> Unit)? = null,
     onHide: (() -> Unit)? = null,
 ) {
+    val palette = com.aqaraassistant.designsystem.LocalV3Glass.current
     var localBrightness by remember(name, brightnessPercent) {
         mutableStateOf((brightnessPercent ?: 80).coerceIn(1, 100).toFloat())
     }
     var localKelvin by remember(name, colorTempKelvin) {
         mutableStateOf((colorTempKelvin ?: 4000).coerceIn(2700, 6500).toFloat())
+    }
+    var localHue by remember(name) { mutableStateOf(0.55f) }
+    val presetColors = remember {
+        listOf(
+            Triple("红", "#FF3B30", "red") to Color(0xFFFF3B30),
+            Triple("橙", "#FF9500", "orange") to Color(0xFFFF9500),
+            Triple("黄", "#FFCC00", "yellow") to Color(0xFFFFCC00),
+            Triple("绿", "#34C759", "green") to Color(0xFF34C759),
+            Triple("青", "#00C7BE", "cyan") to Color(0xFF00C7BE),
+            Triple("蓝", "#007AFF", "blue") to Color(0xFF007AFF),
+            Triple("紫", "#AF52DE", "purple") to Color(0xFFAF52DE),
+            Triple("粉", "#FF2D55", "pink") to Color(0xFFFF2D55),
+            Triple("白", "#FFFFFF", "white") to Color(0xFFFFFFFF),
+        )
     }
     PanelFrame(background, 0.33f, false, onNavigate, Modifier) {
         Row(
@@ -276,28 +292,28 @@ internal fun V3LightPowerPanel(
                 if (onRename != null) {
                     Box(
                         Modifier.clip(RoundedCornerShape(14.dp))
-                            .background(Color(0x54171C24))
+                            .background(palette.chipFill)
                             .clickable(role = Role.Button, onClick = onRename)
                             .padding(horizontal = 12.dp, vertical = 8.dp),
-                    ) { PanelText("改名", 13, 18) }
+                    ) { PanelText("改名", 13, 18, color = palette.onGlass) }
                 }
                 if (onHide != null) {
                     Box(
                         Modifier.clip(RoundedCornerShape(14.dp))
-                            .background(Color(0x54171C24))
+                            .background(palette.chipFill)
                             .clickable(role = Role.Button, onClick = onHide)
                             .padding(horizontal = 12.dp, vertical = 8.dp),
-                    ) { PanelText("隐藏", 13, 18, color = Color(0xFFFFC1B3)) }
+                    ) { PanelText("隐藏", 13, 18, color = Color(0xFFEF4444)) }
                 }
             }
         }
         Spacer(Modifier.height(16.dp))
-        PanelText(name, 26, 34)
+        PanelText(name, 26, 34, color = palette.onGlass)
         Spacer(Modifier.height(6.dp))
-        PanelText(reading, 14, 20, color = PanelSecondary)
+        PanelText(reading, 14, 20, color = palette.secondaryText)
         hint?.takeIf { it.isNotBlank() }?.let {
             Spacer(Modifier.height(6.dp))
-            PanelText(it, 13, 19, color = HvacStatus)
+            PanelText(it, 13, 19, color = if (palette.isDark) HvacStatus else Color(0xFF0E6B4C))
         }
         Spacer(Modifier.height(18.dp))
         val lit = powerOn == true
@@ -305,8 +321,8 @@ internal fun V3LightPowerPanel(
         Box(
             Modifier.fillMaxWidth().heightIn(min = 64.dp)
                 .clip(powerShape)
-                .background(if (lit) Color(0xEBFFF6E2) else V3Glass.Fill)
-                .border(1.dp, if (lit) Color(0xFFFFE29A) else V3Glass.Border, powerShape)
+                .background(if (lit) Color(0xEBFFF6E2) else palette.cardFill)
+                .border(1.dp, if (lit) Color(0xFFFFE29A) else palette.cardBorder, powerShape)
                 .clickable(enabled = !busy && onAction != null, role = Role.Button) { onAction?.invoke() }
                 .padding(horizontal = 20.dp, vertical = 14.dp),
             contentAlignment = Alignment.Center,
@@ -314,7 +330,7 @@ internal fun V3LightPowerPanel(
             PanelText(
                 if (busy) "正在同步…" else action,
                 17, 23,
-                color = if (lit) Color(0xFF1D2228) else V3Glass.OnGlass,
+                color = if (lit) Color(0xFF1D2228) else palette.onGlass,
             )
         }
         Spacer(Modifier.height(18.dp))
@@ -324,8 +340,8 @@ internal fun V3LightPowerPanel(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                PanelText("亮度", 15, 21)
-                PanelText("${localBrightness.roundToInt()}%", 15, 21, color = HvacStatus)
+                PanelText("亮度", 15, 21, color = palette.onGlass)
+                PanelText("${localBrightness.roundToInt()}%", 15, 21, color = if (palette.isDark) HvacStatus else Color(0xFF2563EB))
             }
             androidx.compose.material3.Slider(
                 value = localBrightness,
@@ -337,14 +353,14 @@ internal fun V3LightPowerPanel(
                 },
                 colors = androidx.compose.material3.SliderDefaults.colors(
                     thumbColor = Color.White,
-                    activeTrackColor = Color(0xFFFFE39E),
-                    inactiveTrackColor = Color(0x40FFFFFF),
+                    activeTrackColor = Color(0xFFFFD166),
+                    inactiveTrackColor = palette.cardBorder,
                 ),
             )
             Spacer(Modifier.height(6.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                PanelText("色温", 15, 21)
-                PanelText("${localKelvin.roundToInt()}K", 15, 21, color = HvacStatus)
+                PanelText("色温", 15, 21, color = palette.onGlass)
+                PanelText("${localKelvin.roundToInt()}K", 15, 21, color = if (palette.isDark) HvacStatus else Color(0xFF2563EB))
             }
             Box(
                 Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp))
@@ -366,16 +382,83 @@ internal fun V3LightPowerPanel(
                 },
                 colors = androidx.compose.material3.SliderDefaults.colors(
                     thumbColor = Color.White,
-                    activeTrackColor = Color(0xCCFFFFFF),
-                    inactiveTrackColor = Color(0x33FFFFFF),
+                    activeTrackColor = palette.onGlass.copy(alpha = 0.7f),
+                    inactiveTrackColor = palette.cardBorder,
                 ),
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                PanelText("2700K 暖光", 12, 16, color = PanelSecondary)
-                PanelText("6500K 冷白", 12, 16, color = PanelSecondary)
+                PanelText("2700K 暖光", 12, 16, color = palette.secondaryText)
+                PanelText("6500K 冷白", 12, 16, color = palette.secondaryText)
+            }
+
+            if (onSetColor != null) {
+                Spacer(Modifier.height(8.dp))
+                PanelText("颜色调节（彩光 / 灯带）", 15, 21, color = palette.onGlass)
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    presetColors.forEach { (meta, swatchColor) ->
+                        val (label, hex, aqaraName) = meta
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(enabled = !busy, role = Role.Button) {
+                                    onSetColor(hex, aqaraName)
+                                }
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                        ) {
+                            Box(
+                                Modifier.size(34.dp)
+                                    .clip(androidx.compose.foundation.shape.CircleShape)
+                                    .background(swatchColor)
+                                    .border(1.5.dp, palette.cardBorder, androidx.compose.foundation.shape.CircleShape),
+                            )
+                            PanelText(label, 11, 14, color = palette.secondaryText)
+                        }
+                    }
+                }
+                Box(
+                    Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(5.dp))
+                        .background(Brush.horizontalGradient(PanelSpectrum)),
+                )
+                androidx.compose.material3.Slider(
+                    value = localHue,
+                    onValueChange = { localHue = it },
+                    valueRange = 0f..1f,
+                    enabled = !busy,
+                    onValueChangeFinished = {
+                        val (hex, colorName) = hueFractionToHexAndName(localHue)
+                        onSetColor(hex, colorName)
+                    },
+                    colors = androidx.compose.material3.SliderDefaults.colors(
+                        thumbColor = Color.White,
+                        activeTrackColor = Color.Transparent,
+                        inactiveTrackColor = Color.Transparent,
+                    ),
+                )
             }
         }
     }
+}
+
+private fun hueFractionToHexAndName(fraction: Float): Pair<String, String> {
+    val h = (fraction.coerceIn(0f, 1f) * 360f) % 360f
+    val rgb = android.graphics.Color.HSVToColor(floatArrayOf(h, 0.92f, 1.0f))
+    val hex = String.format("#%06X", 0xFFFFFF and rgb)
+    val name = when {
+        h < 20f || h >= 335f -> "red"
+        h < 45f -> "orange"
+        h < 72f -> "yellow"
+        h < 160f -> "green"
+        h < 200f -> "cyan"
+        h < 260f -> "blue"
+        h < 305f -> "purple"
+        else -> "pink"
+    }
+    return hex to name
 }
 
 @Composable
