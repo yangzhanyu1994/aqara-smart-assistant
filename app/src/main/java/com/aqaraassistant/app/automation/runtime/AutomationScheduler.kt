@@ -5,9 +5,11 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import com.aqaraassistant.app.automation.AutomationEvaluator
+import com.aqaraassistant.app.automation.AutomationConditionKind
+import com.aqaraassistant.app.automation.AutomationRuleCompat
+import com.aqaraassistant.app.automation.AutomationRuleLogic
 import com.aqaraassistant.app.automation.AutomationRuleStore
-import com.aqaraassistant.app.automation.AutomationTriggerKind
+import com.aqaraassistant.app.automation.AutomationStateContext
 import com.aqaraassistant.app.automation.LocalAutomationRule
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -19,13 +21,22 @@ object AutomationScheduler {
         val store = AutomationRuleStore(context)
         val alarm = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         // Cancel existing time alarms by re-registering unique request codes per rule id hash
-        store.rules().filter { it.enabled && it.trigger.kind == AutomationTriggerKind.TIME }.forEach { rule ->
-            scheduleTimeRule(context, alarm, rule)
+        store.rules().filter { it.enabled }.forEach { rule ->
+            AutomationRuleCompat.resolvedConditions(rule).forEachIndexed { index, c ->
+                if (c.kind == AutomationConditionKind.TIME && c.time != null) {
+                    scheduleTimeCondition(context, alarm, rule, index, c.time)
+                }
+            }
         }
     }
 
-    private fun scheduleTimeRule(context: Context, alarm: AlarmManager, rule: LocalAutomationRule) {
-        val time = rule.trigger.time ?: return
+    private fun scheduleTimeCondition(
+        context: Context,
+        alarm: AlarmManager,
+        rule: LocalAutomationRule,
+        conditionIndex: Int,
+        time: com.aqaraassistant.app.automation.AutomationTimeTrigger,
+    ) {
         val cal = Calendar.getInstance().apply {
             set(Calendar.HOUR_OF_DAY, time.hour)
             set(Calendar.MINUTE, time.minute)
@@ -35,10 +46,11 @@ object AutomationScheduler {
         }
         val intent = Intent(context, AutomationAlarmReceiver::class.java).apply {
             putExtra(EXTRA_RULE_ID, rule.id)
+            putExtra(EXTRA_CONDITION_INDEX, conditionIndex)
         }
         val pi = PendingIntent.getBroadcast(
             context,
-            rule.id.hashCode(),
+            (rule.id + "#$conditionIndex").hashCode(),
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -53,19 +65,22 @@ object AutomationScheduler {
         }
     }
 
-    fun onTimeAlarm(context: Context, ruleId: String) {
+    fun onTimeAlarm(context: Context, ruleId: String, conditionIndex: Int = 0) {
         val store = AutomationRuleStore(context)
         val rule = store.rules().firstOrNull { it.id == ruleId } ?: return
         if (!rule.enabled) return
-        val time = rule.trigger.time ?: return
         val now = ZonedDateTime.now(ZoneId.systemDefault())
-        if (!AutomationEvaluator.timeTriggerMatches(time, now)) return
-        if (!AutomationEvaluator.constraintsMet(rule, now)) return
-        if (!AutomationEvaluator.canFireAfterCooldown(rule)) return
+        val cond = AutomationRuleCompat.resolvedConditions(rule).getOrNull(conditionIndex)
+        val time = cond?.time
+        if (cond?.kind != AutomationConditionKind.TIME || time == null) return
+        if (!com.aqaraassistant.app.automation.AutomationEvaluator.timeTriggerMatches(time, now)) return
+        val state = AutomationStateContext(null, false)
+        if (!AutomationRuleLogic.shouldFireAfterEvent(rule, conditionIndex, now, state)) return
         AutomationTriggerCoordinator.requestFire(context, rule.id)
         com.aqaraassistant.app.proactive.runtime.ProactiveRuntimeHooks.evaluateHabitWindow(context)
         rescheduleAll(context)
     }
 
     const val EXTRA_RULE_ID = "automation_rule_id"
+    const val EXTRA_CONDITION_INDEX = "automation_condition_index"
 }

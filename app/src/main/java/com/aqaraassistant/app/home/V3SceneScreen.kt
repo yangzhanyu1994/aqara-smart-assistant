@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -50,7 +51,7 @@ import com.aqaraassistant.app.automation.AutomationAiDraft
 import com.aqaraassistant.app.automation.AutomationTriggerKind
 import com.aqaraassistant.app.automation.LocalAutomationRule
 import com.aqaraassistant.app.settings.CollapsibleSettingsSection
-import com.aqaraassistant.app.settings.MemoryGraphSection
+import com.aqaraassistant.app.settings.MemoryGraphHubSection
 import com.aqaraassistant.app.settings.rememberCollapsibleSectionState
 import com.aqaraassistant.app.storage.AiAutomationRule
 import com.aqaraassistant.app.storage.AiCustomScene
@@ -132,6 +133,17 @@ internal fun V3SceneScreen(
     onDismissSensorAutoDraft: () -> Unit = {},
     onConfirmSensorAutoDraft: () -> Unit = {},
     onGenerateSensorAutomation: (String) -> Unit = {},
+    onManualCreatePhoneAutomation: () -> Unit = {},
+    onManualCreateSensorAutomation: () -> Unit = {},
+    manualAutomationEditor: ManualAutomationEditorState? = null,
+    onDismissManualAutomationEditor: () -> Unit = {},
+    onSaveManualAutomationRule: (LocalAutomationRule) -> Unit = {},
+    onTrialManualAutomationRule: (LocalAutomationRule) -> Unit = {},
+    onEditLocalAutomation: (LocalAutomationRule) -> Unit = {},
+    defaultGeofenceLat: Double? = null,
+    defaultGeofenceLon: Double? = null,
+    automationSceneOptions: List<AutomationSceneOption> = emptyList(),
+    onRequestEditorCurrentLocation: ((onResult: (Double, Double) -> Unit) -> Unit)? = null,
 ) {
     val palette = LocalV3Glass.current
     val fold = rememberCollapsibleSectionState()
@@ -174,13 +186,26 @@ internal fun V3SceneScreen(
                     Spacer(Modifier.height(12.dp))
                 }
 
+                val hubSectionGap = 10.dp
+
                 // 1) Scenes grid
-                CollapsibleSettingsSection(
-                    sectionKey = "hub_scenes",
+                HubFlatGlassSection(
                     title = stringResource(R.string.hub_section_scenes),
-                    summary = stringResource(R.string.hub_section_scenes_summary),
-                    ready = aiScenes.isNotEmpty() || state is V3SceneUiState.Ready,
-                    state = fold,
+                    highContrast = highContrast,
+                    titleTrailing = {
+                        TextButton(
+                            onClick = onLoad,
+                            enabled = canLoad && state != V3SceneUiState.Loading,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier.heightIn(min = 32.dp),
+                        ) {
+                            Text(
+                                stringResource(R.string.hub_scenes_reload),
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                            )
+                        }
+                    },
                 ) {
                     val tiles = buildList {
                         if (state is V3SceneUiState.Ready) {
@@ -190,23 +215,18 @@ internal fun V3SceneScreen(
                     }
                     when {
                         state == V3SceneUiState.Loading -> V3Text(stringResource(R.string.hub_scenes_loading), 13, 18, color = palette.secondaryText)
-                        tiles.isEmpty() -> V3Text(stringResource(R.string.hub_scenes_empty), 13, 18, color = palette.secondaryText)
+                        tiles.isEmpty() -> V3Text(stringResource(R.string.hub_scenes_empty), 12, 16, color = palette.secondaryText)
                         else -> SceneGrid(tiles, highContrast, onRunScene, onRunAiScene, state is V3SceneUiState.Ready && (state as V3SceneUiState.Ready).runningSceneId != null)
                     }
-                    TextButton(enabled = canLoad && state != V3SceneUiState.Loading, onClick = onLoad) {
-                        Text(stringResource(R.string.hub_scenes_reload))
-                    }
                 }
+                Spacer(Modifier.height(hubSectionGap))
 
                 // 2) Memory graph
-                CollapsibleSettingsSection(
-                    sectionKey = "hub_memory",
+                HubFlatGlassSection(
                     title = stringResource(R.string.hub_section_memory),
-                    summary = stringResource(R.string.hub_section_memory_summary, memoryTriples.size),
-                    ready = memoryTriples.isNotEmpty(),
-                    state = fold,
+                    highContrast = highContrast,
                 ) {
-                    MemoryGraphSection(
+                    MemoryGraphHubSection(
                         triples = memoryTriples,
                         onAddTriple = onAddMemoryTriple,
                         onUpdateTriple = onUpdateMemoryTriple,
@@ -214,8 +234,9 @@ internal fun V3SceneScreen(
                         onClearAll = onClearMemoryGraph,
                     )
                 }
+                Spacer(Modifier.height(hubSectionGap))
 
-                // 3) AI local scenes
+                // 3) AI local scenes (collapsed by default)
                 CollapsibleSettingsSection(
                     sectionKey = "hub_ai_scene",
                     title = stringResource(R.string.hub_section_ai_scene),
@@ -239,15 +260,22 @@ internal fun V3SceneScreen(
                     }
                     AiSceneRuleList(aiScenes, onRunAiScene, onDeleteAiScene, highContrast)
                 }
+                Spacer(Modifier.height(hubSectionGap))
 
-                // 4) Phone automations
+                // 4) Phone automations (collapsed by default)
                 CollapsibleSettingsSection(
                     sectionKey = "hub_phone_auto",
                     title = stringResource(R.string.hub_section_phone_auto),
-                    summary = stringResource(R.string.hub_section_phone_auto_summary, phoneAutomations.size + legacyAiAutomations.size),
+                    summary = stringResource(
+                        R.string.hub_section_phone_auto_summary,
+                        phoneAutomations.size + legacyAiAutomations.size,
+                    ),
                     ready = phoneAutomations.isNotEmpty() || legacyAiAutomations.isNotEmpty(),
                     state = fold,
                 ) {
+                    TextButton(onClick = onManualCreatePhoneAutomation) {
+                        Text(stringResource(R.string.hub_manual_create_automation))
+                    }
                     V3Text(stringResource(R.string.hub_phone_auto_disclaimer), 12, 16, color = palette.secondaryText)
                     OutlinedTextField(
                         value = phoneAutoInput,
@@ -266,11 +294,12 @@ internal fun V3SceneScreen(
                         LegacyAutomationRow(rule, onToggleLegacyAutomation, onRunLegacyAutomationNow, onDeleteLegacyAutomation, highContrast)
                     }
                     phoneAutomations.forEach { rule ->
-                        LocalAutomationRow(rule, onTogglePhoneAutomation, onRunPhoneAutomationNow, onDeletePhoneAutomation, highContrast)
+                        LocalAutomationRow(rule, onTogglePhoneAutomation, onRunPhoneAutomationNow, onDeletePhoneAutomation, onEditLocalAutomation, highContrast)
                     }
                 }
+                Spacer(Modifier.height(hubSectionGap))
 
-                // 5) Sensor linkage
+                // 5) Sensor linkage (collapsed by default)
                 CollapsibleSettingsSection(
                     sectionKey = "hub_sensor_auto",
                     title = stringResource(R.string.hub_section_sensor_auto),
@@ -278,6 +307,9 @@ internal fun V3SceneScreen(
                     ready = sensorAutomations.isNotEmpty(),
                     state = fold,
                 ) {
+                    TextButton(onClick = onManualCreateSensorAutomation) {
+                        Text(stringResource(R.string.hub_manual_create_automation))
+                    }
                     V3Text(stringResource(R.string.automation_disclaimer), 12, 16, color = palette.secondaryText)
                     OutlinedTextField(
                         value = sensorAutoInput,
@@ -293,7 +325,7 @@ internal fun V3SceneScreen(
                         Text(if (sensorAutoBusy) stringResource(R.string.hub_ai_generating) else stringResource(R.string.hub_ai_generate))
                     }
                     sensorAutomations.forEach { rule ->
-                        LocalAutomationRow(rule, onToggleSensorAutomation, onRunSensorAutomationNow, onDeleteSensorAutomation, highContrast)
+                        LocalAutomationRow(rule, onToggleSensorAutomation, onRunSensorAutomationNow, onDeleteSensorAutomation, onEditLocalAutomation, highContrast)
                     }
                 }
             }
@@ -334,6 +366,49 @@ internal fun V3SceneScreen(
             enabled = draft.rule != null && draft.parseError == null,
         )
     }
+    manualAutomationEditor?.let { editorState ->
+        V3ManualAutomationEditorDialog(
+            state = editorState,
+            defaultGeofenceLat = defaultGeofenceLat,
+            defaultGeofenceLon = defaultGeofenceLon,
+            sceneOptions = automationSceneOptions,
+            onRequestCurrentLocation = onRequestEditorCurrentLocation,
+            onDismiss = onDismissManualAutomationEditor,
+            onSave = onSaveManualAutomationRule,
+            onTrialRun = onTrialManualAutomationRule,
+        )
+    }
+}
+
+@Composable
+private fun HubFlatGlassSection(
+    title: String,
+    highContrast: Boolean,
+    modifier: Modifier = Modifier,
+    titleTrailing: (@Composable () -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
+    val palette = LocalV3Glass.current
+    Column(
+        modifier
+            .fillMaxWidth()
+            .homeGlass(16.dp, highContrast)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                title,
+                modifier = Modifier.weight(1f),
+                color = palette.onGlass,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                lineHeight = 18.sp,
+            )
+            titleTrailing?.invoke()
+        }
+        content()
+    }
 }
 
 @Composable
@@ -346,15 +421,11 @@ private fun SceneGrid(
 ) {
     val palette = LocalV3Glass.current
     tiles.chunked(2).forEach { row ->
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             row.forEach { tile ->
                 val label = when (tile) {
                     is HubSceneTile.Aqara -> sceneShortLabel(tile.item.name)
                     is HubSceneTile.LocalAi -> sceneShortLabel(tile.scene.name)
-                }
-                val fullName = when (tile) {
-                    is HubSceneTile.Aqara -> tile.item.name
-                    is HubSceneTile.LocalAi -> tile.scene.name
                 }
                 val enabled = when (tile) {
                     is HubSceneTile.Aqara -> !anyRunning
@@ -363,8 +434,8 @@ private fun SceneGrid(
                 Box(
                     Modifier
                         .weight(1f)
-                        .height(88.dp)
-                        .homeGlass(16.dp, highContrast)
+                        .height(48.dp)
+                        .homeGlass(12.dp, highContrast)
                         .then(
                             if (enabled) {
                                 Modifier.clickable(role = Role.Button) {
@@ -375,32 +446,24 @@ private fun SceneGrid(
                                 }
                             } else Modifier,
                         )
-                        .padding(10.dp),
+                        .padding(horizontal = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            label,
-                            color = palette.onGlass,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            textAlign = TextAlign.Center,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            fullName,
-                            color = palette.secondaryText,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    Text(
+                        label,
+                        color = palette.onGlass,
+                        fontSize = 16.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
             if (row.size == 1) Spacer(Modifier.weight(1f))
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
     }
 }
 
@@ -444,16 +507,20 @@ private fun LocalAutomationRow(
     onToggle: (String, Boolean) -> Unit,
     onRun: (LocalAutomationRule) -> Unit,
     onDelete: (String) -> Unit,
+    onEdit: (LocalAutomationRule) -> Unit,
     highContrast: Boolean,
 ) {
-    val detail = when (rule.trigger.kind) {
-        AutomationTriggerKind.TIME -> rule.trigger.time?.let { "${it.hour}:${it.minute.toString().padStart(2, '0')}" }.orEmpty()
-        AutomationTriggerKind.BLUETOOTH -> rule.trigger.bluetooth?.displayName.orEmpty()
-        AutomationTriggerKind.WIFI -> rule.trigger.wifi?.ssid.orEmpty()
-        AutomationTriggerKind.GEOFENCE -> "Geo"
-        AutomationTriggerKind.AQARA_SENSOR -> rule.trigger.sensor?.deviceName.orEmpty()
-    }
-    RuleRowShell(rule.name, detail, rule.enabled, highContrast, onToggle = { onToggle(rule.id, it) }, onRun = { onRun(rule) }, onDelete = { onDelete(rule.id) })
+    val detail = localAutomationSummary(rule)
+    RuleRowShell(
+        rule.name,
+        detail,
+        rule.enabled,
+        highContrast,
+        onToggle = { onToggle(rule.id, it) },
+        onRun = { onRun(rule) },
+        onDelete = { onDelete(rule.id) },
+        onEdit = { onEdit(rule) },
+    )
 }
 
 @Composable
@@ -465,6 +532,7 @@ private fun RuleRowShell(
     onToggle: (Boolean) -> Unit,
     onRun: () -> Unit,
     onDelete: () -> Unit,
+    onEdit: (() -> Unit)? = null,
 ) {
     Column(Modifier.fillMaxWidth().homeGlass(14.dp, highContrast).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -475,6 +543,9 @@ private fun RuleRowShell(
             Switch(checked = enabled, onCheckedChange = onToggle)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            onEdit?.let { edit ->
+                TextButton(onClick = edit) { Text(stringResource(R.string.manual_editor_edit)) }
+            }
             TextButton(onClick = onRun) { Text(stringResource(R.string.automation_run_now)) }
             TextButton(onClick = onDelete) { Text(stringResource(R.string.action_remove)) }
         }

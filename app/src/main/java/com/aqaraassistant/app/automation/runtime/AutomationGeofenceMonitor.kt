@@ -6,9 +6,12 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Bundle
 import android.os.Looper
+import com.aqaraassistant.app.automation.AutomationConditionKind
 import com.aqaraassistant.app.automation.AutomationEvaluator
+import com.aqaraassistant.app.automation.AutomationRuleCompat
+import com.aqaraassistant.app.automation.AutomationRuleLogic
 import com.aqaraassistant.app.automation.AutomationRuleStore
-import com.aqaraassistant.app.automation.AutomationTriggerKind
+import com.aqaraassistant.app.automation.AutomationStateContext
 
 object AutomationGeofenceMonitor : LocationListener {
     private var started = false
@@ -23,8 +26,7 @@ object AutomationGeofenceMonitor : LocationListener {
         attachContext(context)
         if (started) return
         val rules = AutomationRuleStore(context).rules()
-            .filter { it.enabled && it.trigger.kind == AutomationTriggerKind.GEOFENCE }
-        if (rules.isEmpty()) return
+        if (!AutomationRuleMatchers.rulesWithConditionKind(rules, AutomationConditionKind.GEOFENCE).any()) return
         val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
         val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
             .filter { lm.isProviderEnabled(it) }
@@ -52,27 +54,37 @@ object AutomationGeofenceMonitor : LocationListener {
     override fun onLocationChanged(location: Location) {
         val context = appContext ?: return
         val store = AutomationRuleStore(context)
-        store.rules().filter { it.enabled && it.trigger.kind == AutomationTriggerKind.GEOFENCE }.forEach { rule ->
-            val g = rule.trigger.geofence ?: return@forEach
-            val dist = AutomationEvaluator.haversineMeters(
-                g.latitude,
-                g.longitude,
-                location.latitude,
-                location.longitude,
-            )
-            val inside = dist <= g.radiusMeters
-            val was = lastInsideByRule[rule.id]
-            lastInsideByRule[rule.id] = inside
-            if (AutomationEvaluator.geofenceTriggered(g, location.latitude, location.longitude, was)) {
-                AutomationTriggerCoordinator.requestFire(context, rule.id)
-                if (g.onEnter && inside) {
-                    com.aqaraassistant.app.proactive.runtime.ProactiveTriggerBridge.onTrigger(
-                        context,
-                        com.aqaraassistant.app.proactive.ProactiveTriggerKind.GEOFENCE_ENTER,
-                    )
+        val state = AutomationStateContext(
+            wifiSsid = null,
+            wifiConnected = false,
+            latitude = location.latitude,
+            longitude = location.longitude,
+        )
+        AutomationRuleMatchers.rulesWithConditionKind(store.rules(), AutomationConditionKind.GEOFENCE)
+            .forEach { (rule, index) ->
+                val g = AutomationRuleCompat.resolvedConditions(rule)[index].geofence ?: return@forEach
+                val key = AutomationRuleLogic.geofenceConditionKey(rule.id, index)
+                val dist = AutomationEvaluator.haversineMeters(
+                    g.latitude,
+                    g.longitude,
+                    location.latitude,
+                    location.longitude,
+                )
+                val inside = dist <= g.radiusMeters
+                val was = lastInsideByRule[key]
+                lastInsideByRule[key] = inside
+                if (AutomationEvaluator.geofenceTriggered(g, location.latitude, location.longitude, was) &&
+                    AutomationRuleLogic.shouldFireAfterEvent(rule, index, state = state)
+                ) {
+                    AutomationTriggerCoordinator.requestFire(context, rule.id)
+                    if (g.onEnter && inside) {
+                        com.aqaraassistant.app.proactive.runtime.ProactiveTriggerBridge.onTrigger(
+                            context,
+                            com.aqaraassistant.app.proactive.ProactiveTriggerKind.GEOFENCE_ENTER,
+                        )
+                    }
                 }
             }
-        }
     }
 
     override fun onProviderDisabled(provider: String) = Unit

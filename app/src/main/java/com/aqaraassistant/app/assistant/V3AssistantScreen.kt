@@ -27,14 +27,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.ui.text.style.TextAlign
 import com.aqaraassistant.app.R
+import com.aqaraassistant.app.home.FlowVoiceInputChatField
+import com.aqaraassistant.app.home.FlowVoiceInputIdleHint
 import com.aqaraassistant.app.home.V3FlowVoiceInputBar
 import com.aqaraassistant.app.home.assistantFlowTrailingOrb
 import androidx.compose.ui.res.stringResource
@@ -70,7 +68,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aqaraassistant.designsystem.V3Destination
@@ -235,7 +232,12 @@ private fun V3ChatSurface(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("AI 助手", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        stringResource(R.string.assistant_screen_title),
+                        color = Color.White,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                     Text(
                         state.connectionLabel ?: "连接状态未知",
                         color = SecondaryText,
@@ -375,7 +377,7 @@ private fun V3ChatSurface(
                     {
                         Box(
                             modifier = Modifier
-                                .heightIn(min = 38.dp)
+                                .heightIn(min = 42.dp)
                                 .clip(CircleShape)
                                 .background(if (canSend) Color(0xFF3E8EDE) else Color(0x40FFFFFF))
                                 .clickable(enabled = canSend, role = Role.Button, onClick = send)
@@ -391,60 +393,29 @@ private fun V3ChatSurface(
                 centerContent = {
                     when {
                         state.holdToTalkActive -> {
-                            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = state.holdToTalkTranscript?.takeIf { it.isNotBlank() }
-                                        ?.let { "🎙 $it（松手发送）" }
-                                        ?: "🎙 正在聆听… 松手自动发送",
-                                    color = palette.onGlass,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    textAlign = TextAlign.Center,
-                                )
-                            }
+                            FlowVoiceInputIdleHint(
+                                hint = state.holdToTalkTranscript?.takeIf { it.isNotBlank() }
+                                    ?.let { "🎙 $it（松手发送）" }
+                                    ?: "🎙 正在聆听… 松手自动发送",
+                                hintColor = palette.onGlass,
+                            )
                         }
                         !state.textEntryEnabled -> {
-                            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                                Text(
-                                    "请先在「我的」配置 API Key",
-                                    color = palette.secondaryText,
-                                    fontSize = 12.sp,
-                                    textAlign = TextAlign.Center,
-                                )
-                            }
+                            FlowVoiceInputIdleHint(
+                                hint = "请先在「我的」配置 API Key",
+                                hintColor = palette.secondaryText,
+                            )
                         }
                         else -> {
-                            TextField(
+                            FlowVoiceInputChatField(
                                 value = draft,
                                 onValueChange = { draft = it },
-                                modifier = Modifier.weight(1f).focusRequester(focusRequester),
-                                placeholder = {
-                                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                        Text(
-                                            stringResource(R.string.input_hold_to_talk),
-                                            fontSize = 12.sp,
-                                            color = palette.secondaryText,
-                                            textAlign = TextAlign.Center,
-                                        )
-                                    }
-                                },
-                                maxLines = 3,
-                                textStyle = androidx.compose.ui.text.TextStyle(
-                                    color = palette.onGlass,
-                                    fontSize = 14.sp,
-                                    textAlign = if (draft.isBlank()) TextAlign.Center else TextAlign.Start,
-                                ),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                                keyboardActions = KeyboardActions(onSend = { send() }),
-                                colors = TextFieldDefaults.colors(
-                                    focusedTextColor = palette.onGlass,
-                                    unfocusedTextColor = palette.onGlass,
-                                    cursorColor = SecondaryText,
-                                    focusedContainerColor = Color.Transparent,
-                                    unfocusedContainerColor = Color.Transparent,
-                                    focusedIndicatorColor = Color.Transparent,
-                                    unfocusedIndicatorColor = Color.Transparent,
-                                ),
+                                hint = stringResource(R.string.input_hold_to_talk),
+                                textColor = palette.onGlass,
+                                hintColor = palette.secondaryText,
+                                cursorColor = SecondaryText,
+                                onSend = send,
+                                focusRequester = focusRequester,
                             )
                         }
                     }

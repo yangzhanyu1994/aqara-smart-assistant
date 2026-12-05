@@ -8,8 +8,11 @@ import android.net.NetworkRequest
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
+import com.aqaraassistant.app.automation.AutomationConditionKind
+import com.aqaraassistant.app.automation.AutomationRuleCompat
+import com.aqaraassistant.app.automation.AutomationRuleLogic
 import com.aqaraassistant.app.automation.AutomationRuleStore
-import com.aqaraassistant.app.automation.AutomationTriggerKind
+import com.aqaraassistant.app.automation.AutomationStateContext
 
 object AutomationWifiMonitor {
     private var callback: ConnectivityManager.NetworkCallback? = null
@@ -50,14 +53,14 @@ object AutomationWifiMonitor {
         val prev = lastSsid
         lastSsid = if (connected) ssid else null
         val store = AutomationRuleStore(context)
-        store.rules().filter { it.enabled && it.trigger.kind == AutomationTriggerKind.WIFI }.forEach { rule ->
-            val t = rule.trigger.wifi ?: return@forEach
+        val state = AutomationStateContext(wifiSsid = if (connected) ssid else null, wifiConnected = connected)
+        AutomationRuleMatchers.rulesWithConditionKind(store.rules(), AutomationConditionKind.WIFI).forEach { (rule, index) ->
+            val t = AutomationRuleCompat.resolvedConditions(rule)[index].wifi ?: return@forEach
             if (!t.ssid.equals(ssid, ignoreCase = true)) return@forEach
-            if (t.onConnect && connected) {
-                AutomationTriggerCoordinator.requestFire(context, rule.id)
-            } else if (!t.onConnect && !connected && prev?.equals(t.ssid, true) == true) {
-                AutomationTriggerCoordinator.requestFire(context, rule.id)
-            }
+            val edge = (t.onConnect && connected) || (!t.onConnect && !connected && prev?.equals(t.ssid, true) == true)
+            if (!edge) return@forEach
+            if (!AutomationRuleLogic.shouldFireAfterEvent(rule, index, state = state)) return@forEach
+            AutomationTriggerCoordinator.requestFire(context, rule.id)
         }
         if (connected) {
             com.aqaraassistant.app.proactive.runtime.ProactiveTriggerBridge.onTrigger(

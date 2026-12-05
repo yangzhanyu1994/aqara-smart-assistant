@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import org.osmdroid.config.Configuration
 
 class AqaraApplication : Application(), ViewModelStoreOwner {
     private val appViewModelStore = ViewModelStore()
@@ -25,6 +26,7 @@ class AqaraApplication : Application(), ViewModelStoreOwner {
 
     override fun onCreate() {
         super.onCreate()
+        Configuration.getInstance().userAgentValue = packageName
         applyLanguage(prefs.appLanguage())
         if (prefs.autoUpdateEnabled()) {
             appScope.launch {

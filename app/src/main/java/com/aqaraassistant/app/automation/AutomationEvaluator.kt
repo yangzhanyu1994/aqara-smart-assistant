@@ -24,28 +24,93 @@ object AutomationEvaluator {
         }
 
     fun constraintsMet(rule: LocalAutomationRule, now: ZonedDateTime = ZonedDateTime.now()): Boolean {
-        for (c in rule.constraints) {
-            when (c.kind) {
-                AutomationConstraintKind.WEEKDAY -> {
-                    val required = c.weekday?.weekdays ?: continue
-                    if (required.isNotEmpty() && weekdayIso(now.toLocalDate()) !in required) return false
-                }
-                AutomationConstraintKind.TIME_WINDOW -> {
-                    val tw = c.timeWindow ?: continue
-                    val t = now.toLocalTime()
-                    val start = LocalTime.of(tw.startHour.coerceIn(0, 23), tw.startMinute.coerceIn(0, 59))
-                    val end = LocalTime.of(tw.endHour.coerceIn(0, 23), tw.endMinute.coerceIn(0, 59))
-                    if (start <= end) {
-                        if (t.isBefore(start) || t.isAfter(end)) return false
-                    } else {
-                        // crosses midnight
-                        if (t.isAfter(end) && t.isBefore(start)) return false
-                    }
-                }
+        val conditions = AutomationRuleCompat.resolvedConditions(rule)
+        val stateOnly = conditions.filter {
+            it.kind == AutomationConditionKind.TIME_WINDOW || it.kind == AutomationConditionKind.WEEKDAY
+        }
+        if (stateOnly.isNotEmpty()) {
+            val results = stateOnly.map { conditionStateMet(it, now, AutomationStateContext(null, false)) }
+            return when (rule.constraintLogic) {
+                AutomationConstraintLogic.AND -> results.all { it }
+                AutomationConstraintLogic.OR -> results.any { it }
             }
         }
-        return true
+        if (rule.constraints.isEmpty()) return true
+        val results = rule.constraints.map { constraintSatisfied(it, now) }
+        return when (rule.constraintLogic) {
+            AutomationConstraintLogic.AND -> results.all { it }
+            AutomationConstraintLogic.OR -> results.any { it }
+        }
     }
+
+    fun conditionStateMet(
+        c: AutomationCondition,
+        now: ZonedDateTime,
+        state: AutomationStateContext,
+    ): Boolean = when (c.kind) {
+        AutomationConditionKind.TIME_WINDOW -> {
+            val tw = c.timeWindow ?: return true
+            timeWithinWindow(
+                now.toLocalTime(),
+                java.time.LocalTime.of(tw.startHour.coerceIn(0, 23), tw.startMinute.coerceIn(0, 59)),
+                java.time.LocalTime.of(tw.endHour.coerceIn(0, 23), tw.endMinute.coerceIn(0, 59)),
+            )
+        }
+        AutomationConditionKind.WEEKDAY -> {
+            val required = c.weekday?.weekdays ?: return true
+            required.isEmpty() || weekdayIso(now.toLocalDate()) in required
+        }
+        AutomationConditionKind.WIFI -> {
+            val w = c.wifi ?: return true
+            if (w.onConnect) {
+                state.wifiConnected && w.ssid.equals(state.wifiSsid, ignoreCase = true)
+            } else {
+                !state.wifiConnected ||
+                    state.wifiSsid.isNullOrBlank() ||
+                    !w.ssid.equals(state.wifiSsid, ignoreCase = true)
+            }
+        }
+        AutomationConditionKind.BLUETOOTH -> {
+            val b = c.bluetooth ?: return true
+            val connected = state.bluetoothConnectedAddresses.any { it.equals(b.deviceAddress, true) }
+            if (b.onConnect) connected else !connected
+        }
+        AutomationConditionKind.GEOFENCE -> {
+            val g = c.geofence ?: return true
+            val lat = state.latitude ?: return false
+            val lon = state.longitude ?: return false
+            val inside = haversineMeters(g.latitude, g.longitude, lat, lon) <= g.radiusMeters
+            if (g.onEnter) inside else !inside
+        }
+        AutomationConditionKind.AQARA_SENSOR -> {
+            val s = c.sensor ?: return true
+            val attrs = state.sensorAttributesByEndpoint[s.endpointId] ?: return false
+            evaluateSensorCondition(s, attrs, null)
+        }
+        AutomationConditionKind.TIME -> true
+    }
+
+    fun constraintSatisfied(c: AutomationConstraint, now: ZonedDateTime): Boolean = when (c.kind) {
+        AutomationConstraintKind.WEEKDAY -> {
+            val required = c.weekday?.weekdays ?: return true
+            required.isEmpty() || weekdayIso(now.toLocalDate()) in required
+        }
+        AutomationConstraintKind.TIME_WINDOW -> {
+            val tw = c.timeWindow ?: return true
+            timeWithinWindow(
+                now.toLocalTime(),
+                LocalTime.of(tw.startHour.coerceIn(0, 23), tw.startMinute.coerceIn(0, 59)),
+                LocalTime.of(tw.endHour.coerceIn(0, 23), tw.endMinute.coerceIn(0, 59)),
+            )
+        }
+    }
+
+    fun timeWithinWindow(t: LocalTime, start: LocalTime, end: LocalTime): Boolean =
+        if (start <= end) {
+            !t.isBefore(start) && !t.isAfter(end)
+        } else {
+            !t.isAfter(end) || !t.isBefore(start)
+        }
 
     fun timeTriggerMatches(
         trigger: AutomationTimeTrigger,

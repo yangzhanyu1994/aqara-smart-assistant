@@ -16,11 +16,17 @@ enum class AutomationConstraintKind {
     WEEKDAY,
 }
 
+enum class AutomationConstraintLogic {
+    AND,
+    OR,
+}
+
 enum class AutomationActionKind {
     DEVICE_CONTROL,
     RUN_SCENE,
     SPEAK,
     NOTIFY,
+    DELAY,
 }
 
 enum class SensorCompareOp {
@@ -138,6 +144,8 @@ data class AutomationAction(
     val speakText: String? = null,
     val notifyTitle: String? = null,
     val notifyBody: String? = null,
+    val delaySeconds: Int = 0,
+    val delayMinutes: Int = 0,
 )
 
 /** Phone-side automation rule: trigger + optional constraints + actions. */
@@ -147,6 +155,9 @@ data class LocalAutomationRule(
     val enabled: Boolean = true,
     val trigger: AutomationTrigger,
     val constraints: List<AutomationConstraint> = emptyList(),
+    /** New-format multi-conditions; when empty, [AutomationRuleCompat] derives from trigger + constraints. */
+    val conditions: List<AutomationCondition> = emptyList(),
+    val constraintLogic: AutomationConstraintLogic = AutomationConstraintLogic.AND,
     val actions: List<AutomationAction>,
     val cooldownSeconds: Int = 60,
     val debounceMs: Long = 30_000L,

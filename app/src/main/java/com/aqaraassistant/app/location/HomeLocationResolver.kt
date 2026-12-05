@@ -24,8 +24,13 @@ sealed class HomeLocationChip {
 class HomeLocationResolver(
     private val context: Context,
     private val prefs: LocalPreferencesStore,
-    private val amapKey: suspend () -> String?,
 ) {
+    /** Best-effort coordinates for geofence editor (fresh fix or cached). */
+    fun currentCoordinates(): Pair<Double, Double>? {
+        readCoarseLocation()?.let { return it.latitude to it.longitude }
+        return prefs.cachedHomeCoordinates()
+    }
+
     suspend fun resolve(force: Boolean = false): HomeLocationChip {
         if (!hasLocationPermission()) return HomeLocationChip.Unauthorized
         val cached = prefs.cachedHomeLocation()
@@ -69,15 +74,7 @@ class HomeLocationResolver(
         return ageMs > MAX_LOCATION_AGE_MS
     }
 
-    private suspend fun reverseGeocode(location: Location): String? {
-        val geocoderLabel = geocoderLabel(location)
-        if (!geocoderLabel.isNullOrBlank()) return geocoderLabel
-        val key = amapKey().orEmpty()
-        if (key.isNotBlank()) {
-            return AmapRegeocodeClient.regeocodeCityDistrict(key, location.longitude, location.latitude)
-        }
-        return null
-    }
+    private suspend fun reverseGeocode(location: Location): String? = geocoderLabel(location)
 
     private suspend fun geocoderLabel(location: Location): String? {
         if (!Geocoder.isPresent()) return null
