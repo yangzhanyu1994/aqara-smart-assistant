@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Aqara 智慧助手</string>
+
+    <string name="nav_home">家</string>
+    <string name="nav_ai">AI</string>
+    <string name="nav_profile">我的</string>
+
+    <string name="settings_title">我的</string>
+    <string name="settings_home_disconnected">未连接家庭</string>
+    <string name="settings_ready_title">配置就绪 · 全部服务可用</string>
+    <string name="settings_ready_detail">工作模型、豆包语音识别/实时交互与家庭 MCP 均已就绪。</string>
+    <string name="settings_incomplete_title">配置未完成（缺少 %1$d 项）</string>
+    <string name="settings_incomplete_missing">缺少：%1$s</string>
+    <string name="settings_status_configured">已配置</string>
+    <string name="settings_status_not_configured">未配置</string>
+    <string name="settings_missing_work_model">文字模型</string>
+    <string name="settings_missing_stt">语音识别模型</string>
+    <string name="settings_missing_tts">语音实时交互模型</string>
+    <string name="settings_missing_mcp">家庭 MCP</string>
+
+    <string name="settings_tab_models">模型配置</string>
+    <string name="settings_tab_mcp">家庭 MCP</string>
+    <string name="settings_tab_other">其他设置</string>
+
+    <string name="section_custom_models">1. 自定义模型接入</string>
+    <string name="section_stt">2. 语音识别模型</string>
+    <string name="section_voice">3. 语音实时交互模型</string>
+    <string name="section_about">4. 关于</string>
+    <string name="section_permissions">5. 权限与授权</string>
+
+    <string name="custom_models_add">添加模型配置</string>
+    <string name="custom_models_active">当前使用：%1$s</string>
+    <string name="custom_models_test">测试连接</string>
+    <string name="custom_models_set_active">设为当前模型</string>
+    <string name="protocol_openai">OpenAI 兼容（Chat Completions）</string>
+    <string name="protocol_anthropic">Anthropic Messages</string>
+    <string name="protocol_gemini">Google Gemini 原生</string>
+    <string name="field_base_url">API Base URL</string>
+    <string name="field_model_id">模型名称</string>
+    <string name="field_display_name">配置名称</string>
+    <string name="field_api_key">API Key</string>
+
+    <string name="perm_default_assistant">默认数字助手</string>
+    <string name="perm_microphone">麦克风</string>
+    <string name="perm_overlay">悬浮窗</string>
+    <string name="perm_notifications">通知</string>
+    <string name="perm_install">安装应用更新</string>
+    <string name="perm_granted">已授权</string>
+    <string name="perm_denied">未授权</string>
+    <string name="perm_open_settings">前往系统设置</string>
+
+    <string name="about_contact">联系作者</string>
+    <string name="about_contact_wechat_line">微信：%1$s</string>
+    <string name="about_wechat_save">保存到相册</string>
+    <string name="about_wechat_saved_hint">已保存，可在微信扫一扫中从相册识别</string>
+    <string name="about_version">当前版本</string>
+    <string name="about_version_fmt">%1$s（%2$d）</string>
+    <string name="about_check_update">检查更新</string>
+    <string name="about_auto_update">启动时自动检查更新</string>
+    <string name="about_manifest_url">更新清单 URL</string>
+    <string name="update_unavailable">暂时无法检查更新，请稍后再试或确认清单地址可公开访问。</string>
+    <string name="update_up_to_date">当前已是最新版本（远程 %1$s）。</string>
+    <string name="update_available">发现新版本 %1$s，是否下载并安装？</string>
+    <string name="update_available_toast">发现新版本 %1$s</string>
+    <string name="update_downloading">正在下载更新…</string>
+    <string name="update_hash_failed">安装包校验失败，已取消安装。</string>
+    <string name="update_install_need_permission">请允许「安装未知应用」后重试。</string>
+
+    <string name="locale_title">应用语言</string>
+    <string name="locale_system">跟随系统</string>
+    <string name="locale_chinese">简体中文</string>
+    <string name="locale_english">English</string>
+
+    <string name="action_save_local">保存到本机</string>
+    <string name="action_cancel">取消</string>
+    <string name="action_remove">移除本机凭据</string>
+    <string name="action_allow_mic">允许麦克风</string>
+    <string name="action_open_home">打开主页</string>
+    <string name="action_continue_speak">继续说话</string>
+
+    <string name="assist_configure_hint">请先在「我的」配置模型与语音识别并允许麦克风</string>
+    <string name="home_voice_hint">轻点唤醒小家 · 长按直接说话松手发送</string>
+    <string name="home_voice_active">流光加速中 · 再次轻点可停止</string>
+    <string name="home_voice_sub">不跳转页面 · 控灯 / 场景 / 定时 / 记忆</string>
+
+    <string name="voice_call_live">豆包实时语音通话</string>
+    <string name="voice_call_interrupt">打断</string>
+    <string name="voice_call_hangup">挂断</string>
+    <string name="voice_greeting">我在，怎么啦</string>
+
+    <string name="credential_not_configured">未配置</string>
+    <string name="credential_saved">已保存到本机 · 未验证</string>
+    <string name="credential_verified">已验证</string>
+</resources>

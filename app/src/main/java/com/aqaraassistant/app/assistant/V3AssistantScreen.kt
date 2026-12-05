@@ -4,6 +4,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -61,6 +62,7 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -75,6 +77,15 @@ import com.aqaraassistant.designsystem.V3Destination
 import com.aqaraassistant.designsystem.V3Glass
 
 enum class V3AssistantMode { Idle, Listening, Processing, Speaking, Error }
+
+/** Maps a chat/voice mode to the orb expression (same mapping as the voice call surface). */
+private fun orbExpressionFor(mode: V3AssistantMode): com.aqaraassistant.designsystem.V3OrbExpression = when (mode) {
+    V3AssistantMode.Idle -> com.aqaraassistant.designsystem.V3OrbExpression.Idle
+    V3AssistantMode.Listening -> com.aqaraassistant.designsystem.V3OrbExpression.Listening
+    V3AssistantMode.Processing -> com.aqaraassistant.designsystem.V3OrbExpression.Thinking
+    V3AssistantMode.Speaking -> com.aqaraassistant.designsystem.V3OrbExpression.Speaking
+    V3AssistantMode.Error -> com.aqaraassistant.designsystem.V3OrbExpression.Error
+}
 
 enum class V3ChatRole { User, Assistant, Tool }
 
@@ -184,6 +195,7 @@ private fun V3ChatSurface(
     val listState = rememberLazyListState()
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     val startHold by rememberUpdatedState(onStartHoldToTalk)
     val releaseHold by rememberUpdatedState(onReleaseHoldToTalk)
     val micGranted by rememberUpdatedState(state.microphonePermissionGranted)
@@ -197,10 +209,15 @@ private fun V3ChatSurface(
         }
     }
 
+    val dismissKeyboard: () -> Unit = {
+        focusManager.clearFocus()
+        keyboard?.hide()
+    }
     val send: () -> Unit = {
         if (canSend) {
             onSendMessage(draft.trim())
             draft = ""
+            dismissKeyboard()
         }
     }
 
@@ -208,7 +225,7 @@ private fun V3ChatSurface(
         FrostedBackdrop(roomBackdrop)
         Column(
             modifier = Modifier.fillMaxSize()
-                .statusBarsPadding().navigationBarsPadding().imePadding()
+                .statusBarsPadding()
                 .padding(horizontal = 18.dp, vertical = 12.dp),
         ) {
             // Top bar
@@ -263,12 +280,24 @@ private fun V3ChatSurface(
             Spacer(Modifier.height(10.dp))
 
             if (state.messages.isEmpty()) {
-                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Box(
+                    Modifier.weight(1f).fillMaxWidth()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = dismissKeyboard,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.padding(horizontal = 20.dp),
                     ) {
+                        com.aqaraassistant.designsystem.V3Orb(
+                            mode = com.aqaraassistant.designsystem.V3OrbMode.Animated,
+                            expression = orbExpressionFor(state.mode),
+                        )
                         Text("有什么可以帮你？", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Medium)
                         Text(
                             "单击输入框打字发送，长按输入框直接语音转文字、松手发送；点击右侧电话图标可与豆包实时语音通话并控制智能家居。",
@@ -281,12 +310,31 @@ private fun V3ChatSurface(
             } else {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = dismissKeyboard,
+                        ),
                     contentPadding = PaddingValues(vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     items(state.messages, key = { it.id }) { msg ->
                         ChatBubble(msg)
+                    }
+                    if (state.mode == V3AssistantMode.Processing) {
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.Start,
+                            ) {
+                                com.aqaraassistant.designsystem.V3Orb(
+                                    mode = com.aqaraassistant.designsystem.V3OrbMode.Animated,
+                                    expression = com.aqaraassistant.designsystem.V3OrbExpression.Thinking,
+                                    size = 48.dp,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -294,7 +342,11 @@ private fun V3ChatSurface(
             // Bottom Composer Bar:
             // Integrated input box (single tap = text input, long press = Doubao STT, release = send) + Send / Phone Call
             Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp)
+                    .navigationBarsPadding()
+                    .imePadding(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -413,7 +465,18 @@ private fun V3ChatSurface(
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("📞", fontSize = 19.sp, color = if (state.voiceEnabled) Color.White else Color.White.copy(alpha = 0.4f))
+                        com.aqaraassistant.designsystem.V3Orb(
+                            mode = com.aqaraassistant.designsystem.V3OrbMode.Animated,
+                            expression = when (state.mode) {
+                                V3AssistantMode.Listening -> com.aqaraassistant.designsystem.V3OrbExpression.Listening
+                                V3AssistantMode.Processing -> com.aqaraassistant.designsystem.V3OrbExpression.Thinking
+                                V3AssistantMode.Speaking -> com.aqaraassistant.designsystem.V3OrbExpression.Speaking
+                                V3AssistantMode.Error -> com.aqaraassistant.designsystem.V3OrbExpression.Error
+                                V3AssistantMode.Idle -> com.aqaraassistant.designsystem.V3OrbExpression.Idle
+                            },
+                            size = 36.dp,
+                            paused = !state.voiceEnabled,
+                        )
                     }
                 }
             }

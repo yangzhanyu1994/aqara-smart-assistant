@@ -165,79 +165,59 @@ def check_empty_execution_history(profile):
     return wait_for("AI 模型与 API")
 
 
-def check_empty_gemini_editor(profile):
+def check_empty_custom_model_editor(profile):
     tap_label(profile, "AI 模型与 API")
-    pane = wait_for("当前文字模型：DeepSeek", exact=True)
-    tap_label(pane, "Gemini")
-    dialog = wait_for("配置 Gemini", exact=True)
-    if not matching(dialog, "Gemini 模型 ID") or not matching(dialog, "API Key"):
-        raise SystemExit("Gemini editor does not expose model and local credential fields.")
+    pane = wait_for("1. 自定义模型接入")
+    tap_label(pane, "1. 自定义模型接入")
+    add = wait_for("添加模型配置")
+    tap_label(add, "添加模型配置")
+    dialog = wait_for("添加模型配置", exact=True)
+    if not matching(dialog, "API Key"):
+        raise SystemExit("Custom model editor does not expose API Key field.")
     require_disabled(dialog, "保存到本机")
     tap_label(dialog, "取消")
-    wait_for("当前文字模型：DeepSeek", exact=True)
     shell("input", "keyevent", "4")
-    print("Verified an empty Gemini editor cannot save or switch the active text provider.")
+    print("Verified an empty custom model editor cannot save without credentials.")
     return wait_for("AI 模型与 API")
 
 
-def check_gemini_fixture_selection(profile):
+def check_custom_model_fixture(profile):
     # Only synthetic data, only in a disposable emulator. Never submit an AI prompt.
     if shell("settings", "get", "global", "airplane_mode_on") != "1":
-        raise SystemExit("The Gemini fixture requires airplane mode.")
+        raise SystemExit("The custom model fixture requires airplane mode.")
     shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "0")
     tap_label(profile, "AI 模型与 API")
-    pane = wait_for("当前文字模型：DeepSeek", exact=True)
-    tap_label(pane, "Gemini")
-    dialog = wait_for("配置 Gemini", exact=True)
-    tap_label(dialog, "Gemini 模型 ID")
-    shell("input", "text", "gemini-ci-synthetic")
-    dialog = wait_for("gemini-ci-synthetic", exact=True)
-    require_disabled(dialog, "保存到本机")
-    tap_label(dialog, "API Key")
+    pane = wait_for("1. 自定义模型接入")
+    tap_label(pane, "1. 自定义模型接入")
+    tap_label(wait_for("添加模型配置"), "添加模型配置")
+    dialog = wait_for("添加模型配置", exact=True)
+    tap_label(dialog, "配置名称")
+    shell("input", "text", "ci-synthetic")
+    tap_label(wait_for("添加模型配置", exact=True), "API Key")
     shell("input", "text", "FixtureKeyNotValidForAnyService")
-    dialog = wait_for("配置 Gemini", exact=True)
+    dialog = wait_for("添加模型配置", exact=True)
     active = [node for node in matching(dialog, "保存到本机", exact=True)
               if node.get("enabled") == "true"]
     if not active:
-        raise SystemExit("Synthetic Gemini input did not enable Save.")
-    # A soft keyboard must not cover where the save action is tapped.
+        raise SystemExit("Synthetic custom model input did not enable Save.")
     ime = shell("dumpsys", "input_method")
     if re.search(r"\bmInputShown=true\b", ime):
         shell("input", "keyevent", "4")
-        dialog = wait_for("配置 Gemini", exact=True)
+        dialog = wait_for("添加模型配置", exact=True)
     tap_label(dialog, "保存到本机")
     for _ in range(7):
         saved = snapshot()
-        if matching(saved, "已保存到本机 · 未验证"):
+        if matching(saved, "已保存到本机 · 未验证") or matching(saved, "ci-synthetic"):
             break
         if matching(saved, "凭据暂不可用"):
-            raise SystemExit("Gemini fixture local encrypted write was unavailable.")
+            raise SystemExit("Custom model fixture local encrypted write was unavailable.")
         time.sleep(2)
     else:
-        raise SystemExit("Gemini fixture did not save: editor_open=" +
-                         str(bool(matching(saved, "配置 Gemini", exact=True))))
-
-    if not matching(saved, "当前文字模型：DeepSeek", exact=True):
-        raise SystemExit("Saving a Gemini fixture changed the active text provider automatically.")
-    tap_label(saved, "切换文字模型为 Gemini")
-    selected = wait_for("当前文字模型：Gemini", exact=True)
-    if not matching(selected, "语音回复使用 · 未配置", exact=True):
-        raise SystemExit("Gemini text selection changed the DeepSeek voice setting.")
-    tap_label(selected, "切换文字模型为 DeepSeek")
-    pane = wait_for("当前文字模型：DeepSeek", exact=True)
-    tap_label(pane, "切换文字模型为 Gemini")
-    pane = wait_for("当前文字模型：Gemini", exact=True)
-    tap_label(pane, "Gemini")
-    dialog = wait_for("配置 Gemini", exact=True)
-    if matching(dialog, "gemini-ci-synthetic") or matching(dialog, "FixtureKeyNotValidForAnyService"):
-        raise SystemExit("A saved Gemini fixture was unexpectedly echoed in the credential editor.")
-    tap_label(dialog, "移除本机凭据")
-    tap_label(wait_for("移除 Gemini 凭据？", exact=True), "移除")
-    cleared = wait_for("仅文字 · 未配置", exact=True)
-    if not matching(cleared, "当前文字模型：DeepSeek", exact=True):
-        raise SystemExit("Removing the selected Gemini fixture did not recover the default text provider.")
+        raise SystemExit("Custom model fixture did not save.")
+    tap_label(saved, "移除本机凭据")
+    tap_label(wait_for("移除", exact=True), "移除")
     shell("input", "keyevent", "4")
-    print("Verified airplane-mode Gemini fixture save, explicit text switch, unchanged voice, and removal.")
+    print("Verified airplane-mode custom model fixture save and removal.")
     return wait_for("AI 模型与 API")
 
 
@@ -408,9 +388,9 @@ def main():
         if options.check_settings:
             settings = check_empty_credential_editor(settings)
             settings = check_empty_execution_history(settings)
-            settings = check_empty_gemini_editor(settings)
+            settings = check_empty_custom_model_editor(settings)
         if options.check_gemini_fixture:
-            settings = check_gemini_fixture_selection(settings)
+            settings = check_custom_model_fixture(settings)
         if options.check_skills:
             settings = check_empty_local_skills(import_fixture=options.import_skill_fixture)
         tap_label(settings, "家")

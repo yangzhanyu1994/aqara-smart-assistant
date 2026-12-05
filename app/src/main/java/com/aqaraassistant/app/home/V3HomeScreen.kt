@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -79,6 +81,10 @@ import com.aqaraassistant.app.R
 import com.aqaraassistant.designsystem.LocalV3Glass
 import com.aqaraassistant.designsystem.V3Destination
 import com.aqaraassistant.designsystem.V3Glass
+import com.aqaraassistant.designsystem.V3Orb
+import com.aqaraassistant.designsystem.V3OrbExpression
+import com.aqaraassistant.designsystem.V3OrbMode
+import androidx.compose.ui.res.stringResource
 
 data class V3HomeUiState(
     val greeting: String = "你好",
@@ -262,17 +268,21 @@ fun V3HomeScreen(
                         onClick = it,
                     )
                 }
-                Spacer(Modifier.height(12.dp))
-                GeminiVoiceInputBar(
-                    highContrast = highContrast,
-                    active = homeVoiceActive,
-                    statusLine = homeVoiceStatus,
-                    transcriptLine = homeVoiceTranscript,
-                    onTap = onOpenVoiceCall,
-                    onLongPressStart = onStartHomeHoldToTalk,
-                    onLongPressRelease = onReleaseHomeHoldToTalk,
-                )
             }
+            GeminiVoiceInputBar(
+                highContrast = highContrast,
+                active = homeVoiceActive,
+                statusLine = homeVoiceStatus,
+                transcriptLine = homeVoiceTranscript,
+                onTap = onOpenVoiceCall,
+                onLongPressStart = onStartHomeHoldToTalk,
+                onLongPressRelease = onReleaseHomeHoldToTalk,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp, vertical = 8.dp)
+                    .navigationBarsPadding()
+                    .imePadding(),
+            )
             HomeNavigation(onSelectDestination, highContrast, Modifier.align(Alignment.CenterHorizontally))
         }
     }
@@ -563,6 +573,7 @@ private fun GeminiVoiceInputBar(
     onTap: () -> Unit,
     onLongPressStart: () -> Unit,
     onLongPressRelease: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val palette = LocalV3Glass.current
     val latestTap by rememberUpdatedState(onTap)
@@ -601,7 +612,7 @@ private fun GeminiVoiceInputBar(
     }
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 66.dp)
             .shadow(if (active) 16.dp else 8.dp, shape, ambientColor = Color(0x554285F4), spotColor = Color(0x669B72CB))
@@ -663,13 +674,13 @@ private fun GeminiVoiceInputBar(
                 V3Text(
                     transcriptLine?.takeIf { it.isNotBlank() }
                         ?: statusLine?.takeIf { it.isNotBlank() }
-                        ?: "轻点唤醒小家 · 长按直接说话松手发送",
+                        ?: stringResource(R.string.home_voice_hint),
                     14, 20,
                     color = palette.onGlass,
                     maxLines = 2,
                 )
                 V3Text(
-                    if (active) "流光加速中 · 再次轻点可停止" else "不跳转页面 · 控灯 / 场景 / 定时 / 记忆",
+                    if (active) stringResource(R.string.home_voice_active) else stringResource(R.string.home_voice_sub),
                     11, 15,
                     color = if (active) Color(0xFF38BDF8) else palette.secondaryText,
                     maxLines = 1,
@@ -679,7 +690,11 @@ private fun GeminiVoiceInputBar(
                 Modifier.size(38.dp).clip(CircleShape).background(badgeBrush),
                 contentAlignment = Alignment.Center,
             ) {
-                V3Text(if (active) "◉" else "🎙", 16, 20, color = Color.White)
+                V3Orb(
+                    mode = V3OrbMode.Animated,
+                    expression = if (active) V3OrbExpression.Listening else V3OrbExpression.Idle,
+                    size = 32.dp,
+                )
             }
         }
     }

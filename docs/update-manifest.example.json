@@ -1,0 +1,7 @@
+{
+  "version": "1.0.1",
+  "versionCode": 3,
+  "apkUrl": "https://example.com/public-bucket/aqara-smart-assistant-1.0.1.apk",
+  "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "notes": "Example manifest only. Host a real copy on object storage (S3/R2/OSS), GitHub Pages, or a static site; point the app setting to that HTTPS URL."
+}
