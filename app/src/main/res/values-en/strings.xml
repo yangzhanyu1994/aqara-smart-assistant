@@ -80,6 +80,18 @@
     <string name="update_banner_available">Update available v%1$s</string>
     <string name="update_banner_later">Later</string>
     <string name="update_banner_action">Update</string>
+    <string name="update_install_now">Update now</string>
+    <string name="update_download_cancel">Cancel download</string>
+    <string name="update_download_cancelled">Download canceled.</string>
+    <string name="update_download_failed_title">Update failed</string>
+    <string name="update_download_progress_fmt">Progress: %1$s</string>
+    <string name="update_download_progress_indeterminate">Preparing download…</string>
+    <string name="update_open_browser">Download in browser</string>
+    <string name="update_retry">Retry</string>
+    <string name="update_install_permission_title">Install permission required</string>
+    <string name="update_install_permission_body">Allow installing unknown apps for this app. When you return, we\'ll continue installing the downloaded package.</string>
+    <string name="update_go_settings">Open settings</string>
+    <string name="update_settings_discovered">New version %1$s available</string>
 
     <string name="locale_title">App language</string>
     <string name="locale_system">System default</string>

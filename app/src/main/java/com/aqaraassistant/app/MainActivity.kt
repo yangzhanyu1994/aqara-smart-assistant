@@ -102,11 +102,16 @@ import com.aqaraassistant.app.permissions.AppPermissionStatus
 import com.aqaraassistant.app.permissions.PermissionRequestHelper
 import com.aqaraassistant.app.readiness.AppReadinessInput
 import com.aqaraassistant.app.readiness.AppSessionReadiness
+import com.aqaraassistant.app.home.AppUpdateFlowOverlay
+import com.aqaraassistant.app.update.ApkDownloadProgress
 import com.aqaraassistant.app.update.ApkDownloadResult
 import com.aqaraassistant.app.update.AppUpdateChecker
+import com.aqaraassistant.app.update.AppUpdateFlowTransitions
+import com.aqaraassistant.app.update.AppUpdateFlowUiState
 import com.aqaraassistant.app.update.AppUpdateManifest
 import com.aqaraassistant.app.update.UpdateAvailability
 import com.aqaraassistant.app.update.UpdateCheckResult
+import android.net.Uri
 import com.aqaraassistant.app.storage.AppLanguagePreference
 import com.aqaraassistant.designsystem.V3Orb
 import com.aqaraassistant.designsystem.V3OrbExpression
@@ -203,6 +208,7 @@ import mcp.McpCredentialProvider
 import mcp.SdkMcpSessionFactory
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.isActive
 
 /** M2-M5 connection & UI state. Secret values never enter UI state or any LLM context. */
 data class V3LocalHomeState(
@@ -236,6 +242,7 @@ data class V3LocalHomeState(
     val customMcpMessages: Map<String, String> = emptyMap(),
     val customMcpDiscovered: Map<String, List<com.aqaraassistant.app.custommcp.CustomMcpDiscoveredTool>> = emptyMap(),
     val updateBannerDismissed: Boolean = false,
+    val updateFlow: AppUpdateFlowUiState = AppUpdateFlowUiState.Idle,
 ) {
     override fun toString() = "V3LocalHomeState(redacted)"
 }
@@ -314,6 +321,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private var textModelChange: Job? = null
     @Volatile private var voiceCallNeedsGreeting = false
     private var updateJob: Job? = null
+    private var updateDownloadJob: Job? = null
+    @Volatile private var stagedInstallApk: java.io.File? = null
     private var assistantTurn: Job? = null
     private var autoSpeakJob: Job? = null
     private var voiceTestJob: Job? = null
@@ -2851,6 +2860,11 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                         } else {
                             it.updateMessage
                         },
+                        updateFlow = if (userInitiated) {
+                            AppUpdateFlowUiState.Confirm(check.manifest)
+                        } else {
+                            it.updateFlow
+                        },
                     )
                 }
             }
@@ -2861,39 +2875,157 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         mutable.update { it.copy(updateBannerDismissed = true) }
     }
 
-    fun installPendingUpdate() {
+    fun openUpdateConfirmFlow() {
         val manifest = state.value.pendingUpdate ?: return
-        viewModelScope.launch {
-            mutable.update { it.copy(updateMessage = getApplication<Application>().getString(R.string.update_downloading)) }
-            when (val downloaded = AppUpdateChecker(getApplication()).downloadAndVerify(manifest)) {
-                ApkDownloadResult.HashMismatch -> mutable.update {
-                    it.copy(updateMessage = getApplication<Application>().getString(R.string.update_hash_failed))
+        if (!UpdateAvailability.hasNewerVersion(manifest, BuildConfig.VERSION_CODE)) return
+        mutable.update { it.copy(updateFlow = AppUpdateFlowUiState.Confirm(manifest)) }
+    }
+
+    fun dismissUpdateFlowUi() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        mutable.update { it.copy(updateFlow = AppUpdateFlowUiState.Idle) }
+    }
+
+    fun dismissUpdateFlowAndBanner() {
+        dismissUpdateBannerForSession()
+        dismissUpdateFlowUi()
+    }
+
+    fun startPendingUpdateDownload() {
+        val manifest = when (val flow = state.value.updateFlow) {
+            is AppUpdateFlowUiState.Confirm -> flow.manifest
+            is AppUpdateFlowUiState.Failed -> flow.manifest
+            is AppUpdateFlowUiState.Downloading -> return
+            is AppUpdateFlowUiState.NeedInstallPermission -> flow.manifest
+            AppUpdateFlowUiState.Idle -> state.value.pendingUpdate
+        } ?: return
+        updateDownloadJob?.cancel()
+        updateDownloadJob = viewModelScope.launch {
+            val context = getApplication<Application>()
+            val appMsg = context.getString(R.string.update_downloading)
+            mutable.update {
+                it.copy(
+                    updateFlow = AppUpdateFlowUiState.Downloading(manifest, 0f, 0L, null),
+                    updateMessage = appMsg,
+                )
+            }
+            val checker = AppUpdateChecker(context)
+            val result = try {
+                checker.downloadAndVerify(
+                    manifest,
+                    onProgress = { progress: ApkDownloadProgress ->
+                        val fraction = progress.totalBytes?.takeIf { it > 0L }?.let { total ->
+                            (progress.bytesRead.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                        } ?: 0f
+                        mutable.update { st ->
+                            st.copy(
+                                updateFlow = AppUpdateFlowUiState.Downloading(
+                                    manifest,
+                                    fraction,
+                                    progress.bytesRead,
+                                    progress.totalBytes,
+                                ),
+                            )
+                        }
+                    },
+                    isCancelled = { !coroutineContext.isActive },
+                )
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                ApkDownloadResult.Cancelled
+            }
+            when (result) {
+                ApkDownloadResult.Cancelled -> {
+                    mutable.update {
+                        it.copy(
+                            updateFlow = AppUpdateFlowUiState.Failed(manifest, AppUpdateFlowUiState.FailKind.Cancelled),
+                            updateMessage = context.getString(R.string.update_download_cancelled),
+                        )
+                    }
                 }
-                ApkDownloadResult.NetworkError -> mutable.update {
-                    it.copy(updateMessage = getApplication<Application>().getString(R.string.update_download_failed))
+                ApkDownloadResult.HashMismatch -> {
+                    mutable.update {
+                        it.copy(
+                            updateFlow = AppUpdateFlowUiState.Failed(manifest, AppUpdateFlowUiState.FailKind.HashMismatch),
+                            updateMessage = context.getString(R.string.update_hash_failed),
+                        )
+                    }
+                }
+                ApkDownloadResult.NetworkError -> {
+                    mutable.update {
+                        it.copy(
+                            updateFlow = AppUpdateFlowUiState.Failed(manifest, AppUpdateFlowUiState.FailKind.Network),
+                            updateMessage = context.getString(R.string.update_download_failed),
+                        )
+                    }
                 }
                 is ApkDownloadResult.Ready -> {
-                    val context = getApplication<Application>()
-                    if (!AppPermissionStatus.canRequestPackageInstalls(context)) {
+                    val canInstall = AppPermissionStatus.canRequestPackageInstalls(context)
+                    val next = AppUpdateFlowTransitions.afterDownloadResult(manifest, result, canInstall)
+                    if (canInstall) {
+                        launchApkInstaller(context, result.file)
+                        stagedInstallApk = null
+                        mutable.update { it.copy(updateFlow = AppUpdateFlowUiState.Idle, updateMessage = null) }
+                    } else {
+                        stagedInstallApk = result.file
                         mutable.update {
-                            it.copy(updateMessage = getApplication<Application>().getString(R.string.update_install_need_permission))
+                            it.copy(
+                                updateFlow = next,
+                                updateMessage = context.getString(R.string.update_install_need_permission),
+                            )
                         }
-                        return@launch
                     }
-                    val uri = FileProvider.getUriForFile(
-                        context,
-                        "${context.packageName}.fileprovider",
-                        downloaded.file,
-                    )
-                    val intent = Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(uri, "application/vnd.android.package-archive")
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    context.startActivity(intent)
                 }
             }
         }
     }
+
+    fun cancelUpdateDownload() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+    }
+
+    fun openApkDownloadInBrowser(manifest: AppUpdateManifest) {
+        val context = getApplication<Application>()
+        try {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse(manifest.apkUrl)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                },
+            )
+        } catch (_: Exception) {
+            mutable.update { it.copy(updateMessage = context.getString(R.string.update_download_failed)) }
+        }
+    }
+
+    fun openUpdateInstallPermissionSettings() {
+        openPermissionSettings(AppPermissionKind.InstallPackages)
+    }
+
+    fun resumeUpdateInstallAfterPermission() {
+        val context = getApplication<Application>()
+        if (!AppPermissionStatus.canRequestPackageInstalls(context)) return
+        val flow = state.value.updateFlow
+        val apk = when (flow) {
+            is AppUpdateFlowUiState.NeedInstallPermission -> flow.apkFile
+            else -> stagedInstallApk
+        } ?: return
+        launchApkInstaller(context, apk)
+        stagedInstallApk = null
+        mutable.update { it.copy(updateFlow = AppUpdateFlowUiState.Idle, updateMessage = null) }
+    }
+
+    private fun launchApkInstaller(context: Application, file: java.io.File) {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(intent)
+    }
+
+    @Deprecated("Use startPendingUpdateDownload via openUpdateConfirmFlow", ReplaceWith("startPendingUpdateDownload()"))
+    fun installPendingUpdate() = startPendingUpdateDownload()
 
     fun setAutoUpdateEnabled(enabled: Boolean) {
         prefs.setAutoUpdateEnabled(enabled)
@@ -3530,6 +3662,7 @@ class MainActivity : ComponentActivity() {
         model.refreshHomeLocation()
         model.reloadAmapKeyStatus()
         model.maybeCheckForUpdateOnForeground()
+        model.resumeUpdateInstallAfterPermission()
         com.aqaraassistant.app.proactive.runtime.ProactiveRuntimeHooks.evaluateHabitWindow(this)
     }
 
@@ -3603,7 +3736,6 @@ class MainActivity : ComponentActivity() {
                     activity.lifecycle.addObserver(observer)
                     onDispose { activity.lifecycle.removeObserver(observer) }
                 }
-                var showUpdateFlow by remember { mutableStateOf(false) }
                 val updateBannerVersion = remember(screen.pendingUpdate, screen.updateBannerDismissed) {
                     if (UpdateAvailability.shouldShowHomeBanner(
                             screen.pendingUpdate,
@@ -3851,6 +3983,7 @@ class MainActivity : ComponentActivity() {
                         onSetActiveTextModel = model::setActiveTextModel,
                         onTestTextModel = model::testTextModelConnection,
                         onCheckForUpdate = model::checkForUpdate,
+                        onInstallPendingUpdate = model::openUpdateConfirmFlow,
                         onToggleAutoUpdate = model::setAutoUpdateEnabled,
                         onSetUpdateManifestUrl = model::setUpdateManifestUrl,
                         onSelectAppLanguage = model::selectAppLanguage,
@@ -4057,7 +4190,7 @@ class MainActivity : ComponentActivity() {
                         onProactiveNever = model::blockProactiveRecommendation,
                         onProactiveToAutomation = model::convertProactiveToAutomation,
                         updateBannerVersion = updateBannerVersion,
-                        onUpdateBannerOpen = { showUpdateFlow = true },
+                        onUpdateBannerOpen = model::openUpdateConfirmFlow,
                         onUpdateBannerDismiss = model::dismissUpdateBannerForSession,
                     )
                 }
@@ -4079,35 +4212,19 @@ class MainActivity : ComponentActivity() {
                         onDraftChange = model::updateAutomationEditorDraft,
                     )
                 }
-                if (showUpdateFlow) {
-                    screen.pendingUpdate?.let { manifest ->
-                        AlertDialog(
-                            onDismissRequest = { showUpdateFlow = false },
-                            title = {
-                                Text(stringResource(R.string.update_available, manifest.version))
-                            },
-                            text = {
-                                Text(manifest.notes.ifBlank { screen.updateMessage.orEmpty() })
-                            },
-                            confirmButton = {
-                                TextButton(onClick = {
-                                    showUpdateFlow = false
-                                    model.installPendingUpdate()
-                                }) {
-                                    Text(stringResource(R.string.about_check_update))
-                                }
-                            },
-                            dismissButton = {
-                                TextButton(onClick = {
-                                    showUpdateFlow = false
-                                    model.dismissUpdateBannerForSession()
-                                }) {
-                                    Text(stringResource(R.string.update_banner_later))
-                                }
-                            },
-                        )
-                    }
-                }
+                AppUpdateFlowOverlay(
+                    flow = screen.updateFlow,
+                    updateMessage = screen.updateMessage,
+                    onDismissConfirm = model::dismissUpdateFlowUi,
+                    onDismissLater = model::dismissUpdateFlowAndBanner,
+                    onStartDownload = model::startPendingUpdateDownload,
+                    onCancelDownload = model::cancelUpdateDownload,
+                    onOpenBrowserDownload = model::openApkDownloadInBrowser,
+                    onRetryDownload = model::startPendingUpdateDownload,
+                    onDismissFailed = model::dismissUpdateFlowUi,
+                    onOpenInstallPermissionSettings = model::openUpdateInstallPermissionSettings,
+                    onDismissPermissionPrompt = model::dismissUpdateFlowUi,
+                )
             }
             }
         }

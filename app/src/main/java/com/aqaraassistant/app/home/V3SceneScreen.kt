@@ -50,6 +50,7 @@ import com.aqaraassistant.app.R
 import com.aqaraassistant.app.automation.AiSceneDraft
 import com.aqaraassistant.app.automation.AutomationAiDraft
 import com.aqaraassistant.app.automation.AutomationTriggerKind
+import com.aqaraassistant.app.automation.AutomationRuleCompat
 import com.aqaraassistant.app.automation.LocalAutomationRule
 import com.aqaraassistant.app.settings.CollapsibleSettingsSection
 import com.aqaraassistant.app.settings.MemoryGraphHubSection
@@ -572,4 +573,9 @@ private fun DraftDialog(
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
         },
     )
+}
+
+private fun localAutomationSummary(rule: LocalAutomationRule): String {
+    val conditionCount = AutomationRuleCompat.resolvedConditions(rule).size
+    return "${conditionCount} 个条件 · ${rule.actions.size} 个动作"
 }
