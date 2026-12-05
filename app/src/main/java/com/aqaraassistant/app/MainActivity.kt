@@ -100,6 +100,7 @@ import androidx.activity.ComponentActivity
 import com.aqaraassistant.app.update.ApkDownloadResult
 import com.aqaraassistant.app.update.AppUpdateChecker
 import com.aqaraassistant.app.update.AppUpdateManifest
+import com.aqaraassistant.app.update.UpdateAvailability
 import com.aqaraassistant.app.update.UpdateCheckResult
 import com.aqaraassistant.app.storage.AppLanguagePreference
 import com.aqaraassistant.designsystem.V3Orb
@@ -229,6 +230,7 @@ data class V3LocalHomeState(
     val customMcpBusyId: String? = null,
     val customMcpMessages: Map<String, String> = emptyMap(),
     val customMcpDiscovered: Map<String, List<com.aqaraassistant.app.custommcp.CustomMcpDiscoveredTool>> = emptyMap(),
+    val updateBannerDismissed: Boolean = false,
 ) {
     override fun toString() = "V3LocalHomeState(redacted)"
 }
@@ -2377,10 +2379,13 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     }
                     val app = getApplication<AqaraApplication>()
                     app.backgroundUpdateManifest?.let { manifest ->
-                        mutable.update {
-                            it.copy(pendingUpdate = manifest, updateMessage = app.backgroundUpdateMessage)
+                        if (UpdateAvailability.hasNewerVersion(manifest, BuildConfig.VERSION_CODE)) {
+                            mutable.update {
+                                it.copy(pendingUpdate = manifest, updateMessage = app.backgroundUpdateMessage)
+                            }
                         }
                     }
+                    maybeCheckForUpdateOnForeground(force = false)
                 }
             } finally {
                 sessionHydration.complete(Unit)
@@ -2670,35 +2675,68 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     fun checkForUpdate() {
         updateJob?.cancel()
         updateJob = viewModelScope.launch {
-            val checker = AppUpdateChecker(getApplication())
-            when (val check = checker.checkForUpdate(prefs.updateManifestUrl(), BuildConfig.VERSION_CODE)) {
-                UpdateCheckResult.Unavailable -> mutable.update {
+            applyUpdateCheckResult(
+                AppUpdateChecker(getApplication()).checkForUpdate(
+                    prefs.updateManifestUrl(),
+                    BuildConfig.VERSION_CODE,
+                ),
+                userInitiated = true,
+            )
+            prefs.setLastUpdateCheckAtMs(System.currentTimeMillis())
+        }
+    }
+
+    fun maybeCheckForUpdateOnForeground(force: Boolean = false) {
+        val url = prefs.updateManifestUrl()
+        if (!UpdateAvailability.isManifestUrlConfigured(url)) return
+        val now = System.currentTimeMillis()
+        val due = force || now - prefs.lastUpdateCheckAtMs() >= UpdateAvailability.CHECK_INTERVAL_MS
+        if (!due) return
+        updateJob?.cancel()
+        updateJob = viewModelScope.launch {
+            applyUpdateCheckResult(
+                AppUpdateChecker(getApplication()).checkForUpdate(url, BuildConfig.VERSION_CODE),
+                userInitiated = false,
+            )
+            prefs.setLastUpdateCheckAtMs(System.currentTimeMillis())
+        }
+    }
+
+    private fun applyUpdateCheckResult(check: UpdateCheckResult, userInitiated: Boolean) {
+        when (check) {
+            UpdateCheckResult.Unavailable -> if (userInitiated) {
+                mutable.update {
                     it.copy(updateMessage = getApplication<Application>().getString(R.string.update_unavailable))
                 }
-                is UpdateCheckResult.UpToDate -> mutable.update {
-                    it.copy(
-                        updateMessage = getApplication<Application>().getString(
-                            R.string.update_up_to_date,
-                            check.remoteVersion,
-                        ),
-                        pendingUpdate = null,
-                    )
-                }
-                is UpdateCheckResult.UpdateAvailable -> mutable.update {
+            }
+            is UpdateCheckResult.UpToDate -> mutable.update {
+                it.copy(
+                    pendingUpdate = null,
+                    updateMessage = if (userInitiated) {
+                        getApplication<Application>().getString(R.string.update_up_to_date, check.remoteVersion)
+                    } else {
+                        it.updateMessage
+                    },
+                )
+            }
+            is UpdateCheckResult.UpdateAvailable -> {
+                mutable.update {
                     it.copy(
                         pendingUpdate = check.manifest,
-                        updateMessage = getApplication<Application>().getString(
-                            R.string.update_available,
-                            check.manifest.version,
-                        ),
+                        updateBannerDismissed = false,
+                        updateMessage = if (userInitiated) {
+                            getApplication<Application>().getString(R.string.update_available, check.manifest.version)
+                        } else {
+                            it.updateMessage
+                        },
                     )
                 }
             }
         }
     }
 
-    fun dismissPendingUpdate() {
-        mutable.update { it.copy(pendingUpdate = null) }
+    fun dismissUpdateBannerForSession() {
+        mutable.update { it.copy(updateBannerDismissed = true) }
     }
 
     fun installPendingUpdate() {
@@ -2730,7 +2768,6 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
                     context.startActivity(intent)
-                    mutable.update { it.copy(pendingUpdate = null) }
                 }
             }
         }
@@ -3353,6 +3390,7 @@ class MainActivity : ComponentActivity() {
         model.maybeAutoRefreshStatuses()
         model.refreshHomeLocation()
         model.reloadAmapKeyStatus()
+        model.maybeCheckForUpdateOnForeground()
         com.aqaraassistant.app.proactive.runtime.ProactiveRuntimeHooks.evaluateHabitWindow(this)
     }
 
@@ -3425,6 +3463,19 @@ class MainActivity : ComponentActivity() {
                     }
                     activity.lifecycle.addObserver(observer)
                     onDispose { activity.lifecycle.removeObserver(observer) }
+                }
+                var showUpdateFlow by remember { mutableStateOf(false) }
+                val updateBannerVersion = remember(screen.pendingUpdate, screen.updateBannerDismissed) {
+                    if (UpdateAvailability.shouldShowHomeBanner(
+                            screen.pendingUpdate,
+                            BuildConfig.VERSION_CODE,
+                            screen.updateBannerDismissed,
+                        )
+                    ) {
+                        screen.pendingUpdate?.version
+                    } else {
+                        null
+                    }
                 }
                 val multiPermLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestMultiplePermissions(),
@@ -3634,6 +3685,7 @@ class MainActivity : ComponentActivity() {
                             customMcpBusyId = screen.customMcpBusyId,
                             customMcpMessages = screen.customMcpMessages,
                             customMcpDiscovered = screen.customMcpDiscovered,
+                            pendingUpdate = screen.pendingUpdate,
                         ),
                         onSelectDestination = navigate,
                         onSaveAqara = model::saveAqara,
@@ -3840,28 +3892,39 @@ class MainActivity : ComponentActivity() {
                         onProactiveIgnore = model::ignoreProactiveRecommendation,
                         onProactiveNever = model::blockProactiveRecommendation,
                         onProactiveToAutomation = model::convertProactiveToAutomation,
+                        updateBannerVersion = updateBannerVersion,
+                        onUpdateBannerOpen = { showUpdateFlow = true },
+                        onUpdateBannerDismiss = model::dismissUpdateBannerForSession,
                     )
                 }
-                screen.pendingUpdate?.let { manifest ->
-                    AlertDialog(
-                        onDismissRequest = model::dismissPendingUpdate,
-                        title = {
-                            Text(stringResource(R.string.update_available, manifest.version))
-                        },
-                        text = {
-                            Text(manifest.notes.ifBlank { screen.updateMessage.orEmpty() })
-                        },
-                        confirmButton = {
-                            TextButton(onClick = model::installPendingUpdate) {
-                                Text(stringResource(R.string.about_check_update))
-                            }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = model::dismissPendingUpdate) {
-                                Text(stringResource(R.string.action_cancel))
-                            }
-                        },
-                    )
+                if (showUpdateFlow) {
+                    screen.pendingUpdate?.let { manifest ->
+                        AlertDialog(
+                            onDismissRequest = { showUpdateFlow = false },
+                            title = {
+                                Text(stringResource(R.string.update_available, manifest.version))
+                            },
+                            text = {
+                                Text(manifest.notes.ifBlank { screen.updateMessage.orEmpty() })
+                            },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    showUpdateFlow = false
+                                    model.installPendingUpdate()
+                                }) {
+                                    Text(stringResource(R.string.about_check_update))
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = {
+                                    showUpdateFlow = false
+                                    model.dismissUpdateBannerForSession()
+                                }) {
+                                    Text(stringResource(R.string.update_banner_later))
+                                }
+                            },
+                        )
+                    }
                 }
             }
             }

@@ -175,6 +175,9 @@ fun V3HomeScreen(
     onProactiveIgnore: (String) -> Unit = {},
     onProactiveNever: (String) -> Unit = {},
     onProactiveToAutomation: (String) -> Unit = {},
+    updateBannerVersion: String? = null,
+    onUpdateBannerOpen: () -> Unit = {},
+    onUpdateBannerDismiss: () -> Unit = {},
 ) {
     val palette = LocalV3Glass.current
     val home = uiState.home
@@ -233,6 +236,14 @@ fun V3HomeScreen(
                     home.onlineDeviceCount?.let { "${home.name} · ${it} 台设备在线" } ?: home.name
                 }
                 V3Text(subtitle, 13, 18, color = palette.secondaryText)
+                if (updateBannerVersion != null) {
+                    Spacer(Modifier.height(10.dp))
+                    HomeUpdateBanner(
+                        versionName = updateBannerVersion,
+                        onOpenUpdate = onUpdateBannerOpen,
+                        onDismiss = onUpdateBannerDismiss,
+                    )
+                }
                 if (proactiveCards.isNotEmpty()) {
                     Spacer(Modifier.height(14.dp))
                     ProactiveSuggestionsSection(

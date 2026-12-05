@@ -76,6 +76,9 @@
     <string name="update_downloading">正在下载更新…</string>
     <string name="update_hash_failed">安装包校验失败，已取消安装。</string>
     <string name="update_install_need_permission">请允许「安装未知应用」后重试。</string>
+    <string name="update_banner_available">有新版本可用 v%1$s</string>
+    <string name="update_banner_later">稍后</string>
+    <string name="update_banner_action">去更新</string>
 
     <string name="locale_title">应用语言</string>
     <string name="locale_system">跟随系统</string>

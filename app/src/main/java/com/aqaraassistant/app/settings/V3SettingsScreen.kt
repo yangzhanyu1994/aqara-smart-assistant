@@ -134,6 +134,7 @@ data class V3SettingsUiState(
     val customMcpBusyId: String? = null,
     val customMcpMessages: Map<String, String> = emptyMap(),
     val customMcpDiscovered: Map<String, List<com.aqaraassistant.app.custommcp.CustomMcpDiscoveredTool>> = emptyMap(),
+    val pendingUpdate: com.aqaraassistant.app.update.AppUpdateManifest? = null,
 )
 
 private enum class SettingsTab(val label: String, val semanticsLabel: String) {
@@ -724,7 +725,10 @@ fun V3SettingsScreen(
                                 sectionKey = "about",
                                 title = stringResource(R.string.section_about),
                                 summary = uiState.versionName.ifBlank { configuredSummary(true) },
-                                ready = true,
+                                ready = !com.aqaraassistant.app.update.UpdateAvailability.shouldShowAboutBadge(
+                                    uiState.pendingUpdate,
+                                    uiState.versionCode,
+                                ),
                                 state = fold,
                             ) {
                                 SettingRow(

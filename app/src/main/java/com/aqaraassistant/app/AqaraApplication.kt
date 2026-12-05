@@ -43,6 +43,10 @@ class AqaraApplication : Application(), ViewModelStoreOwner {
                             R.string.update_available_toast,
                             result.manifest.version,
                         )
+                        prefs.setLastUpdateCheckAtMs(System.currentTimeMillis())
+                    }
+                    is UpdateCheckResult.UpToDate -> {
+                        prefs.setLastUpdateCheckAtMs(System.currentTimeMillis())
                     }
                 }
             }

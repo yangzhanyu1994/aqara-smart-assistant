@@ -202,6 +202,12 @@ class LocalPreferencesStore(context: Context) {
         }.apply()
     }
 
+    fun lastUpdateCheckAtMs(): Long = prefs.getLong(KEY_LAST_UPDATE_CHECK_AT, 0L)
+
+    fun setLastUpdateCheckAtMs(atMs: Long) {
+        prefs.edit().putLong(KEY_LAST_UPDATE_CHECK_AT, atMs.coerceAtLeast(0L)).apply()
+    }
+
     fun cachedHomeLocation(): String? =
         prefs.getString(KEY_HOME_LOC_LABEL, null)?.takeIf { it.isNotBlank() }
 
@@ -250,6 +256,7 @@ class LocalPreferencesStore(context: Context) {
         const val KEY_APP_LANGUAGE = "app_language"
         const val KEY_AUTO_UPDATE = "auto_update_enabled"
         const val KEY_UPDATE_MANIFEST_URL = "update_manifest_url"
+        const val KEY_LAST_UPDATE_CHECK_AT = "update_last_check_at_ms"
         const val KEY_HOME_LOC_LABEL = "home_loc_label"
         const val KEY_HOME_LOC_AT = "home_loc_at_ms"
         const val KEY_HOME_LOC_LAT = "home_loc_lat"
