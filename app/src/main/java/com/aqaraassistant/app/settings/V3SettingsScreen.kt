@@ -180,6 +180,7 @@ fun V3SettingsScreen(
     onToggleContinuousCall: (Boolean) -> Unit = {},
     onToggleAutoSpeak: (Boolean) -> Unit = {},
     onToggleAllowInterrupt: (Boolean) -> Unit = {},
+    onCycleListenIdleTimeout: () -> Unit = {},
     onSelectThemeMode: (ThemePreference) -> Unit = {},
     onAddMemoryTriple: (String, String, String, String, String) -> Unit = { _, _, _, _, _ -> },
     onUpdateMemoryTriple: (String, String, String, String, String, String) -> Unit = { _, _, _, _, _, _ -> },
@@ -454,6 +455,13 @@ fun V3SettingsScreen(
                                     "语音打断",
                                     if (uiState.voicePrefs.allowInterrupt) "已开启 · 播报中可随时打断" else "已关闭",
                                 ) { onToggleAllowInterrupt(!uiState.voicePrefs.allowInterrupt) }
+                                SettingRow(
+                                    stringResource(R.string.voice_listen_idle_timeout_title),
+                                    stringResource(
+                                        R.string.voice_listen_idle_timeout_summary,
+                                        uiState.voicePrefs.listenIdleTimeoutSeconds,
+                                    ),
+                                ) { onCycleListenIdleTimeout() }
                                 uiState.voiceTestHint?.let { SettingText(it, 13, 18, color = palette.secondaryText) }
                                 SettingAction(
                                     "测试豆包播报",

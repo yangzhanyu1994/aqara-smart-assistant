@@ -26,9 +26,12 @@ data class VoicePreferences(
     val continuousCall: Boolean = true,
     val autoSpeak: Boolean = true,
     val allowInterrupt: Boolean = true,
+    /** Auto hang up / close when no valid speech during listen (seconds). */
+    val listenIdleTimeoutSeconds: Int = DEFAULT_LISTEN_IDLE_TIMEOUT_SECONDS,
     val themeMode: ThemePreference = ThemePreference.System,
 ) {
     companion object {
+        const val DEFAULT_LISTEN_IDLE_TIMEOUT_SECONDS = 5
         const val DefaultSpeakerId = "zh_female_vv_uranus_bigtts"
         val Speakers = listOf(
             VoiceSpeakerOption("zh_female_vv_uranus_bigtts", "甜美女声（默认）"),
@@ -95,6 +98,10 @@ class LocalPreferencesStore(context: Context) {
         continuousCall = prefs.getBoolean(KEY_CONTINUOUS_CALL, true),
         autoSpeak = prefs.getBoolean(KEY_AUTO_SPEAK, true),
         allowInterrupt = prefs.getBoolean(KEY_ALLOW_INTERRUPT, true),
+        listenIdleTimeoutSeconds = prefs.getInt(
+            KEY_LISTEN_IDLE_TIMEOUT_SEC,
+            VoicePreferences.DEFAULT_LISTEN_IDLE_TIMEOUT_SECONDS,
+        ).coerceIn(1, 120),
         themeMode = prefs.getString(KEY_THEME_MODE, ThemePreference.System.name)
             ?.let { saved -> ThemePreference.entries.firstOrNull { it.name == saved } }
             ?: ThemePreference.System,
@@ -107,6 +114,7 @@ class LocalPreferencesStore(context: Context) {
             .putBoolean(KEY_CONTINUOUS_CALL, updated.continuousCall)
             .putBoolean(KEY_AUTO_SPEAK, updated.autoSpeak)
             .putBoolean(KEY_ALLOW_INTERRUPT, updated.allowInterrupt)
+            .putInt(KEY_LISTEN_IDLE_TIMEOUT_SEC, updated.listenIdleTimeoutSeconds.coerceIn(1, 120))
             .putString(KEY_THEME_MODE, updated.themeMode.name)
             .apply()
         return updated
@@ -189,6 +197,7 @@ class LocalPreferencesStore(context: Context) {
         const val KEY_CONTINUOUS_CALL = "voice_continuous_call"
         const val KEY_AUTO_SPEAK = "voice_auto_speak"
         const val KEY_ALLOW_INTERRUPT = "voice_allow_interrupt"
+        const val KEY_LISTEN_IDLE_TIMEOUT_SEC = "voice_listen_idle_timeout_sec"
         const val KEY_THEME_MODE = "ui_theme_mode"
         const val KEY_DEVICE_ORDER = "home_device_order"
         const val KEY_TEXT_MODEL_PROFILES = "text_model_profiles_json"

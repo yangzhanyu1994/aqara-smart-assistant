@@ -88,6 +88,8 @@
     <string name="voice_call_interrupt">打断</string>
     <string name="voice_call_hangup">挂断</string>
     <string name="voice_greeting">我在，怎么啦</string>
+    <string name="voice_listen_idle_timeout_title">聆听空闲自动结束</string>
+    <string name="voice_listen_idle_timeout_summary">%1$d 秒无有效语音输入则挂断/关闭 · 点击切换</string>
 
     <string name="credential_not_configured">未配置</string>
     <string name="credential_saved">已保存到本机 · 未验证</string>

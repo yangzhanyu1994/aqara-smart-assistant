@@ -138,6 +138,8 @@ import com.aqaraassistant.voice.VoiceHost
 import com.aqaraassistant.voice.VoiceResolution
 import com.aqaraassistant.voice.VoiceResolver
 import com.aqaraassistant.voice.VoiceState
+import com.aqaraassistant.app.voice.VoiceDismissMatcher
+import com.aqaraassistant.app.voice.VoiceSpeechActivity
 import host.LocalExecutionAttempt
 import host.LocalExecutionHistory
 import kotlinx.coroutines.CancellationException
@@ -283,6 +285,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private var autoSpeakJob: Job? = null
     private var voiceTestJob: Job? = null
     private var silenceAutoSubmitJob: Job? = null
+    private var listenIdleJob: Job? = null
+    private var listenIdleTurnId: Long? = null
+    private var listenIdleEpoch = 0
+    @Volatile private var voiceEndAfterDismiss = false
     private val voiceChanges = mutableMapOf<String, Job>()
 
     private val lightMutable = MutableStateFlow<V3LightPowerUi?>(null)
@@ -408,6 +414,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     internal fun exitVoiceCall() {
         silenceAutoSubmitJob?.cancel()
         silenceAutoSubmitJob = null
+        cancelListenIdleTimeout()
+        listenIdleTurnId = null
+        voiceEndAfterDismiss = false
         voiceCallActiveMutable.value = false
         voiceUserCaptionMutable.value = null
         voiceReplyCaptionMutable.value = null
@@ -476,6 +485,35 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         mutable.update { it.copy(assistantText = null, assistantHint = null) }
     }
 
+    private fun listenIdleTimeoutMs(): Long =
+        state.value.voicePrefs.listenIdleTimeoutSeconds.coerceIn(1, 120) * 1000L
+
+    private fun cancelListenIdleTimeout() {
+        listenIdleJob?.cancel()
+        listenIdleJob = null
+    }
+
+    private fun scheduleListenIdleTimeout(onTimeout: () -> Unit) {
+        cancelListenIdleTimeout()
+        val epoch = ++listenIdleEpoch
+        listenIdleJob = viewModelScope.launch {
+            delay(listenIdleTimeoutMs())
+            if (epoch == listenIdleEpoch) onTimeout()
+        }
+    }
+
+    private fun resetListenIdleTimeout(onTimeout: () -> Unit) {
+        scheduleListenIdleTimeout(onTimeout)
+    }
+
+    private suspend fun handleVoiceDismiss(heard: String, endAfterAck: Boolean): Boolean {
+        if (!VoiceDismissMatcher.isDismiss(heard)) return false
+        cancelListenIdleTimeout()
+        if (endAfterAck) voiceEndAfterDismiss = true
+        speakBlocking("好的")
+        return true
+    }
+
     /** Immediately aborts ALL active TTS playback so the microphone never records speaker output. */
     private fun stopAllPlaybackNow() {
         autoSpeakJob?.cancel()
@@ -505,6 +543,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     // --- Home Page In-Place Gemini Voice Bar (never leaves Home page!) ---
     internal fun stopHomeVoiceBar() {
+        cancelListenIdleTimeout()
         homeSilenceJob?.cancel()
         homeSilenceJob = null
         homeTurn?.finishInput()
@@ -544,6 +583,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 homeTurn = turn
                 var latestInterim = ""
                 var finalText = ""
+                scheduleListenIdleTimeout {
+                    homeTurn?.finishInput()
+                }
                 val asr = DoubaoRealtimeAsr { localSpeechKey(VOICE_STT) }
                 try {
                     asr.recognize(turn.frames).collect { item ->
@@ -551,7 +593,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                             is Transcript.Interim -> {
                                 latestInterim = item.text
                                 homeBarTranscriptMutable.value = "🎙 ${item.text}"
-                                if (item.text.isNotBlank()) {
+                                if (VoiceDismissMatcher.isDismiss(item.text)) {
+                                    homeTurn?.finishInput()
+                                } else if (VoiceSpeechActivity.isValidAsrSpeech(item.text)) {
+                                    resetListenIdleTimeout { homeTurn?.finishInput() }
                                     homeSilenceJob?.cancel()
                                     homeSilenceJob = viewModelScope.launch {
                                         delay(1400L)
@@ -566,6 +611,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                         }
                     }
                 } finally {
+                    cancelListenIdleTimeout()
                     homeSilenceJob?.cancel()
                     homeSilenceJob = null
                     homeTurn = null
@@ -576,7 +622,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     homeBarTranscriptMutable.value = null
                     return@launch
                 }
+                if (handleVoiceDismiss(heard, endAfterAck = false)) return@launch
                 // 3) Process via AI + MCP right on Home, then speak reply
+                cancelListenIdleTimeout()
                 homeBarStatusMutable.value = "✦ 正在处理…"
                 appendChat(V3ChatRole.User, heard)
                 val reply = executeLlmWithHomeTools(heard, forVoice = true)
@@ -617,12 +665,20 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 ensureActive()
                 val turn = azMicrophone.newTurn()
                 homeTurn = turn
+                scheduleListenIdleTimeout {
+                    homeTurn?.finishInput()
+                }
                 val asr = DoubaoRealtimeAsr { localSpeechKey(VOICE_STT) }
                 asr.recognize(turn.frames).collect { item ->
                     when (item) {
                         is Transcript.Interim -> {
                             latestInterim = item.text
                             homeBarTranscriptMutable.value = "🎙 ${item.text}（松手发送）"
+                            if (VoiceDismissMatcher.isDismiss(item.text)) {
+                                homeTurn?.finishInput()
+                            } else if (VoiceSpeechActivity.isValidAsrSpeech(item.text)) {
+                                resetListenIdleTimeout { homeTurn?.finishInput() }
+                            }
                         }
                         is Transcript.Final -> {
                             finalText = item.text
@@ -635,9 +691,19 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             } catch (_: Exception) {
                 homeBarStatusMutable.value = "识别未完成，请重试"
             } finally {
+                cancelListenIdleTimeout()
                 homeTurn = null
                 val recognized = finalText.trim().ifBlank { latestInterim.trim() }
                 if (recognized.isNotBlank() && foreground) {
+                    if (VoiceDismissMatcher.isDismiss(recognized)) {
+                        try {
+                            speakBlocking("好的")
+                        } catch (_: CancellationException) {
+                        }
+                        homeBarStatusMutable.value = null
+                        homeBarActiveMutable.value = false
+                        return@launch
+                    }
                     homeBarStatusMutable.value = "✦ 正在执行…"
                     homeBarTranscriptMutable.value = recognized
                     appendChat(V3ChatRole.User, recognized)
@@ -690,12 +756,20 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 ensureActive()
                 val turn = azMicrophone.newTurn()
                 holdTurn = turn
+                scheduleListenIdleTimeout {
+                    holdTurn?.finishInput()
+                }
                 val asr = DoubaoRealtimeAsr { localSpeechKey(VOICE_STT) }
                 asr.recognize(turn.frames).collect { item ->
                     when (item) {
                         is Transcript.Interim -> {
                             latestInterim = item.text
                             holdTranscriptMutable.value = item.text
+                            if (VoiceDismissMatcher.isDismiss(item.text)) {
+                                holdTurn?.finishInput()
+                            } else if (VoiceSpeechActivity.isValidAsrSpeech(item.text)) {
+                                resetListenIdleTimeout { holdTurn?.finishInput() }
+                            }
                         }
                         is Transcript.Final -> {
                             finalText = item.text
@@ -708,12 +782,20 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             } catch (_: Exception) {
                 mutable.update { it.copy(assistantHint = "语音识别失败，请检查豆包 STT 配置或网络。") }
             } finally {
+                cancelListenIdleTimeout()
                 holdActiveMutable.value = false
                 holdTurn = null
                 val recognized = finalText.trim().ifBlank { latestInterim.trim() }
                 holdTranscriptMutable.value = null
                 if (recognized.isNotBlank() && foreground) {
-                    sendText(recognized)
+                    if (VoiceDismissMatcher.isDismiss(recognized)) {
+                        try {
+                            speakBlocking("好的")
+                        } catch (_: CancellationException) {
+                        }
+                    } else {
+                        sendText(recognized)
+                    }
                 }
             }
         }
@@ -724,6 +806,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun cancelHoldToTalk() {
+        cancelListenIdleTimeout()
         holdTurn?.finishInput()
         holdTurn = null
         holdJob?.cancel()
@@ -742,6 +825,11 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     // --- Bidirectional Voice Call Turn Resolution via LLM + Aqara MCP ---
     private suspend fun resolveVoiceTurn(heard: String): VoiceResolution {
         coroutineContext.ensureActive()
+        if (VoiceDismissMatcher.isDismiss(heard)) {
+            voiceEndAfterDismiss = true
+            voiceUserCaptionMutable.value = heard
+            return VoiceResolution.Reply("好的")
+        }
         voiceUserCaptionMutable.value = heard
         appendChat(V3ChatRole.User, heard)
         val reply = executeLlmWithHomeTools(heard, forVoice = true)
@@ -1913,6 +2001,14 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         mutable.update { it.copy(voicePrefs = updated) }
     }
 
+    fun cycleListenIdleTimeoutSeconds() {
+        val choices = listOf(5, 8, 10, 15, 30)
+        val current = state.value.voicePrefs.listenIdleTimeoutSeconds
+        val next = choices[(choices.indexOf(current).takeIf { it >= 0 } ?: 0).let { (it + 1) % choices.size }]
+        val updated = prefs.updateVoicePreferences { it.copy(listenIdleTimeoutSeconds = next) }
+        mutable.update { it.copy(voicePrefs = updated) }
+    }
+
     fun setThemeMode(mode: ThemePreference) {
         val updated = prefs.updateVoicePreferences { it.copy(themeMode = mode) }
         mutable.update { it.copy(voicePrefs = updated) }
@@ -2047,9 +2143,24 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             voiceState.collect { st ->
                 when (st) {
                     is VoiceState.Listening -> {
+                        if (voiceCallActiveMutable.value) {
+                            if (listenIdleTurnId != st.id) {
+                                listenIdleTurnId = st.id
+                                scheduleListenIdleTimeout {
+                                    if (voiceCallActiveMutable.value) exitVoiceCall()
+                                }
+                            }
+                        }
                         val interim = st.interim?.trim().orEmpty()
                         if (interim.isNotEmpty() && voiceCallActiveMutable.value) {
                             voiceUserCaptionMutable.value = interim
+                            if (VoiceDismissMatcher.isDismiss(interim)) {
+                                finishOrInterruptVoice()
+                            } else if (VoiceSpeechActivity.isValidAsrSpeech(interim)) {
+                                resetListenIdleTimeout {
+                                    if (voiceCallActiveMutable.value) exitVoiceCall()
+                                }
+                            }
                             silenceAutoSubmitJob?.cancel()
                             val turnId = st.id
                             silenceAutoSubmitJob = viewModelScope.launch {
@@ -2063,9 +2174,25 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                             }
                         }
                     }
-                    is VoiceState.Completed, is VoiceState.NoSpeech -> {
+                    is VoiceState.Resolving,
+                    is VoiceState.Speaking,
+                    is VoiceState.AwaitingDeviceResult,
+                    -> {
+                        cancelListenIdleTimeout()
+                        listenIdleTurnId = null
                         silenceAutoSubmitJob?.cancel()
                         silenceAutoSubmitJob = null
+                    }
+                    is VoiceState.Completed, is VoiceState.NoSpeech -> {
+                        cancelListenIdleTimeout()
+                        listenIdleTurnId = null
+                        silenceAutoSubmitJob?.cancel()
+                        silenceAutoSubmitJob = null
+                        if (voiceEndAfterDismiss) {
+                            voiceEndAfterDismiss = false
+                            exitVoiceCall()
+                            return@collect
+                        }
                         if (voiceCallActiveMutable.value && state.value.voicePrefs.continuousCall && foreground) {
                             delay(350)
                             if (voiceCallActiveMutable.value && foreground && !voiceState.value.isVoiceRunning()) {
@@ -2085,6 +2212,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                         }
                     }
                     else -> {
+                        cancelListenIdleTimeout()
+                        listenIdleTurnId = null
                         silenceAutoSubmitJob?.cancel()
                         silenceAutoSubmitJob = null
                     }
@@ -3091,6 +3220,7 @@ class MainActivity : ComponentActivity() {
                         onToggleContinuousCall = model::setContinuousCall,
                         onToggleAutoSpeak = model::setAutoSpeak,
                         onToggleAllowInterrupt = model::setAllowInterrupt,
+                        onCycleListenIdleTimeout = model::cycleListenIdleTimeoutSeconds,
                         onSelectThemeMode = model::setThemeMode,
                         onAddMemoryTriple = model::addMemoryTriple,
                         onUpdateMemoryTriple = model::updateMemoryTriple,

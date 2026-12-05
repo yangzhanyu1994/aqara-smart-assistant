@@ -87,7 +87,9 @@
     <string name="voice_call_live">Doubao live voice call</string>
     <string name="voice_call_interrupt">Interrupt</string>
     <string name="voice_call_hangup">Hang up</string>
-    <string name="voice_greeting">我在，怎么啦</string>
+    <string name="voice_greeting">I'm here — what do you need?</string>
+    <string name="voice_listen_idle_timeout_title">End session when listen is idle</string>
+    <string name="voice_listen_idle_timeout_summary">Hang up after %1$d s with no valid speech · tap to change</string>
 
     <string name="credential_not_configured">Not configured</string>
     <string name="credential_saved">Saved locally · not verified</string>
