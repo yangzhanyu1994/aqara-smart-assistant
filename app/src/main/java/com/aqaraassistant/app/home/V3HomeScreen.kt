@@ -1,12 +1,16 @@
 package com.aqaraassistant.app.home
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -566,47 +570,68 @@ private fun GeminiVoiceInputBar(
     val latestTap by rememberUpdatedState(onTap)
     val latestHoldStart by rememberUpdatedState(onLongPressStart)
     val latestHoldRelease by rememberUpdatedState(onLongPressRelease)
-    val transition = rememberInfiniteTransition(label = "gemini_aurora")
-    val slowPhase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 4600, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "aurora_slow",
-    )
-    val fastPhase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 680, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "aurora_fast",
-    )
-    val phase = if (active) fastPhase else slowPhase
+    val latestActive by rememberUpdatedState(active)
+    // Pure draw-phase 60/120fps continuous angle with smooth velocity ramp (zero recomposition, zero phase snap!)
+    val angleState = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(Unit) {
+        var lastNanos = withFrameNanos { it }
+        var currentSpeed = 42f
+        while (true) {
+            withFrameNanos { now ->
+                val dt = ((now - lastNanos).coerceIn(0L, 64_000_000L)) / 1_000_000_000f
+                lastNanos = now
+                val targetSpeed = if (latestActive) 280f else 42f
+                currentSpeed += (targetSpeed - currentSpeed) * (dt * 6f).coerceAtMost(1f)
+                angleState.floatValue = (angleState.floatValue + currentSpeed * dt) % 360f
+            }
+        }
+    }
     val shape = RoundedCornerShape(28.dp)
-    val auroraColors = listOf(
-        Color(0xFF4285F4),
-        Color(0xFF9B72CB),
-        Color(0xFFD96570),
-        Color(0xFF4EEBFF),
-        Color(0xFF34D399),
-        Color(0xFF4285F4),
-    )
-    val shift = (phase * auroraColors.size).toInt() % auroraColors.size
-    val rotated = auroraColors.drop(shift) + auroraColors.take(shift)
-    val borderBrush = Brush.horizontalGradient(rotated)
+    val auroraColors = remember {
+        listOf(
+            Color(0xFF4285F4),
+            Color(0xFF7B61FF),
+            Color(0xFFE066A6),
+            Color(0xFF38BDF8),
+            Color(0xFF34D399),
+            Color(0xFF4285F4),
+        )
+    }
+    val badgeBrush = remember {
+        Brush.linearGradient(listOf(Color(0xFF4285F4), Color(0xFF9B72CB), Color(0xFF38BDF8)))
+    }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 66.dp)
-            .shadow(if (active) 14.dp else 8.dp, shape, ambientColor = Color(0x554285F4), spotColor = Color(0x669B72CB))
+            .shadow(if (active) 16.dp else 8.dp, shape, ambientColor = Color(0x554285F4), spotColor = Color(0x669B72CB))
             .clip(shape)
             .background(if (highContrast) V3Glass.ContrastFill else palette.cardFill)
-            .border(width = if (active) 2.8.dp else 1.8.dp, brush = borderBrush, shape = shape)
+            .drawWithContent {
+                drawContent()
+                val cornerPx = 28.dp.toPx()
+                val borderPath = Path().apply {
+                    addRoundRect(RoundRect(0f, 0f, size.width, size.height, CornerRadius(cornerPx, cornerPx)))
+                }
+                val sweep = Brush.sweepGradient(colors = auroraColors, center = center)
+                clipPath(borderPath) {
+                    rotate(degrees = angleState.floatValue, pivot = center) {
+                        drawRoundRect(
+                            brush = sweep,
+                            cornerRadius = CornerRadius(cornerPx, cornerPx),
+                            style = Stroke(width = (if (active) 7.5.dp else 4.dp).toPx()),
+                            alpha = if (active) 0.42f else 0.22f,
+                        )
+                        drawRoundRect(
+                            brush = sweep,
+                            cornerRadius = CornerRadius(cornerPx, cornerPx),
+                            style = Stroke(width = (if (active) 3.dp else 1.8.dp).toPx()),
+                            alpha = if (active) 0.98f else 0.78f,
+                        )
+                    }
+                }
+            }
             .semantics { contentDescription = "和家聊聊" }
             .pointerInput(Unit) {
                 awaitEachGesture {
@@ -648,7 +673,7 @@ private fun GeminiVoiceInputBar(
                 )
             }
             Box(
-                Modifier.size(38.dp).clip(CircleShape).background(borderBrush),
+                Modifier.size(38.dp).clip(CircleShape).background(badgeBrush),
                 contentAlignment = Alignment.Center,
             ) {
                 V3Text(if (active) "◉" else "🎙", 16, 20, color = Color.White)

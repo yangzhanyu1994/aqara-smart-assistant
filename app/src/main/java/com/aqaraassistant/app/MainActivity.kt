@@ -444,7 +444,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         homeBarTranscriptMutable.value = null
     }
 
-    internal fun tapHomeGeminiBar() {
+    internal fun tapHomeGeminiBar(greeting: String = "怎么啦，需要我做什么？") {
         if (!foreground) return
         if (homeBarActiveMutable.value) {
             stopHomeVoiceBar()
@@ -458,11 +458,11 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         cancelHoldToTalk()
         homeBarActiveMutable.value = true
         homeBarTranscriptMutable.value = null
-        homeBarStatusMutable.value = "怎么啦，需要我做什么？"
+        homeBarStatusMutable.value = greeting
         homeVoiceJob = viewModelScope.launch {
             try {
                 // 1) Speak greeting first so mic opens ONLY after speaker finishes
-                speakBlocking("怎么啦，需要我做什么？")
+                speakBlocking(greeting)
                 delay(220L)
                 ensureActive()
                 // 2) Open mic and listen with auto-endpointing (1.4s silence after speech)
@@ -726,7 +726,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             if (customScenes.isNotBlank()) append("AI 自定义场景：$customScenes。")
             if (automations.isNotBlank()) append("AI 定时自动化：$automations。")
             if (memorySummary.isNotBlank()) append("用户个人偏好知识图谱：$memorySummary。")
-            append("当用户说“设置XX模式/场景”（如客厅所有灯光色温4500K、亮度80）时请调用 create_ai_scene；当用户说定时/闹钟/延迟任务（如早上8点叫我起床，主卧床下灯带亮度25%，10分钟后关闭）时请调用 create_automation；当用户提到生活习惯或灯光偏好时请调用 save_memory_fact 记住。控灯时拿到真实核实结果后再告知用户，如未成功必须如实说明。")
+            append("支持口语化模糊理解：用户无需说出完整的设备或场景全称（例如说“客厅灯”、“床下那个灯带”、“H1”、“把灯调暖一点/暗一点/亮一点”），请根据上方设备列表主动推断最匹配的设备或房间直接调用工具，不要反问或拒绝；若说“暖一点→3000K，冷一点→5500K，暗一点→30%，亮一点→90%”。当用户说“设置XX模式/场景”时请调用 create_ai_scene；当用户说定时/闹钟/延迟任务时请调用 create_automation；当用户提到生活习惯或灯光偏好时请调用 save_memory_fact 记住。控灯时拿到真实核实结果后再告知用户，如未成功必须如实说明。")
         }
     }
 
@@ -1045,31 +1045,64 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private fun normalizeFuzzyText(raw: String): String {
+        return raw.lowercase()
+            .replace(Regex("[\\s，。！？,.!?:：;；、（）()「」\"']+"), "")
+            .replace(Regex("^(帮我|请|把|将|给|打开|开启|关闭|关掉|调节|调整|设置|一下)+"), "")
+            .replace(Regex("(一下|那个|这个|里面|里的|的)"), "")
+            .replace("氛围灯", "灯带")
+            .replace("大灯", "主灯")
+            .replace("顶灯", "吸顶灯")
+            .replace("大厅", "客厅")
+            .replace("卧室", "主卧")
+            .trim()
+    }
+
+    private fun fuzzyMatchScore(queryNorm: String, candidateNorm: String): Int {
+        if (queryNorm.isEmpty() || candidateNorm.isEmpty()) return 0
+        if (queryNorm == candidateNorm) return 100
+        if (candidateNorm.contains(queryNorm) || queryNorm.contains(candidateNorm)) return 70
+        val qChars = queryNorm.toSet()
+        val cChars = candidateNorm.toSet()
+        val commonChars = qChars.intersect(cChars).size
+        if (commonChars == 0) return 0
+        var score = (commonChars * 45) / maxOf(qChars.size, 1)
+        if (queryNorm.length >= 2 && candidateNorm.length >= 2) {
+            val qBigrams = (0 until queryNorm.length - 1).map { queryNorm.substring(it, it + 2) }.toSet()
+            val cBigrams = (0 until candidateNorm.length - 1).map { candidateNorm.substring(it, it + 2) }.toSet()
+            val commonBigrams = qBigrams.intersect(cBigrams).size
+            score += (commonBigrams * 40) / maxOf(qBigrams.size, 1)
+        }
+        return score
+    }
+
     private fun findDeviceBindingByQuery(query: String, preferSwitchable: Boolean = false): DeviceBinding? {
         val clean = query.trim()
         if (clean.isEmpty()) return null
+        val normQuery = normalizeFuzzyText(clean).ifEmpty { clean.lowercase() }
         val custom = prefs.customNames()
         val all = deviceBindings.values.toList()
-        val pools = if (preferSwitchable) listOf(all.filter { it.switchable || it.isLight }, all) else listOf(all)
-        for (pool in pools) {
-            pool.firstOrNull { b ->
-                val alias = custom[b.stableId]
-                val card = defaultCardName(b.endpointName, b.deviceName)
-                alias.equals(clean, true) || card.equals(clean, true) || b.deviceName.equals(clean, true) ||
-                    "${b.roomName}$card".equals(clean, true) || "${b.roomName}${b.deviceName}".equals(clean, true)
-            }?.let { return it }
-            pool.firstOrNull { b ->
-                val alias = custom[b.stableId].orEmpty()
-                val card = defaultCardName(b.endpointName, b.deviceName)
-                val fullCard = "${b.roomName}$card"
-                val fullDev = "${b.roomName}${b.deviceName}"
-                (alias.isNotBlank() && (alias.contains(clean, true) || clean.contains(alias, true))) ||
-                    card.contains(clean, true) || clean.contains(card, true) ||
-                    b.deviceName.contains(clean, true) || clean.contains(b.deviceName, true) ||
-                    fullCard.contains(clean, true) || fullDev.contains(clean, true)
-            }?.let { return it }
+        var best: DeviceBinding? = null
+        var bestScore = 0
+        for (b in all) {
+            val alias = custom[b.stableId].orEmpty()
+            val card = defaultCardName(b.endpointName, b.deviceName)
+            val candidates = listOf(alias, card, b.deviceName, "${b.roomName}$card", "${b.roomName}${b.deviceName}")
+                .filter { it.isNotBlank() }
+                .map(::normalizeFuzzyText)
+            var score = candidates.maxOfOrNull { fuzzyMatchScore(normQuery, it) } ?: 0
+            if (b.roomName.isNotBlank() && normQuery.contains(normalizeFuzzyText(b.roomName))) {
+                score += 20
+            }
+            if (preferSwitchable && (b.switchable || b.isLight)) {
+                score += 18
+            }
+            if (score > bestScore) {
+                bestScore = score
+                best = b
+            }
         }
-        return null
+        return if (bestScore >= 32) best else null
     }
 
     private suspend fun executeLlmWithHomeTools(prompt: String, forVoice: Boolean): String {
@@ -1683,6 +1716,17 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                         silenceAutoSubmitJob = null
                         if (voiceCallActiveMutable.value && state.value.voicePrefs.continuousCall && foreground) {
                             delay(350)
+                            if (voiceCallActiveMutable.value && foreground && !voiceState.value.isVoiceRunning()) {
+                                startVoice(confirmed = true)
+                            }
+                        }
+                    }
+                    is VoiceState.Failed -> {
+                        silenceAutoSubmitJob?.cancel()
+                        silenceAutoSubmitJob = null
+                        if (st.phase == VoiceState.Phase.RECOGNITION && voiceCallActiveMutable.value && foreground) {
+                            mutable.update { it.copy(assistantHint = "网络波动，正在自动重连…") }
+                            delay(700)
                             if (voiceCallActiveMutable.value && foreground && !voiceState.value.isVoiceRunning()) {
                                 startVoice(confirmed = true)
                             }

@@ -42,7 +42,7 @@ class DoubaoRealtimeAsr internal constructor(
 ) : StreamingStt {
     init { require(timeoutMs > 0) }
 
-    constructor(keys: DoubaoAsrApiKeyProvider) : this(keys, OfficialAsrTransport(), 35_000)
+    constructor(keys: DoubaoAsrApiKeyProvider) : this(keys, OfficialAsrTransport(), 65_000)
 
     override fun recognize(microphone: Flow<AudioFrame>): Flow<Transcript> = channelFlow {
         var lastText: String? = null
@@ -153,7 +153,7 @@ class DoubaoRealtimeAsr internal constructor(
         is DoubaoAsrWire.Event.Result -> DoubaoAsrEvent(event.transcript, event.isFinal)
     }
 
-    private companion object { const val MAX_PACKETS = 300 }
+    private companion object { const val MAX_PACKETS = 400 }
 }
 
 internal interface DoubaoAsrSession {
@@ -170,6 +170,7 @@ internal fun interface DoubaoAsrTransport {
 private class OfficialAsrTransport : DoubaoAsrTransport {
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
+        .pingInterval(15, TimeUnit.SECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
         .retryOnConnectionFailure(false)

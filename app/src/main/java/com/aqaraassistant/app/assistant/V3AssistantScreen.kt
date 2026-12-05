@@ -498,12 +498,17 @@ private fun V3VoiceCallSurface(
                     lineHeight = 19.sp,
                 )
                 Spacer(Modifier.height(minOf(28.dp, screenHeight * 0.032f)))
-                Image(
-                    painter = orb,
-                    contentDescription = null,
-                    modifier = Modifier.align(Alignment.CenterHorizontally)
-                        .size(orbSize).clip(CircleShape),
-                    contentScale = ContentScale.Crop,
+                val orbExpression = when (state.mode) {
+                    V3AssistantMode.Idle -> com.aqaraassistant.designsystem.V3OrbExpression.Idle
+                    V3AssistantMode.Listening -> com.aqaraassistant.designsystem.V3OrbExpression.Listening
+                    V3AssistantMode.Processing -> com.aqaraassistant.designsystem.V3OrbExpression.Thinking
+                    V3AssistantMode.Speaking -> com.aqaraassistant.designsystem.V3OrbExpression.Speaking
+                    V3AssistantMode.Error -> com.aqaraassistant.designsystem.V3OrbExpression.Error
+                }
+                com.aqaraassistant.designsystem.V3Orb(
+                    mode = com.aqaraassistant.designsystem.V3OrbMode.Animated,
+                    expression = orbExpression,
+                    modifier = Modifier.align(Alignment.CenterHorizontally).size(orbSize),
                 )
                 Spacer(Modifier.height(20.dp))
                 Text(
