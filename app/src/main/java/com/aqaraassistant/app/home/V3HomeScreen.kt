@@ -1,5 +1,11 @@
 package com.aqaraassistant.app.home
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -236,10 +242,15 @@ fun V3HomeScreen(
                     )
                 }
                 Spacer(Modifier.height(18.dp))
-                HomeEntry("✦   和家聊聊", highContrast, onOpenVoiceCall)
+                GeminiVoiceInputBar(highContrast = highContrast, onClick = onOpenVoiceCall)
                 onOpenScenes?.let {
                     Spacer(Modifier.height(12.dp))
-                    HomeEntry("生活场景", highContrast, it)
+                    HomeEntry(
+                        label = "场景及自动化",
+                        highContrast = highContrast,
+                        semanticsLabel = "生活场景",
+                        onClick = it,
+                    )
                 }
             }
             HomeNavigation(onSelectDestination, highContrast, Modifier.align(Alignment.CenterHorizontally))
@@ -524,9 +535,72 @@ private fun DeviceCard(
 }
 
 @Composable
-private fun HomeEntry(label: String, highContrast: Boolean, onClick: () -> Unit) {
+private fun GeminiVoiceInputBar(highContrast: Boolean, onClick: () -> Unit) {
+    val palette = LocalV3Glass.current
+    val transition = rememberInfiniteTransition(label = "gemini_aurora")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 3600, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "aurora_phase",
+    )
+    val shape = RoundedCornerShape(28.dp)
+    val auroraColors = listOf(
+        Color(0xFF4285F4),
+        Color(0xFF9B72CB),
+        Color(0xFFD96570),
+        Color(0xFF4EEBFF),
+        Color(0xFF4285F4),
+    )
+    val shift = (phase * auroraColors.size).toInt() % auroraColors.size
+    val rotated = auroraColors.drop(shift) + auroraColors.take(shift)
+    val borderBrush = Brush.horizontalGradient(rotated)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 62.dp)
+            .shadow(8.dp, shape, ambientColor = Color(0x444285F4), spotColor = Color(0x559B72CB))
+            .clip(shape)
+            .background(if (highContrast) V3Glass.ContrastFill else palette.cardFill)
+            .border(width = 2.dp, brush = borderBrush, shape = shape)
+            .semantics { contentDescription = "和家聊聊" }
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(start = 18.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            V3Text("✦", 19, 24, color = Color(0xFF60A5FA))
+            Column(Modifier.weight(1f)) {
+                V3Text("直接说话，问问或吩咐小家…", 15, 21, color = palette.onGlass)
+                V3Text("支持控灯、建场景、设闹钟定时与偏好记忆", 11, 15, color = palette.secondaryText)
+            }
+            Box(
+                Modifier.size(38.dp).clip(CircleShape).background(borderBrush),
+                contentAlignment = Alignment.Center,
+            ) {
+                V3Text("🎙", 16, 20, color = Color.White)
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeEntry(
+    label: String,
+    highContrast: Boolean,
+    semanticsLabel: String? = null,
+    onClick: () -> Unit,
+) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 64.dp).homeGlass(26.dp, highContrast)
+            .then(if (semanticsLabel != null) Modifier.semantics { contentDescription = semanticsLabel } else Modifier)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(start = 20.dp, end = 22.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -543,8 +617,8 @@ internal fun HomeNavigation(
     modifier: Modifier,
 ) {
     Row(
-        modifier.padding(start = 42.dp, end = 42.dp, bottom = 8.dp)
-            .widthIn(max = 294.dp).fillMaxWidth().heightIn(min = 56.dp)
+        modifier.padding(horizontal = 22.dp, vertical = 8.dp)
+            .fillMaxWidth().heightIn(min = 56.dp)
             .homeGlass(28.dp, highContrast).selectableGroup(),
         verticalAlignment = Alignment.CenterVertically,
     ) {

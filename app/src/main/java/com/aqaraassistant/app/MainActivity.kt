@@ -2,6 +2,7 @@ package com.aqaraassistant.app
 
 import android.Manifest
 import android.app.Application
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -66,8 +67,14 @@ import com.aqaraassistant.app.settings.TextProvider
 import com.aqaraassistant.app.settings.V3CredentialStatus
 import com.aqaraassistant.app.settings.V3SettingsScreen
 import com.aqaraassistant.app.settings.V3SettingsUiState
+import com.aqaraassistant.app.storage.AiAutomationRule
+import com.aqaraassistant.app.storage.AiAutomationStore
+import com.aqaraassistant.app.storage.AiCustomScene
+import com.aqaraassistant.app.storage.AiSceneAction
 import com.aqaraassistant.app.storage.HiddenDeviceRecord
 import com.aqaraassistant.app.storage.LocalPreferencesStore
+import com.aqaraassistant.app.storage.MemoryGraphStore
+import com.aqaraassistant.app.storage.MemoryGraphTriple
 import com.aqaraassistant.app.storage.ThemePreference
 import com.aqaraassistant.app.storage.VoicePreferences
 import com.aqaraassistant.app.voice.AndroidPcmMicrophone
@@ -111,12 +118,18 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 import mcp.AqaraCatalogHome
 import mcp.AqaraCatalogId
 import mcp.AqaraCatalogProblem
@@ -161,6 +174,16 @@ data class V3LocalHomeState(
 class V3LocalHomeModel(application: Application) : AndroidViewModel(application) {
     private val secrets = ProviderSecretStore(application)
     private val prefs = LocalPreferencesStore(application)
+    private val aiStore = AiAutomationStore(application)
+    private val memoryGraph = MemoryGraphStore(application)
+    private val aiScenesMutable = MutableStateFlow(aiStore.scenes())
+    internal val aiScenes = aiScenesMutable.asStateFlow()
+    private val aiAutomationsMutable = MutableStateFlow(aiStore.automations())
+    internal val aiAutomations = aiAutomationsMutable.asStateFlow()
+    private val aiSceneFeedbackMutable = MutableStateFlow<String?>(null)
+    internal val aiSceneFeedback = aiSceneFeedbackMutable.asStateFlow()
+    private val memoryTriplesMutable = MutableStateFlow(memoryGraph.triples())
+    internal val memoryTriples = memoryTriplesMutable.asStateFlow()
     private val mutable = MutableStateFlow(
         V3LocalHomeState(
             voicePrefs = prefs.voicePreferences(),
@@ -480,21 +503,110 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 val role = if (binding.isLight) "灯具(支持开关/亮度/色温/颜色)" else if (binding.switchable) "开关(支持开关)" else binding.kind.label
                 "${binding.roomName}的「$display」[$role，当前：$st]"
             }
-        val scenesSummary = syncedScenes.joinToString("、") { "「${it.name}」" }
+        val mcpScenes = syncedScenes.joinToString("、") { "「${it.name}」" }
+        val customScenes = aiScenesMutable.value.joinToString("、") { "「${it.name}」" }
+        val automations = aiAutomationsMutable.value.joinToString("、") { "「${it.name}@${it.timeHHmm}」" }
+        val memorySummary = memoryGraph.promptSummary()
         return buildString {
-            append("你是用户的私人智能家居语音与对话助手，可以自由聊天交流，也可以通过工具控制用户的 Aqara 智能家居设备。")
-            if (devicesSummary.isNotBlank() || scenesSummary.isNotBlank()) {
-                if (devicesSummary.isNotBlank()) append("当前家庭设备：$devicesSummary。")
-                if (scenesSummary.isNotBlank()) append("当前生活场景：$scenesSummary。")
-                append("当用户要求开关灯、控制墙壁开关、调节亮度(1-100)、调节色温(2700-6500K)、调节彩光/灯带颜色或执行场景时，请调用对应工具，拿到真实核实结果后再用自然简短的中文告诉用户；如果工具返回失败或状态未改变，必须如实告知用户，不能谎称成功。")
-            } else {
-                append("当前尚未连接 Aqara 家庭，普通聊天正常回答；如涉及控家请提醒用户先到「我的」连接 Aqara。")
-            }
+            append("你是用户的私人智能家居语音与对话助手，可以自由聊天交流，也可以控制 Aqara 设备、一句话创建场景与定时自动化，并持续记住用户的偏好知识图谱。")
+            if (devicesSummary.isNotBlank()) append("当前家庭设备：$devicesSummary。")
+            if (mcpScenes.isNotBlank()) append("Aqara 家庭场景：$mcpScenes。")
+            if (customScenes.isNotBlank()) append("AI 自定义场景：$customScenes。")
+            if (automations.isNotBlank()) append("AI 定时自动化：$automations。")
+            if (memorySummary.isNotBlank()) append("用户个人偏好知识图谱：$memorySummary。")
+            append("当用户说“设置XX模式/场景”（如客厅所有灯光色温4500K、亮度80）时请调用 create_ai_scene；当用户说定时/闹钟/延迟任务（如早上8点叫我起床，主卧床下灯带亮度25%，10分钟后关闭）时请调用 create_automation；当用户提到生活习惯或灯光偏好时请调用 save_memory_fact 记住。控灯时拿到真实核实结果后再告知用户，如未成功必须如实说明。")
         }
     }
 
     private fun smartHomeToolDefinitions(): List<LlmToolDefinition> {
-        if (state.value.aqara != V3CredentialStatus.Verified) return emptyList()
+        val commonTools = listOf(
+            LlmToolDefinition(
+                name = "create_ai_scene",
+                description = "一句话创建并保存 AI 自定义智能场景（如会客模式：客厅所有灯光色温4500K、亮度80），后续可在场景页一键执行或语音触发",
+                inputSchema = buildJsonObject {
+                    put("type", "object")
+                    putJsonObject("properties") {
+                        putJsonObject("name") { put("type", "string"); put("description", "场景名称，例如：会客模式") }
+                        putJsonObject("description") { put("type", "string"); put("description", "场景简短描述") }
+                        putJsonObject("actions") {
+                            put("type", "array")
+                            put("description", "场景包含的设备动作列表")
+                            putJsonObject("items") {
+                                put("type", "object")
+                                putJsonObject("properties") {
+                                    putJsonObject("device_query") { put("type", "string"); put("description", "设备名或“所有灯光”") }
+                                    putJsonObject("room_name") { put("type", "string"); put("description", "房间名称，如客厅、主卧，可选") }
+                                    putJsonObject("action") { put("type", "string"); put("description", "on 或 off，可选") }
+                                    putJsonObject("brightness") { put("type", "integer"); put("description", "亮度 1-100，可选") }
+                                    putJsonObject("color_temperature") { put("type", "integer"); put("description", "色温 2700-6500，可选") }
+                                    putJsonObject("color") { put("type", "string"); put("description", "颜色名称或 #RRGGBB，可选") }
+                                    putJsonObject("delay_minutes") { put("type", "integer"); put("description", "延迟执行分钟数，默认 0") }
+                                }
+                                put("required", buildJsonArray { add(JsonPrimitive("device_query")) })
+                            }
+                        }
+                    }
+                    put("required", buildJsonArray { add(JsonPrimitive("name")); add(JsonPrimitive("actions")) })
+                },
+            ),
+            LlmToolDefinition(
+                name = "create_automation",
+                description = "一句话创建定时自动化或起床闹钟（支持延迟关闭，如早上8点叫我起床，主卧床下灯带亮度25%，10分钟后关闭）",
+                inputSchema = buildJsonObject {
+                    put("type", "object")
+                    putJsonObject("properties") {
+                        putJsonObject("name") { put("type", "string"); put("description", "自动化名称，例如：早安起床") }
+                        putJsonObject("time") { put("type", "string"); put("description", "24小时制触发时间 HH:mm，例如 08:00") }
+                        putJsonObject("repeat_daily") { put("type", "boolean"); put("description", "是否每天重复，默认 true") }
+                        putJsonObject("wake_up_message") { put("type", "string"); put("description", "到点时的语音提醒/叫醒内容，可选") }
+                        putJsonObject("actions") {
+                            put("type", "array")
+                            put("description", "到点后执行的设备动作列表，可带 delay_minutes 实现如10分钟后关闭")
+                            putJsonObject("items") {
+                                put("type", "object")
+                                putJsonObject("properties") {
+                                    putJsonObject("device_query") { put("type", "string"); put("description", "设备名或“所有灯光”") }
+                                    putJsonObject("room_name") { put("type", "string"); put("description", "房间名称，可选") }
+                                    putJsonObject("action") { put("type", "string"); put("description", "on 或 off，可选") }
+                                    putJsonObject("brightness") { put("type", "integer"); put("description", "亮度 1-100，可选") }
+                                    putJsonObject("color_temperature") { put("type", "integer"); put("description", "色温 2700-6500，可选") }
+                                    putJsonObject("color") { put("type", "string"); put("description", "颜色，可选") }
+                                    putJsonObject("delay_minutes") { put("type", "integer"); put("description", "延迟分钟数，如10分钟后关闭填10，默认0") }
+                                }
+                                put("required", buildJsonArray { add(JsonPrimitive("device_query")) })
+                            }
+                        }
+                    }
+                    put("required", buildJsonArray { add(JsonPrimitive("name")); add(JsonPrimitive("time")); add(JsonPrimitive("actions")) })
+                },
+            ),
+            LlmToolDefinition(
+                name = "save_memory_fact",
+                description = "保存用户偏好、生活习惯、作息或房间偏好的三元组到本地记忆知识图谱",
+                inputSchema = buildJsonObject {
+                    put("type", "object")
+                    putJsonObject("properties") {
+                        putJsonObject("subject") { put("type", "string"); put("description", "主体，如：用户、客厅、主卧") }
+                        putJsonObject("relation") { put("type", "string"); put("description", "关系，如：偏好色温、起床时间、喜欢") }
+                        putJsonObject("target") { put("type", "string"); put("description", "目标值，如：3000K暖光、08:00") }
+                        putJsonObject("category") { put("type", "string"); put("description", "分类：偏好/作息/灯光/房间") }
+                        putJsonObject("detail") { put("type", "string"); put("description", "补充说明，可选") }
+                    }
+                    put("required", buildJsonArray { add(JsonPrimitive("subject")); add(JsonPrimitive("relation")); add(JsonPrimitive("target")) })
+                },
+            ),
+            LlmToolDefinition(
+                name = "query_memory_graph",
+                description = "检索用户偏好知识图谱中的记忆",
+                inputSchema = buildJsonObject {
+                    put("type", "object")
+                    putJsonObject("properties") {
+                        putJsonObject("keyword") { put("type", "string"); put("description", "关键词，可留空返回全部") }
+                    }
+                },
+            ),
+        )
+        if (state.value.aqara != V3CredentialStatus.Verified) return commonTools
         return listOf(
             LlmToolDefinition(
                 name = "control_light",
@@ -502,40 +614,22 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 inputSchema = buildJsonObject {
                     put("type", "object")
                     putJsonObject("properties") {
-                        putJsonObject("device_name") {
-                            put("type", "string")
-                            put("description", "设备或灯具卡片名称，例如：客厅灯带、客厅主灯、墙壁开关H1")
-                        }
-                        putJsonObject("action") {
-                            put("type", "string")
-                            put("description", "开关动作：on 或 off，可选")
-                        }
-                        putJsonObject("brightness") {
-                            put("type", "integer")
-                            put("description", "亮度百分比 1 到 100，可选")
-                        }
-                        putJsonObject("color_temperature") {
-                            put("type", "integer")
-                            put("description", "色温 2700 到 6500（暖光约2700-3500，中性4000，冷白5500-6500），可选")
-                        }
-                        putJsonObject("color") {
-                            put("type", "string")
-                            put("description", "灯带或彩灯颜色，英文色名如 red/orange/yellow/green/cyan/blue/purple/pink/white 或十六进制 #RRGGBB，可选")
-                        }
+                        putJsonObject("device_name") { put("type", "string"); put("description", "设备或灯具卡片名称，例如：客厅灯带、客厅主灯、墙壁开关H1") }
+                        putJsonObject("action") { put("type", "string"); put("description", "开关动作：on 或 off，可选") }
+                        putJsonObject("brightness") { put("type", "integer"); put("description", "亮度百分比 1 到 100，可选") }
+                        putJsonObject("color_temperature") { put("type", "integer"); put("description", "色温 2700 到 6500，可选") }
+                        putJsonObject("color") { put("type", "string"); put("description", "灯带或彩灯颜色，英文色名如 red/blue/purple 或 #RRGGBB，可选") }
                     }
                     put("required", buildJsonArray { add(JsonPrimitive("device_name")) })
                 },
             ),
             LlmToolDefinition(
                 name = "run_scene",
-                description = "执行家中指定名称的 Aqara 生活场景",
+                description = "执行家中指定名称的 Aqara 场景或 AI 自定义场景",
                 inputSchema = buildJsonObject {
                     put("type", "object")
                     putJsonObject("properties") {
-                        putJsonObject("scene_name") {
-                            put("type", "string")
-                            put("description", "场景名称，例如：回家模式、观影模式")
-                        }
+                        putJsonObject("scene_name") { put("type", "string"); put("description", "场景名称，例如：会客模式、回家模式") }
                     }
                     put("required", buildJsonArray { add(JsonPrimitive("scene_name")) })
                 },
@@ -548,15 +642,148 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     putJsonObject("properties") {}
                 },
             ),
+        ) + commonTools
+    }
+
+    private fun parseAiActions(rawArray: JsonArray?): List<AiSceneAction> = rawArray.orEmpty().mapNotNull { el ->
+        val obj = el as? JsonObject ?: return@mapNotNull null
+        val q = (obj["device_query"] as? JsonPrimitive)?.content?.trim().orEmpty()
+        if (q.isEmpty()) return@mapNotNull null
+        AiSceneAction(
+            deviceQuery = q,
+            roomName = (obj["room_name"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() },
+            power = (obj["action"] as? JsonPrimitive)?.content?.trim()?.lowercase()?.takeIf { it == "on" || it == "off" },
+            brightness = (obj["brightness"] as? JsonPrimitive)?.intOrNull,
+            colorTempKelvin = (obj["color_temperature"] as? JsonPrimitive)?.intOrNull,
+            color = (obj["color"] as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotBlank() },
+            delayMinutes = ((obj["delay_minutes"] as? JsonPrimitive)?.intOrNull ?: 0).coerceIn(0, 720),
         )
+    }
+
+    private suspend fun executeAiActions(actions: List<AiSceneAction>): String {
+        val immediate = actions.filter { it.delayMinutes <= 0 }
+        val delayed = actions.filter { it.delayMinutes > 0 }
+        val results = mutableListOf<String>()
+        for (act in immediate) {
+            results += executeSingleAiAction(act)
+        }
+        for (act in delayed) {
+            val mins = act.delayMinutes
+            results += "已预约 ${mins} 分钟后：${act.summary()}"
+            viewModelScope.launch {
+                delay(mins * 60_000L)
+                executeSingleAiAction(act)
+                homeNeedsStatusRefresh = true
+            }
+        }
+        homeNeedsStatusRefresh = true
+        return results.joinToString("；").ifBlank { "已完成" }
+    }
+
+    private suspend fun executeSingleAiAction(act: AiSceneAction): String {
+        val targets = resolveTargetsForAiAction(act)
+        if (targets.isEmpty()) return "未找到匹配「${act.roomName.orEmpty()}${act.deviceQuery}」的设备"
+        val notes = mutableListOf<String>()
+        for (binding in targets) {
+            val display = prefs.customNames()[binding.stableId] ?: defaultCardName(binding.endpointName, binding.deviceName)
+            val ops = mutableListOf<String>()
+            val desiredPower = when (act.power) {
+                "on" -> AqaraPower.ON
+                "off" -> AqaraPower.OFF
+                else -> if (act.brightness != null || act.colorTempKelvin != null || act.color != null) AqaraPower.ON else null
+            }
+            if (desiredPower != null) ops += directSetDevicePower(binding, desiredPower)
+            if (act.brightness != null) {
+                ops += if (directSetDeviceBrightness(binding, act.brightness)) "亮度${act.brightness}%" else "亮度失败"
+            }
+            if (act.colorTempKelvin != null) {
+                ops += if (directSetDeviceColorTemp(binding, act.colorTempKelvin)) "色温${act.colorTempKelvin}K" else "色温失败"
+            }
+            if (!act.color.isNullOrBlank()) {
+                ops += if (directSetDeviceColor(binding, act.color, act.color)) "颜色${act.color}" else "颜色失败"
+            }
+            notes += "$display(${ops.joinToString(",")})"
+        }
+        return notes.joinToString("、")
+    }
+
+    private fun resolveTargetsForAiAction(act: AiSceneAction): List<DeviceBinding> {
+        val q = act.deviceQuery.trim()
+        val room = act.roomName?.trim().orEmpty()
+        val all = deviceBindings.values.toList()
+        val inRoom = if (room.isNotEmpty()) all.filter { it.roomName.contains(room, true) } else all
+        if (q.contains("所有") || q.contains("全部") || q.equals("all_lights", true) || q.equals("all", true)) {
+            val lights = inRoom.filter { it.isLight || it.switchable }
+            return if (lights.isNotEmpty()) lights else inRoom
+        }
+        val single = findDeviceBindingByQuery(if (room.isNotEmpty() && !q.contains(room, true)) "$room$q" else q, preferSwitchable = true)
+            ?: findDeviceBindingByQuery(q, preferSwitchable = true)
+        return listOfNotNull(single)
     }
 
     private suspend fun executeSmartHomeTool(proposal: LlmToolProposal): String {
         val args = proposal.arguments
         return when (proposal.name) {
             "list_home_devices" -> buildHomeContextPrompt()
+            "save_memory_fact" -> {
+                val s = (args["subject"] as? JsonPrimitive)?.content?.trim().orEmpty().ifBlank { "用户" }
+                val r = (args["relation"] as? JsonPrimitive)?.content?.trim().orEmpty().ifBlank { "偏好" }
+                val t = (args["target"] as? JsonPrimitive)?.content?.trim().orEmpty()
+                val cat = (args["category"] as? JsonPrimitive)?.content?.trim().orEmpty().ifBlank { "偏好" }
+                val detail = (args["detail"] as? JsonPrimitive)?.content?.trim().orEmpty()
+                memoryTriplesMutable.value = memoryGraph.upsertTriple(s, r, t, cat, detail)
+                appendChat(V3ChatRole.Tool, "🧠 已记住偏好：$s —[$r]→ $t")
+                "已保存到偏好知识图谱：$s —[$r]→ $t"
+            }
+            "query_memory_graph" -> {
+                val kw = (args["keyword"] as? JsonPrimitive)?.content?.trim().orEmpty()
+                val found = memoryGraph.query(kw)
+                if (found.isEmpty()) "知识图谱中暂无相关偏好记忆。"
+                else found.joinToString("；") { it.displayLine() }
+            }
+            "create_ai_scene" -> {
+                val name = (args["name"] as? JsonPrimitive)?.content?.trim().orEmpty()
+                val desc = (args["description"] as? JsonPrimitive)?.content?.trim().orEmpty()
+                val actions = parseAiActions(args["actions"] as? JsonArray)
+                if (name.isEmpty() || actions.isEmpty()) return "请提供场景名称和至少一个设备动作。"
+                val scene = AiCustomScene(name = name, description = desc, actions = actions)
+                aiScenesMutable.value = aiStore.upsertScene(scene)
+                val summary = actions.joinToString("；") { it.summary() }
+                memoryTriplesMutable.value = memoryGraph.upsertTriple("用户", "自定义场景", name, "场景", summary)
+                appendChat(V3ChatRole.Tool, "✦ 已创建 AI 场景「$name」：$summary")
+                "已成功创建并保存 AI 场景「$name」（$summary），可在首页「场景及自动化」一键执行或语音触发。"
+            }
+            "create_automation" -> {
+                val name = (args["name"] as? JsonPrimitive)?.content?.trim().orEmpty()
+                val time = (args["time"] as? JsonPrimitive)?.content?.trim().orEmpty()
+                val repeatDaily = (args["repeat_daily"] as? JsonPrimitive)?.booleanOrNull ?: true
+                val wakeMsg = (args["wake_up_message"] as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotBlank() }
+                val actions = parseAiActions(args["actions"] as? JsonArray)
+                if (name.isEmpty() || !Regex("^\\d{1,2}:\\d{2}$").matches(time)) return "请提供自动化名称和 24 小时制时间（如 08:00）。"
+                val normalizedTime = time.split(":").let { it[0].padStart(2, '0') + ":" + it[1].padStart(2, '0') }
+                val rule = AiAutomationRule(
+                    name = name,
+                    timeHHmm = normalizedTime,
+                    repeatDaily = repeatDaily,
+                    enabled = true,
+                    wakeUpMessage = wakeMsg,
+                    actions = actions,
+                )
+                aiAutomationsMutable.value = aiStore.upsertAutomation(rule)
+                val summary = actions.joinToString("；") { it.summary() }
+                memoryTriplesMutable.value = memoryGraph.upsertTriple("用户", "定时自动化", "$name@$normalizedTime", "作息", summary)
+                appendChat(V3ChatRole.Tool, "⏰ 已创建定时自动化「$name」($normalizedTime)：$summary")
+                "已创建定时自动化「$name」（${if (repeatDaily) "每天" else "单次"} $normalizedTime：$summary），可在首页「场景及自动化」中查看、开关或立即测试。"
+            }
             "run_scene" -> {
                 val query = (args["scene_name"] as? JsonPrimitive)?.content?.trim().orEmpty()
+                val aiMatch = aiScenesMutable.value.firstOrNull { it.name.equals(query, true) }
+                    ?: aiScenesMutable.value.firstOrNull { it.name.contains(query, true) || query.contains(it.name, true) }
+                if (aiMatch != null) {
+                    val res = executeAiActions(aiMatch.actions)
+                    appendChat(V3ChatRole.Tool, "✦ 已执行 AI 场景「${aiMatch.name}」：$res")
+                    return "已执行 AI 场景「${aiMatch.name}」：$res"
+                }
                 if (syncedScenes.isEmpty()) loadScenesInternal()
                 val target = syncedScenes.firstOrNull { it.name.equals(query, ignoreCase = true) }
                     ?: syncedScenes.firstOrNull { it.name.contains(query, ignoreCase = true) || query.contains(it.name, ignoreCase = true) }
@@ -1047,6 +1274,43 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         rebuildHomeFromSnapshot()
     }
 
+    fun runAiScene(scene: AiCustomScene) {
+        aiSceneFeedbackMutable.value = "正在执行「${scene.name}」…"
+        viewModelScope.launch {
+            val res = executeAiActions(scene.actions)
+            aiSceneFeedbackMutable.value = "✓ 「${scene.name}」：$res"
+        }
+    }
+
+    fun deleteAiScene(id: String) {
+        aiScenesMutable.value = aiStore.deleteScene(id)
+    }
+
+    fun toggleAutomation(id: String, enabled: Boolean) {
+        aiAutomationsMutable.value = aiStore.toggleAutomation(id, enabled)
+    }
+
+    fun runAutomationNow(rule: AiAutomationRule) {
+        aiSceneFeedbackMutable.value = "正在执行自动化「${rule.name}」…"
+        viewModelScope.launch {
+            rule.wakeUpMessage?.takeIf { it.isNotBlank() }?.let { speakTextReplyIfEnabled(it) }
+            val res = executeAiActions(rule.actions)
+            aiSceneFeedbackMutable.value = "⏰ 「${rule.name}」：$res"
+        }
+    }
+
+    fun deleteAutomation(id: String) {
+        aiAutomationsMutable.value = aiStore.deleteAutomation(id)
+    }
+
+    fun deleteMemoryTriple(id: String) {
+        memoryTriplesMutable.value = memoryGraph.deleteTriple(id)
+    }
+
+    fun clearMemoryGraph() {
+        memoryTriplesMutable.value = memoryGraph.clearAll()
+    }
+
     // --- Voice Preferences & TTS Test ---
     fun selectVoiceSpeaker(speakerId: String) {
         val updated = prefs.updateVoicePreferences { it.copy(speakerId = speakerId) }
@@ -1122,6 +1386,22 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     init {
+        // Scheduled AI Automation ticker (checks every 20s for matching HH:mm rules)
+        viewModelScope.launch {
+            val fmt = DateTimeFormatter.ofPattern("HH:mm")
+            while (true) {
+                delay(20_000L)
+                val nowTime = LocalTime.now().format(fmt)
+                val today = LocalDate.now().toString()
+                val due = aiAutomationsMutable.value.filter {
+                    it.enabled && it.timeHHmm == nowTime && it.lastTriggeredDate != today
+                }
+                for (rule in due) {
+                    aiAutomationsMutable.value = aiStore.markAutomationTriggered(rule.id, today)
+                    runAutomationNow(rule)
+                }
+            }
+        }
         viewModelScope.launch {
             val (stt, tts) = withContext(Dispatchers.IO) {
                 credentialStatus(secrets.load(VOICE_STT)) to credentialStatus(secrets.load(VOICE_TTS))
@@ -1691,6 +1971,11 @@ private fun VoiceState.isVoiceRunning(): Boolean = when (this) {
 class MainActivity : ComponentActivity() {
     private lateinit var model: V3LocalHomeModel
     private var microphoneGranted by mutableStateOf(false)
+    private var assistVoiceLaunchCounter by mutableStateOf(0)
+
+    companion object {
+        const val EXTRA_LAUNCH_ASSIST_VOICE = "aqara.launch_assist_voice"
+    }
 
     override fun onResume() {
         super.onResume()
@@ -1704,8 +1989,18 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_LAUNCH_ASSIST_VOICE, false)) {
+            assistVoiceLaunchCounter++
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent?.getBooleanExtra(EXTRA_LAUNCH_ASSIST_VOICE, false) == true) {
+            assistVoiceLaunchCounter++
+        }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -1747,7 +2042,21 @@ class MainActivity : ComponentActivity() {
                 val light by model.lightState.collectAsState()
                 val history by model.executionHistory.collectAsState()
                 val sceneShape by model.sceneShapeStatus.collectAsState()
+                val aiScenes by model.aiScenes.collectAsState()
+                val aiAutomations by model.aiAutomations.collectAsState()
+                val aiSceneFeedback by model.aiSceneFeedback.collectAsState()
+                val memoryTriples by model.memoryTriples.collectAsState()
                 var destination by remember { mutableStateOf(V3Destination.Home) }
+                LaunchedEffect(assistVoiceLaunchCounter) {
+                    if (assistVoiceLaunchCounter > 0) {
+                        destination = V3Destination.Assistant
+                        if (screen.voiceConfigured() && microphoneGranted) {
+                            model.enterVoiceCall(autoStart = true)
+                        } else {
+                            model.enterVoiceCall(autoStart = false)
+                        }
+                    }
+                }
                 var openedDevice by remember { mutableStateOf<String?>(null) }
                 var openedScenes by remember { mutableStateOf(false) }
                 var openHiddenInSettings by remember { mutableStateOf(false) }
@@ -1844,6 +2153,14 @@ class MainActivity : ComponentActivity() {
                         canLoad = screen.aqara == V3CredentialStatus.Verified && screen.home.home != null,
                         onLoad = model::loadScenes,
                         onRunScene = model::runScene,
+                        aiScenes = aiScenes,
+                        aiAutomations = aiAutomations,
+                        aiFeedback = aiSceneFeedback,
+                        onRunAiScene = model::runAiScene,
+                        onDeleteAiScene = model::deleteAiScene,
+                        onToggleAutomation = model::toggleAutomation,
+                        onRunAutomationNow = model::runAutomationNow,
+                        onDeleteAutomation = model::deleteAutomation,
                     )
                     destination == V3Destination.Profile -> V3SettingsScreen(
                         uiState = V3SettingsUiState(
@@ -1857,6 +2174,7 @@ class MainActivity : ComponentActivity() {
                             voicePrefs = screen.voicePrefs,
                             voiceTestHint = screen.voiceTestHint,
                             hiddenDevices = screen.hiddenDevices,
+                            memoryTriples = memoryTriples,
                             aqaraConnectionHint = screen.connectionHint,
                             aqaraBusy = screen.loading || screen.savingAqara,
                             aqaraHomeChoices = screen.aqaraHomeChoices,
@@ -1882,6 +2200,8 @@ class MainActivity : ComponentActivity() {
                         onToggleAutoSpeak = model::setAutoSpeak,
                         onToggleAllowInterrupt = model::setAllowInterrupt,
                         onSelectThemeMode = model::setThemeMode,
+                        onDeleteMemoryTriple = model::deleteMemoryTriple,
+                        onClearMemoryGraph = model::clearMemoryGraph,
                         onTestVoicePlayback = model::testVoicePlayback,
                         initialOpenHomeConnection = openHiddenInSettings,
                     )

@@ -637,7 +637,7 @@ private fun PanelBackdrop(background: Painter, scrim: Float, modifier: Modifier)
 @Composable
 private fun PanelNavigation(onNavigate: (V3Destination) -> Unit, highContrast: Boolean, modifier: Modifier) {
     Row(
-        modifier.padding(horizontal = 48.dp).widthIn(max = 294.dp).fillMaxWidth()
+        modifier.padding(horizontal = 22.dp, vertical = 8.dp).fillMaxWidth()
             .heightIn(min = 58.dp).panelGlass(29.dp, highContrast).selectableGroup(),
         verticalAlignment = Alignment.CenterVertically,
     ) {

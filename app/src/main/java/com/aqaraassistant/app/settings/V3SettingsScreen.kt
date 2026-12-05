@@ -69,7 +69,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.aqaraassistant.app.R
 import com.aqaraassistant.app.security.AqaraCredentialPaste
 import com.aqaraassistant.app.security.GeminiTextCredential
+import android.content.Intent
+import android.provider.Settings
 import com.aqaraassistant.app.storage.HiddenDeviceRecord
+import com.aqaraassistant.app.storage.MemoryGraphTriple
 import com.aqaraassistant.app.storage.ThemePreference
 import com.aqaraassistant.app.storage.VoicePreferences
 import com.aqaraassistant.designsystem.LocalV3Glass
@@ -113,6 +116,7 @@ data class V3SettingsUiState(
     val voicePrefs: VoicePreferences = VoicePreferences(),
     val voiceTestHint: String? = null,
     val hiddenDevices: List<HiddenDeviceRecord> = emptyList(),
+    val memoryTriples: List<MemoryGraphTriple> = emptyList(),
     val manualExecutionEntries: List<LocalExecutionEntry> = emptyList(),
 )
 
@@ -161,6 +165,8 @@ fun V3SettingsScreen(
     onToggleAutoSpeak: (Boolean) -> Unit = {},
     onToggleAllowInterrupt: (Boolean) -> Unit = {},
     onSelectThemeMode: (ThemePreference) -> Unit = {},
+    onDeleteMemoryTriple: (String) -> Unit = {},
+    onClearMemoryGraph: () -> Unit = {},
     onTestVoicePlayback: (() -> Unit)? = null,
     initialOpenHomeConnection: Boolean = false,
 ) {
@@ -446,6 +452,39 @@ fun V3SettingsScreen(
                             }
 
                             Spacer(Modifier.height(4.dp))
+                            SectionHeader("手机数字助手", ready = true)
+                            SettingRow("设为手机默认数字助手", "长按电源键或手势唤醒 Aqara 智慧助手（点击前往系统设置）") {
+                                try {
+                                    val intent = Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    skillContext.startActivity(intent)
+                                } catch (_: Exception) {
+                                    try {
+                                        skillContext.startActivity(Intent(Settings.ACTION_SETTINGS).apply {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        })
+                                    } catch (_: Exception) {}
+                                }
+                            }
+
+                            Spacer(Modifier.height(4.dp))
+                            SectionHeader("记忆偏好知识图谱（${uiState.memoryTriples.size} 条）", ready = true)
+                            if (uiState.memoryTriples.isEmpty()) {
+                                SettingRow("暂无偏好记忆", "AI 会在对话和场景配置中自动记住你的灯光、作息和房间偏好。")
+                            } else {
+                                for (triple in uiState.memoryTriples.take(12)) {
+                                    SettingRow(
+                                        triple.displayLine(),
+                                        "分类：${triple.category} · 点击删除此条记忆",
+                                    ) { onDeleteMemoryTriple(triple.id) }
+                                }
+                                SettingRow("清空全部偏好图谱", "仅清除本机记忆偏好，不影响设备凭据") {
+                                    onClearMemoryGraph()
+                                }
+                            }
+
+                            Spacer(Modifier.height(4.dp))
                             SectionHeader("本地技能", ready = true)
                             LocalSkillsContent(
                                 catalog = skills,
@@ -659,8 +698,8 @@ private fun SettingAction(label: String, unavailable: String, onClick: (() -> Un
 @Composable
 private fun SettingsNavigation(modifier: Modifier, onSelect: (V3Destination) -> Unit) {
     Row(
-        modifier.padding(start = 42.dp, end = 42.dp, bottom = 8.dp)
-            .widthIn(max = 294.dp).fillMaxWidth().heightIn(min = 56.dp)
+        modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+            .fillMaxWidth().heightIn(min = 56.dp)
             .settingsGlass(28.dp).selectableGroup(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
