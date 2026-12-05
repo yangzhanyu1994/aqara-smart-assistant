@@ -2748,7 +2748,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     it.copy(updateMessage = getApplication<Application>().getString(R.string.update_hash_failed))
                 }
                 ApkDownloadResult.NetworkError -> mutable.update {
-                    it.copy(updateMessage = getApplication<Application>().getString(R.string.update_unavailable))
+                    it.copy(updateMessage = getApplication<Application>().getString(R.string.update_download_failed))
                 }
                 is ApkDownloadResult.Ready -> {
                     val context = getApplication<Application>()

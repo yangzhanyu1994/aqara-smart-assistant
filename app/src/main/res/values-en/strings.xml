@@ -75,6 +75,7 @@
     <string name="update_available_toast">Update available: %1$s</string>
     <string name="update_downloading">Downloading update…</string>
     <string name="update_hash_failed">Package verification failed. Install canceled.</string>
+    <string name="update_download_failed">Download failed (network may be unstable). Retry later or use a different network.</string>
     <string name="update_install_need_permission">Allow installing unknown apps, then retry.</string>
     <string name="update_banner_available">Update available v%1$s</string>
     <string name="update_banner_later">Later</string>
