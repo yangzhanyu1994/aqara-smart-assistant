@@ -1,9 +1,40 @@
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id("org.jetbrains.kotlin.plugin.compose") }
+
+// CI supplies these only for the key-bearing release build. With no values,
+// local builds and CI lint/tests never use a release key or fall back to debug signing.
+val aqaraReleaseStoreFile = providers.environmentVariable("AQARA_RELEASE_STORE_FILE").orNull
+val aqaraReleaseStorePassword = providers.environmentVariable("AQARA_RELEASE_STORE_PASSWORD").orNull
+val aqaraReleaseKeyAlias = providers.environmentVariable("AQARA_RELEASE_KEY_ALIAS").orNull
+val aqaraReleaseKeyPassword = providers.environmentVariable("AQARA_RELEASE_KEY_PASSWORD").orNull
+val aqaraReleaseSigning = listOf(
+    aqaraReleaseStoreFile,
+    aqaraReleaseStorePassword,
+    aqaraReleaseKeyAlias,
+    aqaraReleaseKeyPassword,
+)
+val aqaraReleaseSigningEnabled = aqaraReleaseSigning.any { it != null }
+require(!aqaraReleaseSigningEnabled || aqaraReleaseSigning.all { !it.isNullOrBlank() }) {
+    "Incomplete Android release signing configuration."
+}
+
 android {
     namespace = "com.aqaraassistant.app"
     compileSdk = 35
     defaultConfig { applicationId = "com.aqaraassistant.app"; minSdk = 33; targetSdk = 35; versionCode = 1; versionName = "0.1.0" }
+    if (aqaraReleaseSigningEnabled) {
+        signingConfigs.create("privateRelease") {
+            storeFile = file(requireNotNull(aqaraReleaseStoreFile))
+            storePassword = requireNotNull(aqaraReleaseStorePassword)
+            keyAlias = requireNotNull(aqaraReleaseKeyAlias)
+            keyPassword = requireNotNull(aqaraReleaseKeyPassword)
+        }
+    }
     buildTypes {
+        getByName("release") {
+            if (aqaraReleaseSigningEnabled) {
+                signingConfig = signingConfigs.getByName("privateRelease")
+            }
+        }
         getByName("debug") { applicationIdSuffix = ".m1check" }
         create("preview") {
             initWith(getByName("debug"))

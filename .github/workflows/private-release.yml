@@ -1,0 +1,238 @@
+name: Private Android release
+
+'on':
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Android versionName, e.g. 0.1.0 (tag becomes v0.1.0)'
+        type: string
+        required: true
+      version_code:
+        description: 'Android versionCode in decimal'
+        type: string
+        required: true
+      acceptance_url:
+        description: 'Private GitHub issue comment recording completed design verification for this commit'
+        type: string
+        required: true
+      design_accepted:
+        description: 'The authorized operator verified every design acceptance item at this main commit'
+        type: boolean
+        default: false
+        required: true
+
+permissions: {}
+concurrency:
+  group: private-android-release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Require main, private visibility and explicit acceptance input
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACCEPTED: ${{ inputs.design_accepted }}
+          ACCEPTANCE_URL: ${{ inputs.acceptance_url }}
+          VERSION: ${{ inputs.version }}
+          VERSION_CODE: ${{ inputs.version_code }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == yangzhanyu1994/aqara-smart-assistant ]]
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$ACCEPTED" == true ]]
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$VERSION_CODE" =~ ^[1-9][0-9]{0,9}$ ]]
+          (( VERSION_CODE <= 2100000000 ))
+          prefix="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/issues/"
+          [[ "$ACCEPTANCE_URL" == "$prefix"* ]]
+          [[ "${ACCEPTANCE_URL#"$prefix"}" =~ ^[1-9][0-9]*#issuecomment-[1-9][0-9]*$ ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)" == private ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
+
+  build:
+    needs: guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      issues: read
+    environment: private-android-signing
+    outputs:
+      cert_sha256: ${{ steps.verified.outputs.cert_sha256 }}
+    steps:
+      - name: Verify the explicit acceptance record
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_CERT: ${{ vars.PRIVATE_ANDROID_SIGNER_SHA256 }}
+          ACCEPTANCE_URL: ${{ inputs.acceptance_url }}
+          VERSION: ${{ inputs.version }}
+          VERSION_CODE: ${{ inputs.version_code }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_CERT" =~ ^[0-9a-fA-F]{64}$ ]]
+          issue="${ACCEPTANCE_URL##*/}"; issue="${issue%%#*}"
+          comment="${ACCEPTANCE_URL##*#issuecomment-}"
+          gh api "repos/$GITHUB_REPOSITORY/issues/comments/$comment" |
+            jq -e --arg issue "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/issues/$issue" \
+              --arg marker "DESIGN ACCEPTED $GITHUB_SHA v$VERSION versionCode=$VERSION_CODE signerSHA256=${EXPECTED_CERT,,}" \
+              '.issue_url == $issue
+               and ((.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))
+                    or (.user.type == "Bot" and .performed_via_github_app != null))
+               and (.body | split("\n") | map(rtrimstr("\r")) | index($marker) != null)' >/dev/null
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Use JDK 17 and SDK build tools
+        run: |
+          set -euo pipefail
+          printf 'JAVA_HOME=%s\n' "$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          printf '%s/bin\n' "$JAVA_HOME_17_X64" >> "$GITHUB_PATH"
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Compile and test release sources without signing credentials
+        run: |
+          bash ./gradlew --no-daemon --no-build-cache --no-configuration-cache \
+            :app:lintRelease :app:testReleaseUnitTest :core:host:test :core:mcp:test :core:llm:test :core:voice:test :core:skills:test
+      - name: Sign the release APK with the project signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.PRIVATE_ANDROID_KEYSTORE_B64 }}
+          AQARA_RELEASE_STORE_PASSWORD: ${{ secrets.PRIVATE_ANDROID_STORE_PASSWORD }}
+          AQARA_RELEASE_KEY_ALIAS: ${{ secrets.PRIVATE_ANDROID_KEY_ALIAS }}
+          AQARA_RELEASE_KEY_PASSWORD: ${{ secrets.PRIVATE_ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE_B64:?Signing keystore missing}"
+          : "${AQARA_RELEASE_STORE_PASSWORD:?Keystore password missing}"
+          : "${AQARA_RELEASE_KEY_ALIAS:?Key alias missing}"
+          : "${AQARA_RELEASE_KEY_PASSWORD:?Key password missing}"
+          umask 077
+          export AQARA_RELEASE_STORE_FILE="$(mktemp "$RUNNER_TEMP/aqara-signing.XXXXXXXX")"
+          trap 'rm -f -- "$AQARA_RELEASE_STORE_FILE"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$AQARA_RELEASE_STORE_FILE"
+          unset KEYSTORE_B64
+          test -s "$AQARA_RELEASE_STORE_FILE"
+          bash ./gradlew --no-daemon --no-build-cache --no-configuration-cache :app:assembleRelease
+      - name: Verify signer and manifest; package only verified assets
+        id: verified
+        env:
+          EXPECTED_CERT: ${{ vars.PRIVATE_ANDROID_SIGNER_SHA256 }}
+          VERSION: ${{ inputs.version }}
+          VERSION_CODE: ${{ inputs.version_code }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          apk=app/build/outputs/apk/release/app-release.apk
+          sdk_tools="$ANDROID_HOME/build-tools/35.0.0"
+          test -s "$apk"
+          [[ "$EXPECTED_CERT" =~ ^[0-9a-fA-F]{64}$ ]]
+          cert_info="$("$sdk_tools/apksigner" verify --verbose --print-certs "$apk")"
+          [[ "$cert_info" != *'CN=Android Debug'* ]]
+          signer_count="$(grep -c '^Signer #[0-9]\+ certificate SHA-256 digest:' <<< "$cert_info")"
+          [[ "$signer_count" == 1 ]]
+          actual_cert="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$cert_info")"
+          [[ "$actual_cert" == "${EXPECTED_CERT,,}" ]]
+          badging="$("$sdk_tools/aapt2" dump badging "$apk")"
+          manifest_version="$(awk -F "'" '/^package:/ { print $6 }' <<< "$badging")"
+          manifest_code="$(awk -F "'" '/^package:/ { print $4 }' <<< "$badging")"
+          manifest_id="$(awk -F "'" '/^package:/ { print $2 }' <<< "$badging")"
+          manifest_min_sdk="$(awk -F "'" '/^sdkVersion:/ { print $2 }' <<< "$badging")"
+          [[ "$manifest_version" == "$VERSION" && "$manifest_code" == "$VERSION_CODE" ]]
+          [[ "$manifest_id" == com.aqaraassistant.app && "$manifest_min_sdk" == 33 ]]
+          if grep -q '^application-debuggable' <<< "$badging"; then exit 1; fi
+          mkdir -p release-assets
+          name="aqara-smart-assistant-v$VERSION.apk"
+          cp -- "$apk" "release-assets/$name"
+          (cd release-assets && sha256sum -- "$name" > "$name.sha256")
+          printf 'cert_sha256=%s\n' "$actual_cert" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: private-release-assets-${{ github.run_id }}-${{ github.run_attempt }}
+          path: release-assets/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      issues: read
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: private-release-assets-${{ github.run_id }}-${{ github.run_attempt }}
+          path: release-assets
+      - name: Publish verified APK and checksum to the private repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          VERSION_CODE: ${{ inputs.version_code }}
+          ACCEPTANCE_URL: ${{ inputs.acceptance_url }}
+          EXPECTED_CERT: ${{ needs.build.outputs.cert_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_CERT" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$GITHUB_REPOSITORY" == yangzhanyu1994/aqara-smart-assistant ]]
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          cd release-assets
+          tag="v$VERSION"
+          apk="aqara-smart-assistant-$tag.apk"
+          checksum="$apk.sha256"
+          [[ -f "$apk" && -s "$apk" && -f "$checksum" && -s "$checksum" ]]
+          [[ "$(find . -mindepth 1 -maxdepth 1 | wc -l)" -eq 2 ]]
+          [[ "$(sha256sum -- "$apk")" == "$(cat -- "$checksum")" ]]
+          apk_digest="$(sha256sum -- "$apk" | cut -d' ' -f1)"
+          checksum_digest="$(sha256sum -- "$checksum" | cut -d' ' -f1)"
+          verify_private_main() {
+            [[ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)" == private ]] &&
+              [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
+          }
+          verify_private_main
+          # Fail on any API error except a confirmed missing release.
+          status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            --header "Authorization: Bearer $GH_TOKEN" \
+            --header 'Accept: application/vnd.github+json' \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$tag")"
+          [[ "$status" == 404 ]]
+          # Atomic create: an existing tag causes the request to fail; never move it.
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+            -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" --silent
+          printf 'Private Android APK\n\nCommit: %s\n\nVersion code: %s\n\nDesign acceptance: %s\n' \
+            "$GITHUB_SHA" "$VERSION_CODE" "$ACCEPTANCE_URL" > "$RUNNER_TEMP/release-notes.md"
+          gh release create "$tag" "$apk" "$checksum" --repo "$GITHUB_REPOSITORY" \
+            --draft --verify-tag --title "Aqara Smart Assistant $tag" --notes-file "$RUNNER_TEMP/release-notes.md"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json apiUrl,isDraft |
+            jq -er 'select(.isDraft) | .apiUrl' > "$RUNNER_TEMP/release-api.txt"
+          release_api="$(<"$RUNNER_TEMP/release-api.txt")"
+          gh api "$release_api/assets" |
+            jq -e --arg apk "$apk" --arg sum "$checksum" \
+              --arg apk_digest "sha256:$apk_digest" --arg sum_digest "sha256:$checksum_digest" '
+              length == 2
+              and any(.[]; .name == $apk and .digest == $apk_digest and .state == "uploaded")
+              and any(.[]; .name == $sum and .digest == $sum_digest and .state == "uploaded")
+            ' >/dev/null
+          # Re-read the acceptance record before shipping in case it was edited or removed.
+          issue="${ACCEPTANCE_URL##*/}"; issue="${issue%%#*}"
+          comment="${ACCEPTANCE_URL##*#issuecomment-}"
+          gh api "repos/$GITHUB_REPOSITORY/issues/comments/$comment" |
+            jq -e --arg issue "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/issues/$issue" \
+              --arg marker "DESIGN ACCEPTED $GITHUB_SHA v$VERSION versionCode=$VERSION_CODE signerSHA256=${EXPECTED_CERT,,}" \
+              '.issue_url == $issue
+               and ((.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))
+                    or (.user.type == "Bot" and .performed_via_github_app != null))
+               and (.body | split("\n") | map(rtrimstr("\r")) | index($marker) != null)' >/dev/null
+          verify_private_main
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false
