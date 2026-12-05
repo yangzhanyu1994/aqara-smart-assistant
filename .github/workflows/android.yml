@@ -23,6 +23,8 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+      - name: Check AndroidManifest permissions
+        run: python3 scripts/check-android-manifest-permissions.py
       - name: Run JVM unit tests
         run: ./gradlew --no-daemon :core:host:test :core:mcp:test :core:llm:test :core:voice:test :core:skills:test :app:testDebugUnitTest --stacktrace
       - name: Upload JVM test results
