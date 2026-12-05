@@ -7,8 +7,8 @@ import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
-import java.net.URL
 import java.security.MessageDigest
+import kotlin.coroutines.cancellation.CancellationException
 
 sealed interface UpdateCheckResult {
     data object Unavailable : UpdateCheckResult
@@ -20,19 +20,17 @@ sealed interface ApkDownloadResult {
     data class Ready(val file: File, val manifest: AppUpdateManifest) : ApkDownloadResult
     data object HashMismatch : ApkDownloadResult
     data object NetworkError : ApkDownloadResult
+    data object Cancelled : ApkDownloadResult
 }
+
+data class ApkDownloadProgress(val bytesRead: Long, val totalBytes: Long?)
 
 class AppUpdateChecker(private val context: Context) {
 
     suspend fun fetchManifest(manifestUrl: String): AppUpdateManifest? = withContext(Dispatchers.IO) {
         if (manifestUrl.isBlank() || !manifestUrl.startsWith("https://")) return@withContext null
         try {
-            val connection = (URL(manifestUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 12_000
-                readTimeout = 20_000
-                instanceFollowRedirects = false
-                requestMethod = "GET"
-            }
+            val connection = UpdateHttpRedirect.openGetFollowingRedirects(manifestUrl)
             try {
                 if (connection.responseCode !in 200..299) return@withContext null
                 connection.inputStream.bufferedReader().use { reader ->
@@ -56,26 +54,35 @@ class AppUpdateChecker(private val context: Context) {
             }
         }
 
-    suspend fun downloadAndVerify(manifest: AppUpdateManifest): ApkDownloadResult = withContext(Dispatchers.IO) {
+    suspend fun downloadAndVerify(
+        manifest: AppUpdateManifest,
+        onProgress: (ApkDownloadProgress) -> Unit = {},
+        isCancelled: () -> Boolean = { false },
+    ): ApkDownloadResult = withContext(Dispatchers.IO) {
         val target = File(context.cacheDir, "update-${manifest.versionCode}.apk")
         try {
-            val connection = (URL(manifest.apkUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 20_000
-                readTimeout = 300_000
-                instanceFollowRedirects = false
-                requestMethod = "GET"
-            }
+            val connection = UpdateHttpRedirect.openGetFollowingRedirects(manifest.apkUrl)
             try {
                 if (connection.responseCode !in 200..299) return@withContext ApkDownloadResult.NetworkError
+                val totalHeader = connection.contentLengthLong
+                val totalBytes = totalHeader.takeIf { it > 0L }
                 val digest = MessageDigest.getInstance("SHA-256")
+                var bytesRead = 0L
+                onProgress(ApkDownloadProgress(0L, totalBytes))
                 BufferedInputStream(connection.inputStream).use { input ->
                     FileOutputStream(target).use { output ->
                         val buffer = ByteArray(16_384)
                         while (true) {
+                            if (isCancelled()) {
+                                target.delete()
+                                return@withContext ApkDownloadResult.Cancelled
+                            }
                             val read = input.read(buffer)
                             if (read <= 0) break
                             digest.update(buffer, 0, read)
                             output.write(buffer, 0, read)
+                            bytesRead += read
+                            onProgress(ApkDownloadProgress(bytesRead, totalBytes))
                         }
                     }
                 }
@@ -88,6 +95,9 @@ class AppUpdateChecker(private val context: Context) {
             } finally {
                 connection.disconnect()
             }
+        } catch (e: CancellationException) {
+            target.delete()
+            throw e
         } catch (_: Exception) {
             target.delete()
             ApkDownloadResult.NetworkError

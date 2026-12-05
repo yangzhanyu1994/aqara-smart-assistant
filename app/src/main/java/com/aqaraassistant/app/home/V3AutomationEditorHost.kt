@@ -64,6 +64,8 @@ private enum class TriggerCategory { Device, Time, Bluetooth, Wifi, Location }
 private enum class StateCategory { Device, TimeWindow, Wifi, Bluetooth, Location }
 private enum class ActionCategory { Device, Scene, Notify, Delay, Speak }
 
+data class AutomationSceneOption(val id: String, val label: String)
+
 data class AutomationEditorCallbacks(
     val onClose: () -> Unit,
     val onSave: (AutomationEditorDraft) -> Unit,
@@ -782,8 +784,8 @@ private fun SceneActionConfig(scenes: List<AutomationSceneOption>, highContrast:
         Column(Modifier.padding(20.dp).verticalScroll(rememberScrollState())) {
             scenes.forEach { sc ->
                 TextButton(onClick = {
-                    onDone(ManualAutomationForm.ActionLine(type = ManualAutomationForm.ActionType.SCENE, sceneId = sc.id, sceneName = sc.name))
-                }) { Text(sc.name) }
+                    onDone(ManualAutomationForm.ActionLine(type = ManualAutomationForm.ActionType.SCENE, sceneId = sc.id, sceneName = sc.label))
+                }) { Text(sc.label) }
             }
         }
     }

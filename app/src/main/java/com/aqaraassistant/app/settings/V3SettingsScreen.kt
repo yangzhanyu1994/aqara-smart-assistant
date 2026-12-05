@@ -169,6 +169,7 @@ fun V3SettingsScreen(
     onSetActiveTextModel: (String) -> Unit,
     onTestTextModel: (String) -> Unit,
     onCheckForUpdate: () -> Unit,
+    onInstallPendingUpdate: () -> Unit = {},
     onToggleAutoUpdate: (Boolean) -> Unit,
     onSetUpdateManifestUrl: (String) -> Unit,
     onSelectAppLanguage: (AppLanguagePreference) -> Unit,
@@ -736,6 +737,23 @@ fun V3SettingsScreen(
                                         uiState.versionCode,
                                     ),
                                 )
+                                uiState.pendingUpdate?.takeIf {
+                                    com.aqaraassistant.app.update.UpdateAvailability.hasNewerVersion(
+                                        it,
+                                        uiState.versionCode,
+                                    )
+                                }?.let { manifest ->
+                                    SettingRow(
+                                        stringResource(R.string.update_settings_discovered, manifest.version),
+                                        "",
+                                        onClick = onInstallPendingUpdate,
+                                    )
+                                    SettingRow(
+                                        stringResource(R.string.update_install_now),
+                                        "",
+                                        onClick = onInstallPendingUpdate,
+                                    )
+                                }
                                 SettingRow(stringResource(R.string.about_check_update), uiState.updateMessage.orEmpty()) {
                                     onCheckForUpdate()
                                 }

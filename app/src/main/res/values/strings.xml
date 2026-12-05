@@ -80,6 +80,18 @@
     <string name="update_banner_available">有新版本可用 v%1$s</string>
     <string name="update_banner_later">稍后</string>
     <string name="update_banner_action">去更新</string>
+    <string name="update_install_now">立即更新</string>
+    <string name="update_download_cancel">取消下载</string>
+    <string name="update_download_cancelled">已取消下载。</string>
+    <string name="update_download_failed_title">更新失败</string>
+    <string name="update_download_progress_fmt">下载进度：%1$s</string>
+    <string name="update_download_progress_indeterminate">正在获取文件大小…</string>
+    <string name="update_open_browser">用浏览器下载</string>
+    <string name="update_retry">重试</string>
+    <string name="update_install_permission_title">需要安装权限</string>
+    <string name="update_install_permission_body">请在系统设置中允许本应用「安装未知应用」，返回后将自动继续安装已下载的安装包。</string>
+    <string name="update_go_settings">去设置</string>
+    <string name="update_settings_discovered">发现新版本 %1$s</string>
 
     <string name="locale_title">应用语言</string>
     <string name="locale_system">跟随系统</string>

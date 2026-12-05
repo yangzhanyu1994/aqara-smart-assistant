@@ -15,22 +15,23 @@
 
 ## 当前状态
 
-Android 优先的智能家居 AI Host v1.0.4。Kotlin + Jetpack Compose，minSdk 33。
+Android 优先的智能家居 AI Host v1.0.5。Kotlin + Jetpack Compose，minSdk 33。
 
 - [架构](docs/ARCHITECTURE.md)
 - [构建](docs/BUILD.md)
+- [v1.0.5 发行说明](RELEASE_NOTES_v1.0.5.md)
 - [v1.0.4 发行说明](RELEASE_NOTES_v1.0.4.md)
 - [v1.0.3 发行说明](RELEASE_NOTES_v1.0.3.md)
 - [v1.0.2 发行说明](RELEASE_NOTES_v1.0.2.md)
 
-## 必读（v1.0.4 验证记录）
+## 必读（v1.0.5 验证记录）
 
 | 项 | 内容 |
 | --- | --- |
 | 日期（UTC+8） | 2026-12-05 |
 | 更新人 | Grok Build 云端代理 |
 | 测试结果 | 本地/云端：`:app:assembleDebug`、`:app:lintRelease`、`:app:testDebugUnitTest` |
-| 来源 | 老板需求 v1.0.4（米家式全屏自动化编辑器、列表开关、执行一次、v1.0.3 规则运行时复用） |
+| 来源 | 老板反馈应用内更新点不了；关于页升级入口；统一更新状态机与 GitHub 重定向 |
 | 真机 | **未真机验证**（代理环境无真机/无模拟器截图 artifact） |
 
 ## 应用内更新清单（公开 HTTPS）
@@ -51,9 +52,6 @@ Android 优先的智能家居 AI Host v1.0.4。Kotlin + Jetpack Compose，minSdk
 }
 ```
 
-**网络说明**：GitHub `raw` 与 Releases 下载在中国大陆无代理时可能超时或失败。应用对**清单拉取失败**静默处理（不弹横幅）；**安装包下载失败**会在「关于」提示可重试，不会崩溃。若需更稳的交付，可将同格式 JSON 与 APK 放到 OSS/COS/R2 等公网 HTTPS，并在应用中改填该 URL。
+## 开源许可
 
-## 国际化
-
-主界面（家 / AI 聊天与通话 / 悬浮窗 / 我的设置与权限提示）支持 **简体中文** 与 **English**（`values` / `values-en`）。助手对话与 MCP 结果、部分设置子文案、设备名称仍为中文，后续可继续抽取。
-
+见 [LICENSE](LICENSE)。
