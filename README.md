@@ -28,7 +28,7 @@ Android 优先的智能家居 AI Host v1.0.2。Kotlin + Jetpack Compose，minSdk
 | 日期（UTC+8） | 2026-12-05 |
 | 更新人 | Grok Build 云端代理 |
 | 测试结果 | 云端 Android CI：`core:*` 与 `app:testDebugUnitTest`、`assembleDebug`；`scripts/verify-v3-android.py` 可跑部分 |
-| 来源 | 老板需求 2026-12-05（自动化 + 枢纽页重组 + 语音自动结束） |
+| 来源 | 老板需求 2026-12-05（自动化 + 枢纽 + 语音自动结束 + 主动智能） |
 | 真机 | **未真机验证**（代理环境无真机） |
 
 ## 应用内更新清单（公开 HTTPS）

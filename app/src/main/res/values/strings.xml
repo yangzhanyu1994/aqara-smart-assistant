@@ -91,6 +91,21 @@
     <string name="voice_listen_idle_timeout_title">聆听空闲自动结束</string>
     <string name="voice_listen_idle_timeout_summary">%1$d 秒无有效语音输入则挂断/关闭 · 点击切换</string>
 
+    <string name="proactive_channel_name">主动智能</string>
+    <string name="proactive_home_title">主动智能建议</string>
+    <string name="proactive_confidence_label">习惯置信度约 %1$d%%</string>
+    <string name="proactive_action_execute">执行</string>
+    <string name="proactive_action_ignore">忽略</string>
+    <string name="proactive_action_never">不再推荐</string>
+    <string name="proactive_action_to_automation">转为自动化</string>
+    <string name="proactive_settings_title">主动智能</string>
+    <string name="proactive_settings_toggle">主动智能总开关</string>
+    <string name="proactive_settings_enabled_summary">已开启 · 基于本机习惯推荐</string>
+    <string name="proactive_settings_disabled_summary">已关闭</string>
+    <string name="proactive_settings_limits_summary">每日最多推送 %1$d 次 · 免打扰 %2$d:00–%3$d:00</string>
+    <string name="proactive_settings_clear_history">清空历史操作</string>
+    <string name="proactive_settings_clear_history_hint">删除本机操作日志与推荐反馈权重</string>
+
     <string name="credential_not_configured">未配置</string>
     <string name="credential_saved">已保存到本机 · 未验证</string>
     <string name="credential_verified">已验证</string>

@@ -128,6 +128,8 @@ data class V3SettingsUiState(
     val memoryTriples: List<MemoryGraphTriple> = emptyList(),
     val manualExecutionEntries: List<LocalExecutionEntry> = emptyList(),
     val amapWebKeyConfigured: Boolean = false,
+    val proactivePrefs: com.aqaraassistant.app.proactive.ProactiveIntelligencePrefs =
+        com.aqaraassistant.app.proactive.ProactiveIntelligencePrefs(),
 )
 
 private enum class SettingsTab(val label: String, val semanticsLabel: String) {
@@ -181,6 +183,8 @@ fun V3SettingsScreen(
     onToggleAutoSpeak: (Boolean) -> Unit = {},
     onToggleAllowInterrupt: (Boolean) -> Unit = {},
     onCycleListenIdleTimeout: () -> Unit = {},
+    onToggleProactiveIntelligence: (Boolean) -> Unit = {},
+    onClearProactiveHistory: () -> Unit = {},
     onSelectThemeMode: (ThemePreference) -> Unit = {},
     onAddMemoryTriple: (String, String, String, String, String) -> Unit = { _, _, _, _, _ -> },
     onUpdateMemoryTriple: (String, String, String, String, String, String) -> Unit = { _, _, _, _, _, _ -> },
@@ -577,6 +581,41 @@ fun V3SettingsScreen(
                         }
 
                         SettingsTab.Other -> {
+                            CollapsibleSettingsSection(
+                                sectionKey = "proactive",
+                                title = stringResource(R.string.proactive_settings_title),
+                                summary = if (uiState.proactivePrefs.enabled) {
+                                    stringResource(R.string.proactive_settings_enabled_summary)
+                                } else {
+                                    stringResource(R.string.proactive_settings_disabled_summary)
+                                },
+                                ready = uiState.proactivePrefs.enabled,
+                                state = fold,
+                            ) {
+                                SettingRow(
+                                    stringResource(R.string.proactive_settings_toggle),
+                                    if (uiState.proactivePrefs.enabled) {
+                                        stringResource(R.string.settings_status_configured)
+                                    } else {
+                                        stringResource(R.string.settings_status_not_configured)
+                                    },
+                                ) { onToggleProactiveIntelligence(!uiState.proactivePrefs.enabled) }
+                                SettingText(
+                                    stringResource(
+                                        R.string.proactive_settings_limits_summary,
+                                        uiState.proactivePrefs.dailyPushLimit,
+                                        uiState.proactivePrefs.dndStartHour,
+                                        uiState.proactivePrefs.dndEndHour,
+                                    ),
+                                    12,
+                                    18,
+                                    color = palette.secondaryText,
+                                )
+                                SettingAction(
+                                    stringResource(R.string.proactive_settings_clear_history),
+                                    stringResource(R.string.proactive_settings_clear_history_hint),
+                                ) { onClearProactiveHistory() }
+                            }
                             SectionHeader("主题与外观", ready = true)
                             SettingRow("磨砂玻璃主题", "${uiState.voicePrefs.themeMode.label} · 点击切换") {
                                 val modes = ThemePreference.entries

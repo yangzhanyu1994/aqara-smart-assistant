@@ -63,6 +63,7 @@ object AutomationScheduler {
         if (!AutomationEvaluator.constraintsMet(rule, now)) return
         if (!AutomationEvaluator.canFireAfterCooldown(rule)) return
         AutomationTriggerCoordinator.requestFire(context, rule.id)
+        com.aqaraassistant.app.proactive.runtime.ProactiveRuntimeHooks.evaluateHabitWindow(context)
         rescheduleAll(context)
     }
 

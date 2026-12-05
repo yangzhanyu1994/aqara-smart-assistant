@@ -22,5 +22,13 @@ class AutomationBluetoothReceiver : BroadcastReceiver() {
         }.forEach { rule ->
             AutomationTriggerCoordinator.requestFire(context, rule.id)
         }
+        if (onConnect) {
+            com.aqaraassistant.app.proactive.runtime.ProactiveTriggerBridge.onTrigger(
+                context,
+                com.aqaraassistant.app.proactive.ProactiveTriggerKind.BLUETOOTH_CONNECTED,
+                bluetoothAddress = address,
+                bluetoothName = device?.name,
+            )
+        }
     }
 }

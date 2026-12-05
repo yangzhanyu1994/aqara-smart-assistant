@@ -86,6 +86,7 @@ import com.aqaraassistant.designsystem.V3Orb
 import com.aqaraassistant.designsystem.V3OrbExpression
 import com.aqaraassistant.designsystem.V3OrbMode
 import androidx.compose.ui.res.stringResource
+import com.aqaraassistant.app.proactive.ProactiveRecommendationCard
 
 data class V3HomeUiState(
     val greeting: String = "你好",
@@ -169,6 +170,11 @@ fun V3HomeScreen(
     onReorderDevices: ((List<String>) -> Unit)? = null,
     homeLocation: HomeLocationChip = HomeLocationChip.Locating,
     onHomeLocationClick: () -> Unit = {},
+    proactiveCards: List<ProactiveRecommendationCard> = emptyList(),
+    onProactiveExecute: (String) -> Unit = {},
+    onProactiveIgnore: (String) -> Unit = {},
+    onProactiveNever: (String) -> Unit = {},
+    onProactiveToAutomation: (String) -> Unit = {},
 ) {
     val palette = LocalV3Glass.current
     val home = uiState.home
@@ -227,6 +233,17 @@ fun V3HomeScreen(
                     home.onlineDeviceCount?.let { "${home.name} · ${it} 台设备在线" } ?: home.name
                 }
                 V3Text(subtitle, 13, 18, color = palette.secondaryText)
+                if (proactiveCards.isNotEmpty()) {
+                    Spacer(Modifier.height(14.dp))
+                    ProactiveSuggestionsSection(
+                        cards = proactiveCards,
+                        highContrast = highContrast,
+                        onExecute = onProactiveExecute,
+                        onIgnore = onProactiveIgnore,
+                        onNever = onProactiveNever,
+                        onToAutomation = onProactiveToAutomation,
+                    )
+                }
                 Spacer(Modifier.height(16.dp))
                 RoomSelector(
                     if (home == null) emptyList() else listOf(V3HomeRoom("", "全部设备")) + home.rooms,
@@ -726,6 +743,57 @@ private fun GeminiVoiceInputBar(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun ProactiveSuggestionsSection(
+    cards: List<ProactiveRecommendationCard>,
+    highContrast: Boolean,
+    onExecute: (String) -> Unit,
+    onIgnore: (String) -> Unit,
+    onNever: (String) -> Unit,
+    onToAutomation: (String) -> Unit,
+) {
+    val palette = LocalV3Glass.current
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        V3Text(stringResource(R.string.proactive_home_title), 16, 22)
+        cards.take(3).forEach { card ->
+            Column(
+                Modifier.fillMaxWidth().homeGlass(20.dp, highContrast).padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                V3Text(card.title, 15, 20)
+                V3Text(card.body, 12, 18, color = palette.secondaryText, maxLines = 4)
+                V3Text(
+                    stringResource(R.string.proactive_confidence_label, card.confidencePercent),
+                    11,
+                    14,
+                    color = palette.secondaryText,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ProactiveChip(stringResource(R.string.proactive_action_execute), highContrast) { onExecute(card.id) }
+                    ProactiveChip(stringResource(R.string.proactive_action_ignore), highContrast) { onIgnore(card.id) }
+                    ProactiveChip(stringResource(R.string.proactive_action_never), highContrast) { onNever(card.id) }
+                }
+                ProactiveChip(stringResource(R.string.proactive_action_to_automation), highContrast) {
+                    onToAutomation(card.id)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProactiveChip(label: String, highContrast: Boolean, onClick: () -> Unit) {
+    val palette = LocalV3Glass.current
+    Box(
+        Modifier.clip(RoundedCornerShape(12.dp))
+            .background(if (highContrast) palette.chipSelectedFill else palette.chipFill)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+    ) {
+        V3Text(label, 12, 16, color = palette.onGlass, maxLines = 1)
     }
 }
 

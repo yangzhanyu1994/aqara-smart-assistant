@@ -47,4 +47,5 @@
     </intent-filter>
 </receiver>
 <receiver android:name=".automation.runtime.AutomationAlarmReceiver" android:exported="false"/>
+<receiver android:name=".proactive.runtime.ProactiveActionReceiver" android:exported="false"/>
 </application></manifest>

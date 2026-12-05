@@ -45,7 +45,11 @@ import androidx.lifecycle.viewModelScope
 import coil.ImageLoader
 import coil.compose.rememberAsyncImagePainter
 import coil.decode.SvgDecoder
+import com.aqaraassistant.app.automation.AutomationAction
 import com.aqaraassistant.app.automation.AutomationActionKind
+import com.aqaraassistant.app.automation.AutomationDeviceAction
+import com.aqaraassistant.app.automation.AutomationTimeTrigger
+import com.aqaraassistant.app.automation.AutomationTrigger
 import com.aqaraassistant.app.automation.AiSceneAiCodegen
 import com.aqaraassistant.app.automation.AiSceneDraft
 import com.aqaraassistant.app.automation.AutomationAiCodegen
@@ -140,6 +144,8 @@ import com.aqaraassistant.voice.VoiceResolver
 import com.aqaraassistant.voice.VoiceState
 import com.aqaraassistant.app.voice.VoiceDismissMatcher
 import com.aqaraassistant.app.voice.VoiceSpeechActivity
+import com.aqaraassistant.app.proactive.toCard
+import com.aqaraassistant.app.proactive.runtime.ProactiveRuntimeHooks
 import host.LocalExecutionAttempt
 import host.LocalExecutionHistory
 import kotlinx.coroutines.CancellationException
@@ -199,6 +205,8 @@ data class V3LocalHomeState(
     val voiceStt: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val voiceTts: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val voicePrefs: VoicePreferences = VoicePreferences(),
+    val proactivePrefs: com.aqaraassistant.app.proactive.ProactiveIntelligencePrefs =
+        com.aqaraassistant.app.proactive.ProactiveIntelligencePrefs(),
     val voiceTestHint: String? = null,
     val hiddenDevices: List<HiddenDeviceRecord> = emptyList(),
     val connectionHint: String? = null,
@@ -228,6 +236,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private val localAutomationStore = AutomationRuleStore(application)
     private val localAutomationsMutable = MutableStateFlow(localAutomationStore.rules())
     internal val localAutomations = localAutomationsMutable.asStateFlow()
+    private val operationLogStore = com.aqaraassistant.app.proactive.OperationLogStore(application)
+    private val proactiveStateStore = com.aqaraassistant.app.proactive.ProactiveStateStore(application)
+    private val proactiveCardsMutable = MutableStateFlow<List<com.aqaraassistant.app.proactive.ProactiveRecommendationCard>>(emptyList())
+    internal val proactiveCards = proactiveCardsMutable.asStateFlow()
     private val phoneAutoDraftMutable = MutableStateFlow<AutomationAiDraft?>(null)
     internal val phoneAutoDraft = phoneAutoDraftMutable.asStateFlow()
     private val sensorAutoDraftMutable = MutableStateFlow<AutomationAiDraft?>(null)
@@ -254,6 +266,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private val mutable = MutableStateFlow(
         V3LocalHomeState(
             voicePrefs = prefs.voicePreferences(),
+            proactivePrefs = prefs.proactiveIntelligencePrefs(),
             hiddenDevices = prefs.hiddenDevices(),
         ),
     )
@@ -1464,10 +1477,20 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             val epId = resolveEndpointId(controller, binding) ?: return "未匹配到设备端点"
             attempt = LocalExecutionAttempt.DELIVERY_UNKNOWN
             val updated = controller.setPower(epId, desired)
-            return if (updated != null) {
+            return             if (updated != null) {
                 attempt = LocalExecutionAttempt.READBACK_VERIFIED
                 deviceStatusesByKey[binding.key] = updated
                 rebuildHomeFromSnapshot()
+                if (prefs.proactiveIntelligencePrefs().enabled) {
+                    com.aqaraassistant.app.proactive.ProactiveOperationLogger.logDeviceControl(
+                        getApplication(),
+                        AiSceneAction(
+                            deviceQuery = binding.deviceName,
+                            roomName = binding.roomName,
+                            power = if (desired == AqaraPower.ON) "on" else "off",
+                        ),
+                    )
+                }
                 if (desired == AqaraPower.ON) "已开启" else "已关闭"
             } else {
                 controller.readStatus(epId)?.let { actual ->
@@ -1980,6 +2003,111 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         memoryTriplesMutable.value = memoryGraph.clearAll()
     }
 
+    private fun refreshProactiveCards() {
+        proactiveCardsMutable.value = proactiveStateStore.activeRecommendations()
+            .map { it.toCard() }
+    }
+
+    fun setProactiveIntelligenceEnabled(enabled: Boolean) {
+        val updated = prefs.updateProactiveIntelligencePrefs { it.copy(enabled = enabled) }
+        mutable.update { it.copy(proactivePrefs = updated) }
+        if (!enabled) {
+            proactiveStateStore.saveActiveRecommendations(emptyList())
+            refreshProactiveCards()
+        }
+    }
+
+    fun clearProactiveOperationHistory() {
+        operationLogStore.clearAll()
+        proactiveStateStore.clearFeedback()
+        proactiveStateStore.saveActiveRecommendations(emptyList())
+        refreshProactiveCards()
+    }
+
+    fun ignoreProactiveRecommendation(recId: String) {
+        val rec = proactiveStateStore.activeRecommendations().firstOrNull { it.id == recId } ?: return
+        proactiveStateStore.recordIgnore(rec.patternKey)
+        proactiveStateStore.saveActiveRecommendations(
+            proactiveStateStore.activeRecommendations().filterNot { it.id == recId },
+        )
+        refreshProactiveCards()
+        com.aqaraassistant.app.proactive.runtime.ProactiveNotificationHelper.cancel(getApplication(), recId)
+    }
+
+    fun blockProactiveRecommendation(recId: String) {
+        val rec = proactiveStateStore.activeRecommendations().firstOrNull { it.id == recId } ?: return
+        proactiveStateStore.blockPattern(rec.patternKey)
+        proactiveStateStore.saveActiveRecommendations(
+            proactiveStateStore.activeRecommendations().filterNot { it.id == recId },
+        )
+        refreshProactiveCards()
+        com.aqaraassistant.app.proactive.runtime.ProactiveNotificationHelper.cancel(getApplication(), recId)
+    }
+
+    fun executeProactiveRecommendation(recId: String) {
+        viewModelScope.launch {
+            val rec = proactiveStateStore.activeRecommendations().firstOrNull { it.id == recId } ?: return@launch
+            when (rec.action.kind) {
+                com.aqaraassistant.app.proactive.ProactiveOperationKind.DEVICE_CONTROL -> {
+                    val act = rec.action.deviceAction ?: return@launch
+                    executeAiActions(listOf(act))
+                }
+                com.aqaraassistant.app.proactive.ProactiveOperationKind.RUN_SCENE -> {
+                    val scene = syncedScenes.firstOrNull {
+                        it.name.equals(rec.action.sceneName, true) ||
+                            rec.action.sceneId != null && it.name == rec.action.sceneId
+                    }
+                    if (scene != null) runSceneInternal(scene)
+                }
+            }
+            ignoreProactiveRecommendation(recId)
+        }
+    }
+
+    fun convertProactiveToAutomation(recId: String) {
+        val rec = proactiveStateStore.activeRecommendations().firstOrNull { it.id == recId } ?: return
+        val timeTrigger = AutomationTimeTrigger(
+            hour = rec.typicalHour,
+            minute = rec.typicalMinute,
+            weekdays = rec.weekdays,
+        )
+        val actions = when (rec.action.kind) {
+            com.aqaraassistant.app.proactive.ProactiveOperationKind.DEVICE_CONTROL -> {
+                val dev = rec.action.deviceAction ?: return
+                listOf(
+                    AutomationAction(
+                        kind = AutomationActionKind.DEVICE_CONTROL,
+                        device = AutomationDeviceAction(
+                            deviceQuery = dev.deviceQuery,
+                            roomName = dev.roomName,
+                            power = dev.power,
+                            brightness = dev.brightness,
+                            colorTempKelvin = dev.colorTempKelvin,
+                            color = dev.color,
+                        ),
+                    ),
+                )
+            }
+            com.aqaraassistant.app.proactive.ProactiveOperationKind.RUN_SCENE -> listOf(
+                AutomationAction(
+                    kind = AutomationActionKind.RUN_SCENE,
+                    sceneId = rec.action.sceneId,
+                    sceneName = rec.action.sceneName,
+                ),
+            )
+        }
+        val rule = LocalAutomationRule(
+            name = "主动智能：${rec.title.take(24)}",
+            trigger = AutomationTrigger(kind = AutomationTriggerKind.TIME, time = timeTrigger),
+            actions = actions,
+        )
+        val merged = localAutomationStore.rules() + rule
+        localAutomationStore.saveRules(merged)
+        localAutomationsMutable.value = merged
+        com.aqaraassistant.app.automation.runtime.AutomationBootstrap.sync(getApplication())
+        ignoreProactiveRecommendation(recId)
+    }
+
     // --- Voice Preferences & TTS Test ---
     fun selectVoiceSpeaker(speakerId: String) {
         val updated = prefs.updateVoicePreferences { it.copy(speakerId = speakerId) }
@@ -2084,6 +2212,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             }
         }
         AutomationBootstrap.sync(application)
+        ProactiveRuntimeHooks.homeCardCallback = { proactiveCardsMutable.value = it }
+        refreshProactiveCards()
         reloadAmapKeyStatus()
         refreshHomeLocation()
 
@@ -2560,7 +2690,15 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         val credentials = McpCredentialProvider { id -> if (id == AqaraMcp.serverId) stored.value else null }
         val catalog = AqaraHomeCatalog(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
         return try {
-            catalog.runScene(scene)
+            val ok = catalog.runScene(scene)
+            if (ok && prefs.proactiveIntelligencePrefs().enabled) {
+                com.aqaraassistant.app.proactive.ProactiveOperationLogger.logSceneRun(
+                    getApplication(),
+                    scene.name,
+                    scene.name,
+                )
+            }
+            ok
         } finally {
             withContext(NonCancellable) { catalog.close() }
         }
@@ -2923,6 +3061,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_LAUNCH_ASSIST_VOICE = "aqara.launch_assist_voice"
+        const val EXTRA_PROACTIVE_EXECUTE_ID = "aqara.proactive_execute_id"
     }
 
     override fun onResume() {
@@ -2932,6 +3071,7 @@ class MainActivity : ComponentActivity() {
         model.maybeAutoRefreshStatuses()
         model.refreshHomeLocation()
         model.reloadAmapKeyStatus()
+        com.aqaraassistant.app.proactive.runtime.ProactiveRuntimeHooks.evaluateHabitWindow(this)
     }
 
     override fun onPause() {
@@ -2941,9 +3081,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         if (intent.getBooleanExtra(EXTRA_LAUNCH_ASSIST_VOICE, false)) {
             assistVoiceLaunchCounter++
         }
+        intent.getStringExtra(EXTRA_PROACTIVE_EXECUTE_ID)?.let { model.executeProactiveRecommendation(it) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -2951,6 +3093,7 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(EXTRA_LAUNCH_ASSIST_VOICE, false) == true) {
             assistVoiceLaunchCounter++
         }
+        intent?.getStringExtra(EXTRA_PROACTIVE_EXECUTE_ID)?.let { model.executeProactiveRecommendation(it) }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -3008,6 +3151,7 @@ class MainActivity : ComponentActivity() {
                 val aiAutomations by model.aiAutomations.collectAsState()
                 val aiSceneFeedback by model.aiSceneFeedback.collectAsState()
                 val memoryTriples by model.memoryTriples.collectAsState()
+                val proactiveRecs by model.proactiveCards.collectAsState()
                 val homeBarActive by model.homeBarActive.collectAsState()
                 val homeBarStatus by model.homeBarStatus.collectAsState()
                 val homeBarTranscript by model.homeBarTranscript.collectAsState()
@@ -3192,6 +3336,7 @@ class MainActivity : ComponentActivity() {
                             aqaraHomeChoices = screen.aqaraHomeChoices,
                             manualExecutionEntries = history.entries,
                             amapWebKeyConfigured = screen.amapWebKeyConfigured,
+                            proactivePrefs = screen.proactivePrefs,
                         ),
                         onSelectDestination = navigate,
                         onSaveAqara = model::saveAqara,
@@ -3221,6 +3366,8 @@ class MainActivity : ComponentActivity() {
                         onToggleAutoSpeak = model::setAutoSpeak,
                         onToggleAllowInterrupt = model::setAllowInterrupt,
                         onCycleListenIdleTimeout = model::cycleListenIdleTimeoutSeconds,
+                        onToggleProactiveIntelligence = model::setProactiveIntelligenceEnabled,
+                        onClearProactiveHistory = model::clearProactiveOperationHistory,
                         onSelectThemeMode = model::setThemeMode,
                         onAddMemoryTriple = model::addMemoryTriple,
                         onUpdateMemoryTriple = model::updateMemoryTriple,
@@ -3384,6 +3531,11 @@ class MainActivity : ComponentActivity() {
                             destination = V3Destination.Profile
                         },
                         onReorderDevices = model::reorderDevices,
+                        proactiveCards = proactiveRecs,
+                        onProactiveExecute = model::executeProactiveRecommendation,
+                        onProactiveIgnore = model::ignoreProactiveRecommendation,
+                        onProactiveNever = model::blockProactiveRecommendation,
+                        onProactiveToAutomation = model::convertProactiveToAutomation,
                     )
                 }
                 screen.pendingUpdate?.let { manifest ->

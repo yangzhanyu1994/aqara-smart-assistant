@@ -65,6 +65,12 @@ object AutomationGeofenceMonitor : LocationListener {
             lastInsideByRule[rule.id] = inside
             if (AutomationEvaluator.geofenceTriggered(g, location.latitude, location.longitude, was)) {
                 AutomationTriggerCoordinator.requestFire(context, rule.id)
+                if (g.onEnter && inside) {
+                    com.aqaraassistant.app.proactive.runtime.ProactiveTriggerBridge.onTrigger(
+                        context,
+                        com.aqaraassistant.app.proactive.ProactiveTriggerKind.GEOFENCE_ENTER,
+                    )
+                }
             }
         }
     }

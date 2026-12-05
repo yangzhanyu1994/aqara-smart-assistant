@@ -3,6 +3,7 @@ package com.aqaraassistant.app.storage
 import android.content.Context
 import android.content.SharedPreferences
 import com.aqaraassistant.app.model.TextModelProfile
+import com.aqaraassistant.app.proactive.ProactiveIntelligencePrefs
 import com.aqaraassistant.app.permissions.AppPermissionKind
 
 data class VoiceSpeakerOption(val id: String, val label: String)
@@ -107,6 +108,33 @@ class LocalPreferencesStore(context: Context) {
             ?: ThemePreference.System,
     )
 
+    fun proactiveIntelligencePrefs(): ProactiveIntelligencePrefs = ProactiveIntelligencePrefs(
+        enabled = prefs.getBoolean(KEY_PROACTIVE_ENABLED, true),
+        dailyPushLimit = prefs.getInt(KEY_PROACTIVE_DAILY_LIMIT, ProactiveIntelligencePrefs.DEFAULT_DAILY_PUSH_LIMIT)
+            .coerceIn(1, 20),
+        dndStartHour = prefs.getInt(KEY_PROACTIVE_DND_START, 22).coerceIn(0, 23),
+        dndEndHour = prefs.getInt(KEY_PROACTIVE_DND_END, 8).coerceIn(0, 23),
+        minPatternCount = prefs.getInt(KEY_PROACTIVE_MIN_COUNT, ProactiveIntelligencePrefs.DEFAULT_MIN_PATTERN_COUNT)
+            .coerceIn(2, 12),
+        minConfidence = prefs.getFloat(KEY_PROACTIVE_MIN_CONF, ProactiveIntelligencePrefs.DEFAULT_MIN_CONFIDENCE)
+            .coerceIn(0.2f, 1f),
+    )
+
+    fun updateProactiveIntelligencePrefs(
+        transform: (ProactiveIntelligencePrefs) -> ProactiveIntelligencePrefs,
+    ): ProactiveIntelligencePrefs {
+        val updated = transform(proactiveIntelligencePrefs())
+        prefs.edit()
+            .putBoolean(KEY_PROACTIVE_ENABLED, updated.enabled)
+            .putInt(KEY_PROACTIVE_DAILY_LIMIT, updated.dailyPushLimit)
+            .putInt(KEY_PROACTIVE_DND_START, updated.dndStartHour)
+            .putInt(KEY_PROACTIVE_DND_END, updated.dndEndHour)
+            .putInt(KEY_PROACTIVE_MIN_COUNT, updated.minPatternCount)
+            .putFloat(KEY_PROACTIVE_MIN_CONF, updated.minConfidence)
+            .apply()
+        return updated
+    }
+
     fun updateVoicePreferences(transform: (VoicePreferences) -> VoicePreferences): VoicePreferences {
         val updated = transform(voicePreferences())
         prefs.edit()
@@ -198,6 +226,12 @@ class LocalPreferencesStore(context: Context) {
         const val KEY_AUTO_SPEAK = "voice_auto_speak"
         const val KEY_ALLOW_INTERRUPT = "voice_allow_interrupt"
         const val KEY_LISTEN_IDLE_TIMEOUT_SEC = "voice_listen_idle_timeout_sec"
+        const val KEY_PROACTIVE_ENABLED = "proactive_enabled"
+        const val KEY_PROACTIVE_DAILY_LIMIT = "proactive_daily_limit"
+        const val KEY_PROACTIVE_DND_START = "proactive_dnd_start"
+        const val KEY_PROACTIVE_DND_END = "proactive_dnd_end"
+        const val KEY_PROACTIVE_MIN_COUNT = "proactive_min_pattern_count"
+        const val KEY_PROACTIVE_MIN_CONF = "proactive_min_confidence"
         const val KEY_THEME_MODE = "ui_theme_mode"
         const val KEY_DEVICE_ORDER = "home_device_order"
         const val KEY_TEXT_MODEL_PROFILES = "text_model_profiles_json"

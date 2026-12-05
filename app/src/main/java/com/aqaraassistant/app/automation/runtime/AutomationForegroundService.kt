@@ -38,6 +38,8 @@ class AutomationForegroundService : Service() {
             sensorLoopJob = scope.launch(Dispatchers.IO) {
                 while (isActive) {
                     SensorPollLogic.runOnce(this@AutomationForegroundService)
+                    com.aqaraassistant.app.proactive.runtime.ProactiveRuntimeHooks
+                        .evaluateHabitWindow(this@AutomationForegroundService)
                     delay(intervalSec.coerceIn(30, 600) * 1000L)
                 }
             }

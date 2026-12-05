@@ -59,6 +59,12 @@ object AutomationWifiMonitor {
                 AutomationTriggerCoordinator.requestFire(context, rule.id)
             }
         }
+        if (connected) {
+            com.aqaraassistant.app.proactive.runtime.ProactiveTriggerBridge.onTrigger(
+                context,
+                com.aqaraassistant.app.proactive.ProactiveTriggerKind.WIFI_CONNECTED,
+            )
+        }
     }
 
     private fun currentSsid(context: Context): String? {

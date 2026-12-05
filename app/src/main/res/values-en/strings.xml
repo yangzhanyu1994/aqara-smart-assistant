@@ -91,6 +91,21 @@
     <string name="voice_listen_idle_timeout_title">End session when listen is idle</string>
     <string name="voice_listen_idle_timeout_summary">Hang up after %1$d s with no valid speech · tap to change</string>
 
+    <string name="proactive_channel_name">Proactive intelligence</string>
+    <string name="proactive_home_title">Proactive suggestions</string>
+    <string name="proactive_confidence_label">Habit confidence ~%1$d%%</string>
+    <string name="proactive_action_execute">Run</string>
+    <string name="proactive_action_ignore">Dismiss</string>
+    <string name="proactive_action_never">Don\'t suggest again</string>
+    <string name="proactive_action_to_automation">Save as automation</string>
+    <string name="proactive_settings_title">Proactive intelligence</string>
+    <string name="proactive_settings_toggle">Enable proactive suggestions</string>
+    <string name="proactive_settings_enabled_summary">On · learns from on-device history</string>
+    <string name="proactive_settings_disabled_summary">Off</string>
+    <string name="proactive_settings_limits_summary">Up to %1$d pushes/day · quiet hours %2$d:00–%3$d:00</string>
+    <string name="proactive_settings_clear_history">Clear operation history</string>
+    <string name="proactive_settings_clear_history_hint">Removes local logs and suggestion feedback</string>
+
     <string name="credential_not_configured">Not configured</string>
     <string name="credential_saved">Saved locally · not verified</string>
     <string name="credential_verified">Verified</string>

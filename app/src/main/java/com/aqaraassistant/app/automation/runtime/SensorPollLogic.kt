@@ -26,6 +26,10 @@ object SensorPollLogic {
             store.markTriggered(rule.id, System.currentTimeMillis(), snapshot)
             val msg = handler.executeRule(rule)
             AutomationNotificationHelper.showExecution(context, rule.name, msg)
+            com.aqaraassistant.app.proactive.runtime.ProactiveTriggerBridge.onTrigger(
+                context,
+                com.aqaraassistant.app.proactive.ProactiveTriggerKind.SENSOR_ACTIVITY,
+            )
         }
     }
 
