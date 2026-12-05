@@ -7,8 +7,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
+import com.aqaraassistant.app.automation.AutomationConditionKind
+import com.aqaraassistant.app.automation.AutomationRuleCompat
+import com.aqaraassistant.app.automation.AutomationRuleLogic
 import com.aqaraassistant.app.automation.AutomationRuleStore
-import com.aqaraassistant.app.automation.AutomationTriggerKind
+import com.aqaraassistant.app.automation.AutomationStateContext
 
 class AutomationBluetoothReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -17,14 +20,18 @@ class AutomationBluetoothReceiver : BroadcastReceiver() {
         val address = device?.address ?: return
         val onConnect = action == BluetoothDevice.ACTION_ACL_CONNECTED
         val store = AutomationRuleStore(context)
-        store.rules().filter { rule ->
-            rule.enabled &&
-                rule.trigger.kind == AutomationTriggerKind.BLUETOOTH &&
-                rule.trigger.bluetooth?.deviceAddress.equals(address, true) &&
-                rule.trigger.bluetooth?.onConnect == onConnect
-        }.forEach { rule ->
-            AutomationTriggerCoordinator.requestFire(context, rule.id)
-        }
+        val state = AutomationStateContext(
+            wifiSsid = null,
+            wifiConnected = false,
+            bluetoothConnectedAddresses = if (onConnect) setOf(address) else emptySet(),
+        )
+        AutomationRuleMatchers.rulesWithConditionKind(store.rules(), AutomationConditionKind.BLUETOOTH)
+            .forEach { (rule, index) ->
+                val b = AutomationRuleCompat.resolvedConditions(rule)[index].bluetooth ?: return@forEach
+                if (!b.deviceAddress.equals(address, true) || b.onConnect != onConnect) return@forEach
+                if (!AutomationRuleLogic.shouldFireAfterEvent(rule, index, state = state)) return@forEach
+                AutomationTriggerCoordinator.requestFire(context, rule.id)
+            }
         if (onConnect) {
             com.aqaraassistant.app.proactive.runtime.ProactiveTriggerBridge.onTrigger(
                 context,

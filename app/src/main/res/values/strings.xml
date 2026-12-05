@@ -209,6 +209,24 @@
     <string name="manual_editor_window_end">时段结束 HH:mm</string>
     <string name="manual_editor_actions_header">执行动作</string>
     <string name="manual_editor_add_action">+ 添加动作</string>
+    <string name="manual_editor_conditions_header">触发条件（AND/OR）</string>
+    <string name="manual_editor_add_condition">+ 添加条件</string>
+    <string name="manual_editor_use_current_location">使用当前位置</string>
+    <string name="manual_editor_open_map">地图选点</string>
+    <string name="manual_editor_map_title">围栏地图选点</string>
+    <string name="manual_editor_geo_radius_m">半径 %1$d 米</string>
+    <string name="manual_editor_add_device_action">+ 设备</string>
+    <string name="manual_editor_add_scene_action">+ 场景</string>
+    <string name="manual_editor_add_speak_action">+ 播报</string>
+    <string name="manual_editor_add_notify_action">+ 通知</string>
+    <string name="manual_editor_add_delay_action">+ 延时</string>
+    <string name="manual_editor_scene_name">场景名称</string>
+    <string name="manual_editor_speak_text">播报内容</string>
+    <string name="manual_editor_notify_title">通知标题</string>
+    <string name="manual_editor_notify_body">通知正文</string>
+    <string name="manual_editor_delay_minutes">延时（分钟）</string>
+    <string name="manual_editor_delay_seconds">延时（秒）</string>
+    <string name="action_confirm">确定</string>
 
     <string name="automation_title">自动化</string>
     <string name="automation_title_semantics">自动化</string>

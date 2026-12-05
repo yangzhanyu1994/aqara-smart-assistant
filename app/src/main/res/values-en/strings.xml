@@ -209,6 +209,24 @@
     <string name="manual_editor_window_end">Window end HH:mm</string>
     <string name="manual_editor_actions_header">Actions</string>
     <string name="manual_editor_add_action">+ Add action</string>
+    <string name="manual_editor_conditions_header">Conditions (AND/OR)</string>
+    <string name="manual_editor_add_condition">+ Add condition</string>
+    <string name="manual_editor_use_current_location">Use current location</string>
+    <string name="manual_editor_open_map">Pick on map</string>
+    <string name="manual_editor_map_title">Geofence map picker</string>
+    <string name="manual_editor_geo_radius_m">Radius %1$d m</string>
+    <string name="manual_editor_add_device_action">+ Device</string>
+    <string name="manual_editor_add_scene_action">+ Scene</string>
+    <string name="manual_editor_add_speak_action">+ Speak</string>
+    <string name="manual_editor_add_notify_action">+ Notify</string>
+    <string name="manual_editor_add_delay_action">+ Delay</string>
+    <string name="manual_editor_scene_name">Scene name</string>
+    <string name="manual_editor_speak_text">Speech text</string>
+    <string name="manual_editor_notify_title">Notification title</string>
+    <string name="manual_editor_notify_body">Notification body</string>
+    <string name="manual_editor_delay_minutes">Delay (minutes)</string>
+    <string name="manual_editor_delay_seconds">Delay (seconds)</string>
+    <string name="action_confirm">OK</string>
 
     <string name="automation_title">Automations</string>
     <string name="automation_title_semantics">Automations</string>

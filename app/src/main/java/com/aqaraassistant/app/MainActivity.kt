@@ -58,7 +58,10 @@ import com.aqaraassistant.app.automation.AiSceneDraft
 import com.aqaraassistant.app.automation.AutomationAiCodegen
 import com.aqaraassistant.app.automation.AutomationAiDraft
 import com.aqaraassistant.app.automation.AutomationRuleStore
+import com.aqaraassistant.app.automation.AutomationConditionKind
+import com.aqaraassistant.app.automation.AutomationRuleCompat
 import com.aqaraassistant.app.automation.AutomationTriggerKind
+import com.aqaraassistant.app.home.AutomationSceneOption
 import com.aqaraassistant.app.automation.DeviceResolveHint
 import com.aqaraassistant.app.automation.LocalAutomationRule
 import com.aqaraassistant.app.automation.runtime.AutomationBootstrap
@@ -1950,7 +1953,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     fun editLocalAutomation(rule: LocalAutomationRule) {
-        val mode = if (rule.trigger.kind == AutomationTriggerKind.AQARA_SENSOR) {
+        val sensorRule = AutomationRuleCompat.resolvedConditions(rule)
+            .any { it.kind == AutomationConditionKind.AQARA_SENSOR }
+        val mode = if (sensorRule) {
             com.aqaraassistant.app.home.ManualAutomationEditorMode.Sensor
         } else {
             com.aqaraassistant.app.home.ManualAutomationEditorMode.Phone
@@ -1975,12 +1980,31 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     fun trialManualAutomationRule(rule: LocalAutomationRule) {
         viewModelScope.launch {
-            val res = executeLocalAutomationRule(rule)
-            aiSceneFeedbackMutable.value = "试跑「${rule.name}」：$res"
+            val steps = executeLocalAutomationSteps(rule, markTriggered = false)
+            aiSceneFeedbackMutable.value = buildString {
+                append("试跑「${rule.name}」\n")
+                steps.forEach { s ->
+                    append("${s.index}. ${s.label}：${s.detail}\n")
+                }
+            }.trim()
         }
     }
 
     fun defaultGeofenceCoordinates(): Pair<Double, Double>? = prefs.cachedHomeCoordinates()
+
+    fun automationSceneCatalog(): List<AutomationSceneOption> =
+        syncedScenes.mapIndexed { idx, scene -> AutomationSceneOption("scene-$idx", scene.name) }
+
+    fun requestEditorCurrentLocation(onResult: (Double, Double) -> Unit) {
+        viewModelScope.launch {
+            val coords = withContext(Dispatchers.IO) { homeLocationResolver.currentCoordinates() }
+            if (coords != null) {
+                onResult(coords.first, coords.second)
+            } else {
+                aiSceneFeedbackMutable.value = "无法获取当前位置，请检查定位权限"
+            }
+        }
+    }
 
     fun generateAiSceneFromText(text: String) {
         if (text.isBlank() || aiSceneBusyMutable.value) return
@@ -2109,13 +2133,20 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         return rule.copy(trigger = trigger, actions = actions) to warnings
     }
 
-    private suspend fun executeLocalAutomationRule(rule: LocalAutomationRule): String {
-        val notes = mutableListOf<String>()
+    data class AutomationStepResult(val index: Int, val label: String, val detail: String)
+
+    private suspend fun executeLocalAutomationSteps(
+        rule: LocalAutomationRule,
+        markTriggered: Boolean = true,
+    ): List<AutomationStepResult> {
+        val steps = mutableListOf<AutomationStepResult>()
+        var stepIndex = 1
         for (action in rule.actions) {
             when (action.kind) {
                 AutomationActionKind.DEVICE_CONTROL -> {
                     val dev = action.device ?: continue
-                    notes += executeAiActions(listOf(dev.toAiSceneAction()))
+                    val res = executeAiActions(listOf(dev.toAiSceneAction()))
+                    steps += AutomationStepResult(stepIndex++, "设备控制", res)
                 }
                 AutomationActionKind.RUN_SCENE -> {
                     val sceneId = action.sceneId
@@ -2124,18 +2155,19 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     } else {
                         syncedScenes.firstOrNull { it.name.equals(action.sceneName, true) }
                     }
-                    if (scene == null) {
-                        notes += "未找到场景"
+                    val detail = if (scene == null) {
+                        "未找到场景"
+                    } else if (runSceneInternal(scene)) {
+                        "已执行场景「${scene.name}」"
                     } else {
-                        notes += if (runSceneInternal(scene)) "已执行场景「${scene.name}」" else "场景执行失败"
+                        "场景执行失败"
                     }
+                    steps += AutomationStepResult(stepIndex++, "执行场景", detail)
                 }
                 AutomationActionKind.SPEAK -> {
                     val msg = action.speakText.orEmpty()
-                    if (msg.isNotBlank()) {
-                        speakTextReplyIfEnabled(msg)
-                        notes += "已播报"
-                    }
+                    if (msg.isNotBlank()) speakTextReplyIfEnabled(msg)
+                    steps += AutomationStepResult(stepIndex++, "TTS 播报", if (msg.isBlank()) "内容为空" else "已播报")
                 }
                 AutomationActionKind.NOTIFY -> {
                     AutomationNotificationHelper.showActionNotification(
@@ -2143,12 +2175,28 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                         action.notifyTitle.orEmpty().ifBlank { rule.name },
                         action.notifyBody.orEmpty().ifBlank { rule.name },
                     )
-                    notes += "已通知"
+                    steps += AutomationStepResult(stepIndex++, "系统通知", "已发送")
+                }
+                AutomationActionKind.DELAY -> {
+                    val ms = (action.delayMinutes.coerceAtLeast(0) * 60L + action.delaySeconds.coerceAtLeast(0)) * 1000L
+                    if (ms > 0) kotlinx.coroutines.delay(ms)
+                    steps += AutomationStepResult(
+                        stepIndex++,
+                        "延时",
+                        "${action.delayMinutes} 分 ${action.delaySeconds} 秒",
+                    )
                 }
             }
         }
-        localAutomationStore.markTriggered(rule.id, System.currentTimeMillis())
-        return notes.joinToString("；").ifBlank { "已完成" }
+        if (markTriggered) {
+            localAutomationStore.markTriggered(rule.id, System.currentTimeMillis())
+        }
+        return steps
+    }
+
+    private suspend fun executeLocalAutomationRule(rule: LocalAutomationRule): String {
+        val steps = executeLocalAutomationSteps(rule)
+        return steps.joinToString("；") { "${it.label}：${it.detail}" }.ifBlank { "已完成" }
     }
 
     fun addMemoryTriple(subject: String, relation: String, target: String, category: String, detail: String) {
@@ -3584,10 +3632,18 @@ class MainActivity : ComponentActivity() {
                 var openedScenes by remember { mutableStateOf(false) }
                 val localAutomationRules by model.localAutomations.collectAsState()
                 val phoneAutomationRules = remember(localAutomationRules) {
-                    localAutomationRules.filter { it.trigger.kind != AutomationTriggerKind.AQARA_SENSOR }
+                    localAutomationRules.filter { rule ->
+                        AutomationRuleCompat.resolvedConditions(rule).none {
+                            it.kind == AutomationConditionKind.AQARA_SENSOR
+                        }
+                    }
                 }
                 val sensorAutomationRules = remember(localAutomationRules) {
-                    localAutomationRules.filter { it.trigger.kind == AutomationTriggerKind.AQARA_SENSOR }
+                    localAutomationRules.filter { rule ->
+                        AutomationRuleCompat.resolvedConditions(rule).any {
+                            it.kind == AutomationConditionKind.AQARA_SENSOR
+                        }
+                    }
                 }
                 val phoneAutoDraft by model.phoneAutoDraft.collectAsState()
                 val sensorAutoDraft by model.sensorAutoDraft.collectAsState()
@@ -3734,6 +3790,8 @@ class MainActivity : ComponentActivity() {
                         onEditLocalAutomation = model::editLocalAutomation,
                         defaultGeofenceLat = geofenceDefaults?.first,
                         defaultGeofenceLon = geofenceDefaults?.second,
+                        automationSceneOptions = model.automationSceneCatalog(),
+                        onRequestEditorCurrentLocation = model::requestEditorCurrentLocation,
                     )
                     destination == V3Destination.Profile -> V3SettingsScreen(
                         uiState = V3SettingsUiState(

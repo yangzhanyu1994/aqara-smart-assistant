@@ -19,8 +19,10 @@ object AutomationJsonCodec {
         put("id", rule.id)
         put("name", rule.name)
         put("enabled", rule.enabled)
-        put("trigger", encodeTrigger(rule.trigger))
-        put("constraints", buildJsonArray { rule.constraints.forEach { add(encodeConstraint(it)) } })
+        val normalized = AutomationRuleCompat.normalize(rule)
+        put("trigger", encodeTrigger(normalized.trigger))
+        put("constraints", buildJsonArray { normalized.constraints.forEach { add(encodeConstraint(it)) } })
+        put("conditions", buildJsonArray { normalized.conditions.forEach { add(encodeCondition(it)) } })
         put("constraintLogic", rule.constraintLogic.name)
         put("actions", buildJsonArray { rule.actions.forEach { add(encodeAction(it)) } })
         put("cooldownSeconds", rule.cooldownSeconds)
@@ -31,21 +33,26 @@ object AutomationJsonCodec {
 
     fun decodeRule(obj: JsonObject): LocalAutomationRule? {
         val name = (obj["name"] as? JsonPrimitive)?.content?.trim().orEmpty()
-        val trigger = decodeTrigger(obj["trigger"] as? JsonObject) ?: return null
-        if (name.isEmpty()) return null
         val id = (obj["id"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
         val actions = (obj["actions"] as? JsonArray).orEmpty().mapNotNull { decodeAction(it as? JsonObject ?: return@mapNotNull null) }
         if (actions.isEmpty()) return null
+        val conditions = (obj["conditions"] as? JsonArray).orEmpty()
+            .mapNotNull { decodeCondition(it as? JsonObject ?: return@mapNotNull null) }
+        val trigger = decodeTrigger(obj["trigger"] as? JsonObject)
+            ?: if (conditions.isNotEmpty()) AutomationRuleCompat.legacyTrigger(conditions) else return null
+        if (name.isEmpty()) return null
         val constraints = (obj["constraints"] as? JsonArray).orEmpty()
             .mapNotNull { decodeConstraint(it as? JsonObject ?: return@mapNotNull null) }
         val logicRaw = (obj["constraintLogic"] as? JsonPrimitive)?.content.orEmpty()
         val constraintLogic = runCatching { AutomationConstraintLogic.valueOf(logicRaw) }.getOrDefault(AutomationConstraintLogic.AND)
+        val resolvedConditions = conditions.ifEmpty { AutomationRuleCompat.migrateLegacy(trigger, constraints) }
         return LocalAutomationRule(
             id = id,
             name = name,
             enabled = (obj["enabled"] as? JsonPrimitive)?.booleanOrNull ?: true,
             trigger = trigger,
-            constraints = constraints,
+            constraints = constraints.ifEmpty { AutomationRuleCompat.legacyConstraints(resolvedConditions) },
+            conditions = resolvedConditions,
             constraintLogic = constraintLogic,
             actions = actions,
             cooldownSeconds = ((obj["cooldownSeconds"] as? JsonPrimitive)?.intOrNull ?: 60).coerceIn(0, 86_400),
@@ -190,6 +197,55 @@ object AutomationJsonCodec {
         }
     }
 
+    private fun encodeCondition(c: AutomationCondition): JsonObject = buildJsonObject {
+        put("kind", c.kind.name)
+        c.time?.let { put("time", encodeTime(it)) }
+        c.timeWindow?.let { tw ->
+            put("timeWindow", buildJsonObject {
+                put("startHour", tw.startHour)
+                put("startMinute", tw.startMinute)
+                put("endHour", tw.endHour)
+                put("endMinute", tw.endMinute)
+            })
+        }
+        c.weekday?.let { wd ->
+            put("weekday", buildJsonObject {
+                put("weekdays", buildJsonArray { wd.weekdays.sorted().forEach { add(JsonPrimitive(it)) } })
+            })
+        }
+        c.wifi?.let { put("wifi", encodeWifi(it)) }
+        c.bluetooth?.let { put("bluetooth", encodeBluetooth(it)) }
+        c.geofence?.let { put("geofence", encodeGeofence(it)) }
+        c.sensor?.let { put("sensor", encodeSensor(it)) }
+    }
+
+    private fun decodeCondition(obj: JsonObject?): AutomationCondition? {
+        if (obj == null) return null
+        val kind = runCatching { AutomationConditionKind.valueOf((obj["kind"] as? JsonPrimitive)?.content.orEmpty()) }
+            .getOrNull() ?: return null
+        return AutomationCondition(
+            kind = kind,
+            time = decodeTime(obj["time"] as? JsonObject),
+            timeWindow = (obj["timeWindow"] as? JsonObject)?.let { tw ->
+                AutomationTimeWindowConstraint(
+                    startHour = (tw["startHour"] as? JsonPrimitive)?.intOrNull ?: 0,
+                    startMinute = (tw["startMinute"] as? JsonPrimitive)?.intOrNull ?: 0,
+                    endHour = (tw["endHour"] as? JsonPrimitive)?.intOrNull ?: 23,
+                    endMinute = (tw["endMinute"] as? JsonPrimitive)?.intOrNull ?: 59,
+                )
+            },
+            weekday = (obj["weekday"] as? JsonObject)?.let { wd ->
+                val days = (wd["weekdays"] as? JsonArray).orEmpty()
+                    .mapNotNull { (it as? JsonPrimitive)?.intOrNull }.toSet()
+                AutomationWeekdayConstraint(days)
+            },
+            wifi = decodeWifi(obj["wifi"] as? JsonObject),
+            bluetooth = decodeBluetooth(obj["bluetooth"] as? JsonObject),
+            geofence = decodeGeofence(obj["geofence"] as? JsonObject),
+            sensor = decodeSensor(obj["sensor"] as? JsonObject),
+        )
+    }
+
     private fun decodeConstraint(obj: JsonObject?): AutomationConstraint? {
         if (obj == null) return null
         val kind = runCatching { AutomationConstraintKind.valueOf((obj["kind"] as? JsonPrimitive)?.content.orEmpty()) }.getOrNull()
@@ -233,6 +289,10 @@ object AutomationJsonCodec {
         a.speakText?.let { put("speakText", it) }
         a.notifyTitle?.let { put("notifyTitle", it) }
         a.notifyBody?.let { put("notifyBody", it) }
+        if (a.kind == AutomationActionKind.DELAY) {
+            put("delaySeconds", a.delaySeconds)
+            put("delayMinutes", a.delayMinutes)
+        }
     }
 
     private fun decodeAction(obj: JsonObject?): AutomationAction? {
@@ -259,6 +319,8 @@ object AutomationJsonCodec {
             speakText = (obj["speakText"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() },
             notifyTitle = (obj["notifyTitle"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() },
             notifyBody = (obj["notifyBody"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() },
+            delaySeconds = ((obj["delaySeconds"] as? JsonPrimitive)?.intOrNull ?: 0).coerceIn(0, 86_400),
+            delayMinutes = ((obj["delayMinutes"] as? JsonPrimitive)?.intOrNull ?: 0).coerceIn(0, 1_440),
         )
     }
 }

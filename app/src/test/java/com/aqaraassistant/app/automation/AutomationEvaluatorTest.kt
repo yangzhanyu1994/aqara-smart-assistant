@@ -114,6 +114,48 @@ class AutomationEvaluatorTest {
     }
 
     @Test
+    fun multiConditionAndRequiresTimeWindowWhenWifiFires() {
+        val rule = LocalAutomationRule(
+            name = "and-wifi-window",
+            trigger = AutomationTrigger(AutomationTriggerKind.WIFI, wifi = AutomationWifiTrigger("Home", true)),
+            conditions = listOf(
+                AutomationCondition(AutomationConditionKind.WIFI, wifi = AutomationWifiTrigger("Home", true)),
+                AutomationCondition(
+                    AutomationConditionKind.TIME_WINDOW,
+                    timeWindow = AutomationTimeWindowConstraint(22, 0, 23, 0),
+                ),
+            ),
+            constraintLogic = AutomationConstraintLogic.AND,
+            actions = listOf(AutomationAction(AutomationActionKind.SPEAK, speakText = "hi")),
+        )
+        val night = java.time.ZonedDateTime.of(2026, 12, 5, 22, 30, 0, 0, java.time.ZoneId.systemDefault())
+        val noon = java.time.ZonedDateTime.of(2026, 12, 5, 12, 0, 0, 0, java.time.ZoneId.systemDefault())
+        val state = AutomationStateContext(wifiSsid = "Home", wifiConnected = true)
+        assertTrue(AutomationRuleLogic.shouldFireAfterEvent(rule, firedConditionIndex = 0, now = night, state = state))
+        assertFalse(AutomationRuleLogic.shouldFireAfterEvent(rule, firedConditionIndex = 0, now = noon, state = state))
+    }
+
+    @Test
+    fun multiConditionOrSkipsOtherStateChecks() {
+        val rule = LocalAutomationRule(
+            name = "or",
+            trigger = AutomationTrigger(AutomationTriggerKind.WIFI, wifi = AutomationWifiTrigger("Home", true)),
+            conditions = listOf(
+                AutomationCondition(AutomationConditionKind.WIFI, wifi = AutomationWifiTrigger("Home", true)),
+                AutomationCondition(
+                    AutomationConditionKind.TIME_WINDOW,
+                    timeWindow = AutomationTimeWindowConstraint(22, 0, 23, 0),
+                ),
+            ),
+            constraintLogic = AutomationConstraintLogic.OR,
+            actions = listOf(AutomationAction(AutomationActionKind.SPEAK, speakText = "hi")),
+        )
+        val noon = java.time.ZonedDateTime.of(2026, 12, 5, 12, 0, 0, 0, java.time.ZoneId.systemDefault())
+        val state = AutomationStateContext(wifiSsid = "Home", wifiConnected = true)
+        assertTrue(AutomationRuleLogic.shouldFireAfterEvent(rule, firedConditionIndex = 0, now = noon, state = state))
+    }
+
+    @Test
     fun constraintsAndLogicFailsWhenOneMissing() {
         val rule = LocalAutomationRule(
             name = "and",

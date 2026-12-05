@@ -25,6 +25,12 @@ class HomeLocationResolver(
     private val context: Context,
     private val prefs: LocalPreferencesStore,
 ) {
+    /** Best-effort coordinates for geofence editor (fresh fix or cached). */
+    fun currentCoordinates(): Pair<Double, Double>? {
+        readCoarseLocation()?.let { return it.latitude to it.longitude }
+        return prefs.cachedHomeCoordinates()
+    }
+
     suspend fun resolve(force: Boolean = false): HomeLocationChip {
         if (!hasLocationPermission()) return HomeLocationChip.Unauthorized
         val cached = prefs.cachedHomeLocation()

@@ -11,40 +11,58 @@ class ManualAutomationFormTest {
         val result = ManualAutomationForm.build(
             ManualAutomationForm.Input(
                 name = "回家开灯",
-                triggerKind = AutomationTriggerKind.GEOFENCE,
-                geoLat = "31.2",
-                geoLon = "121.5",
-                geoRadius = "200",
-                geoOnEnter = true,
-                deviceActions = listOf(
-                    ManualAutomationForm.DeviceActionLine("客厅灯", powerOn = true),
-                    ManualAutomationForm.DeviceActionLine("玄关灯", powerOn = true),
+                conditions = listOf(
+                    ManualAutomationForm.ConditionLine(
+                        type = ManualAutomationForm.ConditionType.GEOFENCE,
+                        geoLat = "31.2",
+                        geoLon = "121.5",
+                        geoRadius = "200",
+                        geoOnEnter = true,
+                    ),
+                ),
+                actions = listOf(
+                    ManualAutomationForm.ActionLine(type = ManualAutomationForm.ActionType.DEVICE, deviceQuery = "客厅灯"),
+                    ManualAutomationForm.ActionLine(type = ManualAutomationForm.ActionType.DEVICE, deviceQuery = "玄关灯"),
                 ),
             ),
         )
         assertTrue(result.isSuccess)
         val rule = result.getOrThrow()
         assertEquals(2, rule.actions.size)
-        assertEquals(200f, rule.trigger.geofence!!.radiusMeters)
+        assertEquals(200f, rule.conditions.single().geofence!!.radiusMeters)
     }
 
     @Test
-    fun roundTripsThroughFromRule() {
+    fun roundTripsSceneSpeakAndDelayActions() {
         val built = ManualAutomationForm.build(
             ManualAutomationForm.Input(
-                name = "WiFi",
-                triggerKind = AutomationTriggerKind.WIFI,
-                wifiSsid = "Home",
-                wifiOnConnect = false,
-                constraintLogic = AutomationConstraintLogic.OR,
-                windowStart = "22:00",
-                windowEnd = "06:00",
-                deviceActions = listOf(ManualAutomationForm.DeviceActionLine("灯")),
+                name = "复合",
+                conditions = listOf(
+                    ManualAutomationForm.ConditionLine(
+                        type = ManualAutomationForm.ConditionType.WIFI,
+                        wifiSsid = "Home",
+                        wifiOnConnect = false,
+                    ),
+                    ManualAutomationForm.ConditionLine(
+                        type = ManualAutomationForm.ConditionType.TIME_WINDOW,
+                        windowStart = "22:00",
+                        windowEnd = "06:00",
+                    ),
+                ),
+                conditionLogic = AutomationConstraintLogic.OR,
+                actions = listOf(
+                    ManualAutomationForm.ActionLine(type = ManualAutomationForm.ActionType.SCENE, sceneName = "回家"),
+                    ManualAutomationForm.ActionLine(type = ManualAutomationForm.ActionType.SPEAK, speakText = "欢迎"),
+                    ManualAutomationForm.ActionLine(type = ManualAutomationForm.ActionType.DELAY, delaySeconds = "5"),
+                    ManualAutomationForm.ActionLine(type = ManualAutomationForm.ActionType.NOTIFY, notifyTitle = "t", notifyBody = "b"),
+                ),
             ),
         ).getOrThrow()
         val input = ManualAutomationForm.fromRule(built)
-        assertEquals("Home", input.wifiSsid)
-        assertEquals(false, input.wifiOnConnect)
-        assertEquals(AutomationConstraintLogic.OR, input.constraintLogic)
+        assertEquals(2, input.conditions.size)
+        assertEquals(AutomationConstraintLogic.OR, input.conditionLogic)
+        assertEquals(4, input.actions.size)
+        assertEquals(ManualAutomationForm.ActionType.SPEAK, input.actions[1].type)
+        assertEquals("欢迎", input.actions[1].speakText)
     }
 }

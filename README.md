@@ -29,8 +29,8 @@ Android 优先的智能家居 AI Host v1.0.3。Kotlin + Jetpack Compose，minSdk
 | 日期（UTC+8） | 2026-12-05 |
 | 更新人 | Grok Build 云端代理 |
 | 测试结果 | 本地/云端：`:app:assembleDebug`、`:app:lintRelease`、`:app:testDebugUnitTest` |
-| 来源 | 老板需求 v1.0.3（手动自动化、枢纽 UI、输入栏、定位工具、权限精简） |
-| 真机 | **未真机验证**（代理环境无真机） |
+| 来源 | 老板需求 v1.0.3（手动自动化编辑器多条件/地图/多动作、枢纽 UI、输入栏、定位工具、权限精简） |
+| 真机 | **未真机验证**（代理环境无真机；围栏地图为 osmdroid/OpenStreetMap，需网络拉瓦片） |
 
 ## 应用内更新清单（公开 HTTPS）
 

@@ -31,6 +31,41 @@ class AutomationJsonCodecTest {
     }
 
     @Test
+    fun legacyRuleWithoutConditionsArrayStillDecodes() {
+        val legacyJson = """
+            [{
+              "name":"旧规则",
+              "trigger":{"kind":"WIFI","wifi":{"ssid":"Home","onConnect":true}},
+              "constraints":[{"kind":"TIME_WINDOW","timeWindow":{"startHour":22,"startMinute":0,"endHour":6,"endMinute":0}}],
+              "actions":[{"kind":"SPEAK","speakText":"hi"}]
+            }]
+        """.trimIndent()
+        val decoded = AutomationJsonCodec.decodeRules(legacyJson).single()
+        assertEquals(2, AutomationRuleCompat.resolvedConditions(decoded).size)
+        val round = AutomationJsonCodec.decodeRules(AutomationJsonCodec.encodeRules(listOf(decoded))).single()
+        assertEquals(2, round.conditions.size)
+        assertEquals(AutomationActionKind.SPEAK, round.actions.single().kind)
+    }
+
+    @Test
+    fun delayActionRoundTrip() {
+        val rule = LocalAutomationRule(
+            name = "delay",
+            trigger = AutomationTrigger(AutomationTriggerKind.TIME, time = AutomationTimeTrigger(9, 0)),
+            conditions = listOf(
+                AutomationCondition(AutomationConditionKind.TIME, time = AutomationTimeTrigger(9, 0)),
+            ),
+            actions = listOf(
+                AutomationAction(kind = AutomationActionKind.DELAY, delayMinutes = 1, delaySeconds = 30),
+                AutomationAction(kind = AutomationActionKind.SPEAK, speakText = "ok"),
+            ),
+        )
+        val decoded = AutomationJsonCodec.decodeRules(AutomationJsonCodec.encodeRules(listOf(rule))).single()
+        assertEquals(1, decoded.actions.first().delayMinutes)
+        assertEquals(30, decoded.actions.first().delaySeconds)
+    }
+
+    @Test
     fun parseAiSceneJson() {
         val draft = AiSceneAiCodegen.parseLlmJson(
             """{"name":"会客","actions":[{"device_query":"客厅灯","action":"on","brightness":80}]}""",

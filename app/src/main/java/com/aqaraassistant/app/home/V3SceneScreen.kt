@@ -142,6 +142,8 @@ internal fun V3SceneScreen(
     onEditLocalAutomation: (LocalAutomationRule) -> Unit = {},
     defaultGeofenceLat: Double? = null,
     defaultGeofenceLon: Double? = null,
+    automationSceneOptions: List<AutomationSceneOption> = emptyList(),
+    onRequestEditorCurrentLocation: ((onResult: (Double, Double) -> Unit) -> Unit)? = null,
 ) {
     val palette = LocalV3Glass.current
     val fold = rememberCollapsibleSectionState()
@@ -369,6 +371,8 @@ internal fun V3SceneScreen(
             state = editorState,
             defaultGeofenceLat = defaultGeofenceLat,
             defaultGeofenceLon = defaultGeofenceLon,
+            sceneOptions = automationSceneOptions,
+            onRequestCurrentLocation = onRequestEditorCurrentLocation,
             onDismiss = onDismissManualAutomationEditor,
             onSave = onSaveManualAutomationRule,
             onTrialRun = onTrialManualAutomationRule,
@@ -506,13 +510,7 @@ private fun LocalAutomationRow(
     onEdit: (LocalAutomationRule) -> Unit,
     highContrast: Boolean,
 ) {
-    val detail = when (rule.trigger.kind) {
-        AutomationTriggerKind.TIME -> rule.trigger.time?.let { "${it.hour}:${it.minute.toString().padStart(2, '0')}" }.orEmpty()
-        AutomationTriggerKind.BLUETOOTH -> rule.trigger.bluetooth?.displayName.orEmpty()
-        AutomationTriggerKind.WIFI -> rule.trigger.wifi?.ssid.orEmpty()
-        AutomationTriggerKind.GEOFENCE -> "Geo"
-        AutomationTriggerKind.AQARA_SENSOR -> rule.trigger.sensor?.deviceName.orEmpty()
-    }
+    val detail = localAutomationSummary(rule)
     RuleRowShell(
         rule.name,
         detail,
