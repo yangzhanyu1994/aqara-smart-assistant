@@ -164,7 +164,7 @@
     <string name="hub_section_ai_scene">3. AI local scenes</string>
     <string name="hub_section_ai_scene_summary">%1$d on-device scenes</string>
     <string name="hub_ai_scene_hint">Describe device actions in natural language; saved locally (not Aqara cloud scenes).</string>
-    <string name="hub_ai_scene_placeholder">e.g. Guest mode: living room lights 4500K, 80% brightness</string>
+    <string name="hub_ai_scene_placeholder">e.g. Guest mode: living room lights 4500K, 80%% brightness</string>
     <string name="hub_ai_scene_preview">Confirm AI scene</string>
     <string name="hub_section_phone_auto">4. AI automations (phone triggers)</string>
     <string name="hub_section_phone_auto_summary">%1$d rules</string>
