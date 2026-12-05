@@ -3,6 +3,8 @@ package com.aqaraassistant.app
 import android.app.Application
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
 import com.aqaraassistant.app.storage.AppLanguagePreference
 import com.aqaraassistant.app.storage.LocalPreferencesStore
 import com.aqaraassistant.app.update.AppUpdateChecker
@@ -12,7 +14,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
-class AqaraApplication : Application() {
+class AqaraApplication : Application(), ViewModelStoreOwner {
+    private val appViewModelStore = ViewModelStore()
+    override val viewModelStore: ViewModelStore get() = appViewModelStore
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs by lazy { LocalPreferencesStore(this) }
     @Volatile var backgroundUpdateMessage: String? = null
@@ -38,6 +43,10 @@ class AqaraApplication : Application() {
                             R.string.update_available_toast,
                             result.manifest.version,
                         )
+                        prefs.setLastUpdateCheckAtMs(System.currentTimeMillis())
+                    }
+                    is UpdateCheckResult.UpToDate -> {
+                        prefs.setLastUpdateCheckAtMs(System.currentTimeMillis())
                     }
                 }
             }

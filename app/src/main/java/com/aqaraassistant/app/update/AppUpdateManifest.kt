@@ -28,12 +28,9 @@ data class AppUpdateManifest(
     val notes: String = "",
 ) {
     companion object {
-        /**
-         * Placeholder default — replace with your public JSON URL (object storage, Pages, Gist raw, etc.).
-         * Private GitHub Releases cannot be read without a token.
-         */
+        /** Public update channel (raw JSON). Users may override in Settings → About. */
         const val DEFAULT_MANIFEST_URL =
-            "https://raw.githubusercontent.com/yangzhanyu1994/aqara-smart-assistant/main/docs/update-manifest.example.json"
+            "https://raw.githubusercontent.com/yangzhanyu1994/aqara-smart-assistant-updates/main/update.json"
 
         fun parse(raw: String): AppUpdateManifest? {
             if (raw.length > 32_768) return null

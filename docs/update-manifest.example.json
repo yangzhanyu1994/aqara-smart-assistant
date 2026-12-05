@@ -1,7 +1,7 @@
 {
   "version": "1.0.1",
   "versionCode": 3,
-  "apkUrl": "https://example.com/public-bucket/aqara-smart-assistant-1.0.1.apk",
-  "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-  "notes": "Example manifest only. Host a real copy on object storage (S3/R2/OSS), GitHub Pages, or a static site; point the app setting to that HTTPS URL."
+  "apkUrl": "https://github.com/yangzhanyu1994/aqara-smart-assistant-updates/releases/download/v1.0.1/aqara-smart-assistant-v1.0.1.apk",
+  "sha256": "6f23f568abd708ecc9138b6c2310d57129c5c0e9eed9c1e4c5a02a8fa31f6946",
+  "notes": "v1.0.1：thinking-orbs 动态思考球、权限入口、豆包通话开场白、自定义多协议模型接入、设置折叠与关于、中英文、输入法修复。"
 }

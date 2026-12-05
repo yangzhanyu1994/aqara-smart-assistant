@@ -15,37 +15,41 @@
 
 ## 当前状态
 
-Android 优先的智能家居 AI Host v1.0.1。Kotlin + Jetpack Compose，minSdk 33。
+Android 优先的智能家居 AI Host v1.0.2。Kotlin + Jetpack Compose，minSdk 33。
 
 - [架构](docs/ARCHITECTURE.md)
 - [构建](docs/BUILD.md)
-- [v1.0.1 发行说明](RELEASE_NOTES_v1.0.1.md)
+- [v1.0.2 发行说明](RELEASE_NOTES_v1.0.2.md)
 
-## 必读（v1.0.1 验证记录）
+## 必读（v1.0.2 验证记录）
 
 | 项 | 内容 |
 | --- | --- |
 | 日期（UTC+8） | 2026-12-05 |
 | 更新人 | Grok Build 云端代理 |
-| 测试结果 | 云端 Android CI：`core:*` 与 `app:testDebugUnitTest`、`assembleDebug` 通过 |
-| 来源 | 老板真机反馈 2026-12-05 |
+| 测试结果 | 云端 Android CI：`core:*` 与 `app:testDebugUnitTest`、`assembleDebug`；`scripts/verify-v3-android.py` 可跑部分 |
+| 来源 | 老板需求 2026-12-05（自动化 + 枢纽 + 语音自动结束 + 主动智能） |
 | 真机 | **未真机验证**（代理环境无真机） |
 
 ## 应用内更新清单（公开 HTTPS）
 
-私有 GitHub Releases 无法在无 token 情况下拉取。请将如下 JSON 托管到**任意可公开访问的 HTTPS**（对象存储、GitHub Pages、Gist raw、静态站点等），并在应用「关于」中填写 URL（默认示例见 [docs/update-manifest.example.json](docs/update-manifest.example.json)）：
+默认清单 URL（应用内 `AppUpdateManifest.DEFAULT_MANIFEST_URL`，可在「我的 → 关于」覆盖）：
+
+`https://raw.githubusercontent.com/yangzhanyu1994/aqara-smart-assistant-updates/main/update.json`
+
+托管仓库：[yangzhanyu1994/aqara-smart-assistant-updates](https://github.com/yangzhanyu1994/aqara-smart-assistant-updates)（当前示例为 v1.0.1 / versionCode 3，`apkUrl` 指向该仓库 GitHub Releases）。本地字段示例见 [docs/update-manifest.example.json](docs/update-manifest.example.json)，与 `AppUpdateManifest.parse()` 一致：
 
 ```json
 {
-  "version": "1.0.2",
-  "versionCode": 4,
-  "apkUrl": "https://your-cdn.example.com/aqara-smart-assistant-1.0.2.apk",
-  "sha256": "64位小写十六进制，与 RELEASE 附件 .apk.sha256 一致",
+  "version": "1.0.1",
+  "versionCode": 3,
+  "apkUrl": "https://github.com/…/releases/download/v1.0.1/….apk",
+  "sha256": "64位小写十六进制",
   "notes": "更新说明"
 }
 ```
 
-推荐：国内可用 OSS/COS/R2 公网桶；海外可用 GitHub Pages 或 Cloudflare R2 公共 URL。`apkUrl` 也须 HTTPS 且无需鉴权。
+**网络说明**：GitHub `raw` 与 Releases 下载在中国大陆无代理时可能超时或失败。应用对**清单拉取失败**静默处理（不弹横幅）；**安装包下载失败**会在「关于」提示可重试，不会崩溃。若需更稳的交付，可将同格式 JSON 与 APK 放到 OSS/COS/R2 等公网 HTTPS，并在应用中改填该 URL。
 
 ## 国际化
 

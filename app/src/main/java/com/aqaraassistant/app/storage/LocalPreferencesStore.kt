@@ -2,7 +2,10 @@ package com.aqaraassistant.app.storage
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.aqaraassistant.app.custommcp.CustomMcpServerProfile
 import com.aqaraassistant.app.model.TextModelProfile
+import com.aqaraassistant.app.proactive.ProactiveIntelligencePrefs
+import com.aqaraassistant.app.permissions.AppPermissionKind
 
 data class VoiceSpeakerOption(val id: String, val label: String)
 
@@ -25,9 +28,12 @@ data class VoicePreferences(
     val continuousCall: Boolean = true,
     val autoSpeak: Boolean = true,
     val allowInterrupt: Boolean = true,
+    /** Auto hang up / close when no valid speech during listen (seconds). */
+    val listenIdleTimeoutSeconds: Int = DEFAULT_LISTEN_IDLE_TIMEOUT_SECONDS,
     val themeMode: ThemePreference = ThemePreference.System,
 ) {
     companion object {
+        const val DEFAULT_LISTEN_IDLE_TIMEOUT_SECONDS = 5
         const val DefaultSpeakerId = "zh_female_vv_uranus_bigtts"
         val Speakers = listOf(
             VoiceSpeakerOption("zh_female_vv_uranus_bigtts", "甜美女声（默认）"),
@@ -94,10 +100,41 @@ class LocalPreferencesStore(context: Context) {
         continuousCall = prefs.getBoolean(KEY_CONTINUOUS_CALL, true),
         autoSpeak = prefs.getBoolean(KEY_AUTO_SPEAK, true),
         allowInterrupt = prefs.getBoolean(KEY_ALLOW_INTERRUPT, true),
+        listenIdleTimeoutSeconds = prefs.getInt(
+            KEY_LISTEN_IDLE_TIMEOUT_SEC,
+            VoicePreferences.DEFAULT_LISTEN_IDLE_TIMEOUT_SECONDS,
+        ).coerceIn(1, 120),
         themeMode = prefs.getString(KEY_THEME_MODE, ThemePreference.System.name)
             ?.let { saved -> ThemePreference.entries.firstOrNull { it.name == saved } }
             ?: ThemePreference.System,
     )
+
+    fun proactiveIntelligencePrefs(): ProactiveIntelligencePrefs = ProactiveIntelligencePrefs(
+        enabled = prefs.getBoolean(KEY_PROACTIVE_ENABLED, true),
+        dailyPushLimit = prefs.getInt(KEY_PROACTIVE_DAILY_LIMIT, ProactiveIntelligencePrefs.DEFAULT_DAILY_PUSH_LIMIT)
+            .coerceIn(1, 20),
+        dndStartHour = prefs.getInt(KEY_PROACTIVE_DND_START, 22).coerceIn(0, 23),
+        dndEndHour = prefs.getInt(KEY_PROACTIVE_DND_END, 8).coerceIn(0, 23),
+        minPatternCount = prefs.getInt(KEY_PROACTIVE_MIN_COUNT, ProactiveIntelligencePrefs.DEFAULT_MIN_PATTERN_COUNT)
+            .coerceIn(2, 12),
+        minConfidence = prefs.getFloat(KEY_PROACTIVE_MIN_CONF, ProactiveIntelligencePrefs.DEFAULT_MIN_CONFIDENCE)
+            .coerceIn(0.2f, 1f),
+    )
+
+    fun updateProactiveIntelligencePrefs(
+        transform: (ProactiveIntelligencePrefs) -> ProactiveIntelligencePrefs,
+    ): ProactiveIntelligencePrefs {
+        val updated = transform(proactiveIntelligencePrefs())
+        prefs.edit()
+            .putBoolean(KEY_PROACTIVE_ENABLED, updated.enabled)
+            .putInt(KEY_PROACTIVE_DAILY_LIMIT, updated.dailyPushLimit)
+            .putInt(KEY_PROACTIVE_DND_START, updated.dndStartHour)
+            .putInt(KEY_PROACTIVE_DND_END, updated.dndEndHour)
+            .putInt(KEY_PROACTIVE_MIN_COUNT, updated.minPatternCount)
+            .putFloat(KEY_PROACTIVE_MIN_CONF, updated.minConfidence)
+            .apply()
+        return updated
+    }
 
     fun updateVoicePreferences(transform: (VoicePreferences) -> VoicePreferences): VoicePreferences {
         val updated = transform(voicePreferences())
@@ -106,6 +143,7 @@ class LocalPreferencesStore(context: Context) {
             .putBoolean(KEY_CONTINUOUS_CALL, updated.continuousCall)
             .putBoolean(KEY_AUTO_SPEAK, updated.autoSpeak)
             .putBoolean(KEY_ALLOW_INTERRUPT, updated.allowInterrupt)
+            .putInt(KEY_LISTEN_IDLE_TIMEOUT_SEC, updated.listenIdleTimeoutSeconds.coerceIn(1, 120))
             .putString(KEY_THEME_MODE, updated.themeMode.name)
             .apply()
         return updated
@@ -126,6 +164,15 @@ class LocalPreferencesStore(context: Context) {
         prefs.edit().apply {
             if (id.isNullOrBlank()) remove(KEY_ACTIVE_TEXT_MODEL) else putString(KEY_ACTIVE_TEXT_MODEL, id)
         }.apply()
+    }
+
+    fun loadCustomMcpServers(): List<CustomMcpServerProfile> =
+        CustomMcpServerProfile.decodeProfilesJson(prefs.getString(KEY_CUSTOM_MCP_PROFILES, null))
+
+    fun saveCustomMcpServers(profiles: List<CustomMcpServerProfile>) {
+        prefs.edit()
+            .putString(KEY_CUSTOM_MCP_PROFILES, CustomMcpServerProfile.encodeProfilesJson(profiles))
+            .apply()
     }
 
     fun appLanguage(): AppLanguagePreference =
@@ -155,7 +202,38 @@ class LocalPreferencesStore(context: Context) {
         }.apply()
     }
 
+    fun lastUpdateCheckAtMs(): Long = prefs.getLong(KEY_LAST_UPDATE_CHECK_AT, 0L)
+
+    fun setLastUpdateCheckAtMs(atMs: Long) {
+        prefs.edit().putLong(KEY_LAST_UPDATE_CHECK_AT, atMs.coerceAtLeast(0L)).apply()
+    }
+
+    fun cachedHomeLocation(): String? =
+        prefs.getString(KEY_HOME_LOC_LABEL, null)?.takeIf { it.isNotBlank() }
+
+    fun saveHomeLocationCache(label: String, lat: Double, lon: Double) {
+        prefs.edit()
+            .putString(KEY_HOME_LOC_LABEL, label.take(64))
+            .putLong(KEY_HOME_LOC_AT, System.currentTimeMillis())
+            .putFloat(KEY_HOME_LOC_LAT, lat.toFloat())
+            .putFloat(KEY_HOME_LOC_LON, lon.toFloat())
+            .apply()
+    }
+
+    fun isHomeLocationCacheStale(ttlMs: Long = HOME_LOC_CACHE_TTL_MS): Boolean {
+        val at = prefs.getLong(KEY_HOME_LOC_AT, 0L)
+        return at == 0L || System.currentTimeMillis() - at > ttlMs
+    }
+
+    fun wasPermissionAsked(kind: AppPermissionKind): Boolean =
+        prefs.getBoolean("$KEY_PERM_ASKED${kind.name}", false)
+
+    fun markPermissionAsked(kind: AppPermissionKind) {
+        prefs.edit().putBoolean("$KEY_PERM_ASKED${kind.name}", true).apply()
+    }
+
     private companion object {
+        const val HOME_LOC_CACHE_TTL_MS = 30L * 60L * 1000L
         const val PREFS_NAME = "aqara_v3_local_prefs"
         const val PREFIX_RENAME = "rename::"
         const val PREFIX_HIDDEN = "hidden::"
@@ -163,12 +241,26 @@ class LocalPreferencesStore(context: Context) {
         const val KEY_CONTINUOUS_CALL = "voice_continuous_call"
         const val KEY_AUTO_SPEAK = "voice_auto_speak"
         const val KEY_ALLOW_INTERRUPT = "voice_allow_interrupt"
+        const val KEY_LISTEN_IDLE_TIMEOUT_SEC = "voice_listen_idle_timeout_sec"
+        const val KEY_PROACTIVE_ENABLED = "proactive_enabled"
+        const val KEY_PROACTIVE_DAILY_LIMIT = "proactive_daily_limit"
+        const val KEY_PROACTIVE_DND_START = "proactive_dnd_start"
+        const val KEY_PROACTIVE_DND_END = "proactive_dnd_end"
+        const val KEY_PROACTIVE_MIN_COUNT = "proactive_min_pattern_count"
+        const val KEY_PROACTIVE_MIN_CONF = "proactive_min_confidence"
         const val KEY_THEME_MODE = "ui_theme_mode"
         const val KEY_DEVICE_ORDER = "home_device_order"
         const val KEY_TEXT_MODEL_PROFILES = "text_model_profiles_json"
+        const val KEY_CUSTOM_MCP_PROFILES = "custom_mcp_profiles_json"
         const val KEY_ACTIVE_TEXT_MODEL = "active_text_model_id"
         const val KEY_APP_LANGUAGE = "app_language"
         const val KEY_AUTO_UPDATE = "auto_update_enabled"
         const val KEY_UPDATE_MANIFEST_URL = "update_manifest_url"
+        const val KEY_LAST_UPDATE_CHECK_AT = "update_last_check_at_ms"
+        const val KEY_HOME_LOC_LABEL = "home_loc_label"
+        const val KEY_HOME_LOC_AT = "home_loc_at_ms"
+        const val KEY_HOME_LOC_LAT = "home_loc_lat"
+        const val KEY_HOME_LOC_LON = "home_loc_lon"
+        const val KEY_PERM_ASKED = "perm_asked_"
     }
 }

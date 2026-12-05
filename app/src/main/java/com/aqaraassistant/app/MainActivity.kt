@@ -1,6 +1,7 @@
 package com.aqaraassistant.app
 
 import android.Manifest
+import android.os.Build
 import android.app.Application
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -10,6 +11,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.core.app.NotificationManagerCompat
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
@@ -29,6 +31,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -36,18 +39,38 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import coil.ImageLoader
 import coil.compose.rememberAsyncImagePainter
 import coil.decode.SvgDecoder
+import com.aqaraassistant.app.automation.AutomationAction
+import com.aqaraassistant.app.automation.AutomationActionKind
+import com.aqaraassistant.app.automation.AutomationDeviceAction
+import com.aqaraassistant.app.automation.AutomationTimeTrigger
+import com.aqaraassistant.app.automation.AutomationTrigger
+import com.aqaraassistant.app.automation.AiSceneAiCodegen
+import com.aqaraassistant.app.automation.AiSceneDraft
+import com.aqaraassistant.app.automation.AutomationAiCodegen
+import com.aqaraassistant.app.automation.AutomationAiDraft
+import com.aqaraassistant.app.automation.AutomationRuleStore
+import com.aqaraassistant.app.automation.AutomationTriggerKind
+import com.aqaraassistant.app.automation.DeviceResolveHint
+import com.aqaraassistant.app.automation.LocalAutomationRule
+import com.aqaraassistant.app.automation.runtime.AutomationBootstrap
+import com.aqaraassistant.app.automation.runtime.AutomationNotificationHelper
+import com.aqaraassistant.app.automation.runtime.AutomationRuntimeBridge
+import com.aqaraassistant.app.automation.runtime.AutomationRuntimeHandler
 import com.aqaraassistant.app.assistant.V3AssistantMode
 import com.aqaraassistant.app.assistant.V3AssistantScreen
 import com.aqaraassistant.app.assistant.V3AssistantUiState
 import com.aqaraassistant.app.assistant.V3ChatMessage
 import com.aqaraassistant.app.assistant.V3ChatRole
+import com.aqaraassistant.app.home.DevicePowerStateMerge
 import com.aqaraassistant.app.home.V3HomeDevice
 import com.aqaraassistant.app.home.V3HomeDeviceKind
 import com.aqaraassistant.app.home.V3HomeRoom
@@ -66,11 +89,17 @@ import com.aqaraassistant.app.model.TextModelProfile
 import com.aqaraassistant.app.model.migrateLegacyCredentials
 import com.aqaraassistant.app.model.openTextModelGateway
 import com.aqaraassistant.app.model.textModelSupportsTools
+import com.aqaraassistant.app.location.HomeLocationChip
+import com.aqaraassistant.app.location.HomeLocationResolver
 import com.aqaraassistant.app.permissions.AppPermissionKind
 import com.aqaraassistant.app.permissions.AppPermissionStatus
+import com.aqaraassistant.app.permissions.PermissionRequestHelper
+import com.aqaraassistant.app.readiness.AppReadinessInput
+import com.aqaraassistant.app.readiness.AppSessionReadiness
 import com.aqaraassistant.app.update.ApkDownloadResult
 import com.aqaraassistant.app.update.AppUpdateChecker
 import com.aqaraassistant.app.update.AppUpdateManifest
+import com.aqaraassistant.app.update.UpdateAvailability
 import com.aqaraassistant.app.update.UpdateCheckResult
 import com.aqaraassistant.app.storage.AppLanguagePreference
 import com.aqaraassistant.designsystem.V3Orb
@@ -119,9 +148,16 @@ import com.aqaraassistant.voice.VoiceHost
 import com.aqaraassistant.voice.VoiceResolution
 import com.aqaraassistant.voice.VoiceResolver
 import com.aqaraassistant.voice.VoiceState
+import com.aqaraassistant.app.voice.VoiceDismissMatcher
+import com.aqaraassistant.app.voice.VoiceSpeechActivity
+import com.aqaraassistant.app.proactive.toCard
+import com.aqaraassistant.app.proactive.runtime.ProactiveRuntimeHooks
 import host.LocalExecutionAttempt
 import host.LocalExecutionHistory
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -174,9 +210,12 @@ data class V3LocalHomeState(
     val updateManifestUrl: String = AppUpdateManifest.DEFAULT_MANIFEST_URL,
     val updateMessage: String? = null,
     val pendingUpdate: AppUpdateManifest? = null,
+    val amapWebKeyConfigured: Boolean = false,
     val voiceStt: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val voiceTts: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val voicePrefs: VoicePreferences = VoicePreferences(),
+    val proactivePrefs: com.aqaraassistant.app.proactive.ProactiveIntelligencePrefs =
+        com.aqaraassistant.app.proactive.ProactiveIntelligencePrefs(),
     val voiceTestHint: String? = null,
     val hiddenDevices: List<HiddenDeviceRecord> = emptyList(),
     val connectionHint: String? = null,
@@ -186,6 +225,11 @@ data class V3LocalHomeState(
     val assistantMode: V3AssistantMode = V3AssistantMode.Idle,
     val assistantText: String? = null,
     val assistantHint: String? = null,
+    val customMcpServers: List<com.aqaraassistant.app.custommcp.CustomMcpServerProfile> = emptyList(),
+    val customMcpBusyId: String? = null,
+    val customMcpMessages: Map<String, String> = emptyMap(),
+    val customMcpDiscovered: Map<String, List<com.aqaraassistant.app.custommcp.CustomMcpDiscoveredTool>> = emptyMap(),
+    val updateBannerDismissed: Boolean = false,
 ) {
     override fun toString() = "V3LocalHomeState(redacted)"
 }
@@ -203,9 +247,40 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     internal val aiSceneFeedback = aiSceneFeedbackMutable.asStateFlow()
     private val memoryTriplesMutable = MutableStateFlow(memoryGraph.triples())
     internal val memoryTriples = memoryTriplesMutable.asStateFlow()
+    private val localAutomationStore = AutomationRuleStore(application)
+    private val localAutomationsMutable = MutableStateFlow(localAutomationStore.rules())
+    internal val localAutomations = localAutomationsMutable.asStateFlow()
+    private val operationLogStore = com.aqaraassistant.app.proactive.OperationLogStore(application)
+    private val proactiveStateStore = com.aqaraassistant.app.proactive.ProactiveStateStore(application)
+    private val proactiveCardsMutable = MutableStateFlow<List<com.aqaraassistant.app.proactive.ProactiveRecommendationCard>>(emptyList())
+    internal val proactiveCards = proactiveCardsMutable.asStateFlow()
+    private val phoneAutoDraftMutable = MutableStateFlow<AutomationAiDraft?>(null)
+    internal val phoneAutoDraft = phoneAutoDraftMutable.asStateFlow()
+    private val sensorAutoDraftMutable = MutableStateFlow<AutomationAiDraft?>(null)
+    internal val sensorAutoDraft = sensorAutoDraftMutable.asStateFlow()
+    private val phoneAutoBusyMutable = MutableStateFlow(false)
+    internal val phoneAutoBusy = phoneAutoBusyMutable.asStateFlow()
+    private val sensorAutoBusyMutable = MutableStateFlow(false)
+    internal val sensorAutoBusy = sensorAutoBusyMutable.asStateFlow()
+    private val aiSceneDraftMutable = MutableStateFlow<AiSceneDraft?>(null)
+    internal val aiSceneDraft = aiSceneDraftMutable.asStateFlow()
+    private val aiSceneBusyMutable = MutableStateFlow(false)
+    internal val aiSceneBusy = aiSceneBusyMutable.asStateFlow()
+    private val homeLocationResolver by lazy {
+        HomeLocationResolver(
+            getApplication(),
+            prefs,
+        ) {
+            val stored = secrets.load(PermissionRequestHelper.AMAP_SECRET_KEY)
+            (stored as? ProviderSecretStore.ReadResult.Available)?.value
+        }
+    }
+    private val homeLocationMutable = MutableStateFlow<HomeLocationChip>(HomeLocationChip.Locating)
+    internal val homeLocation = homeLocationMutable.asStateFlow()
     private val mutable = MutableStateFlow(
         V3LocalHomeState(
             voicePrefs = prefs.voicePreferences(),
+            proactivePrefs = prefs.proactiveIntelligencePrefs(),
             hiddenDevices = prefs.hiddenDevices(),
         ),
     )
@@ -217,6 +292,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private var deviceBindings = emptyMap<String, DeviceBinding>()
     private val endpointIdByKey = mutableMapOf<String, String>()
     private val deviceStatusesByKey = mutableMapOf<String, AqaraDeviceStatus>()
+    /** Device key → (desired power, deadline ms) while waiting for cloud readback to catch up. */
+    private val pendingPowerWriteByKey = mutableMapOf<String, Pair<AqaraPower, Long>>()
     private val busyKeys = mutableSetOf<String>()
     @Volatile private var lastStatusSyncAtMs = 0L
     @Volatile private var homeNeedsStatusRefresh = false
@@ -237,6 +314,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private var autoSpeakJob: Job? = null
     private var voiceTestJob: Job? = null
     private var silenceAutoSubmitJob: Job? = null
+    private var listenIdleJob: Job? = null
+    private var listenIdleTurnId: Long? = null
+    private var listenIdleEpoch = 0
+    @Volatile private var voiceEndAfterDismiss = false
     private val voiceChanges = mutableMapOf<String, Job>()
 
     private val lightMutable = MutableStateFlow<V3LightPowerUi?>(null)
@@ -302,8 +383,11 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private var voiceStartEpoch = 0L
     private val preparingVoice = MutableStateFlow(false)
     internal val voicePreparing = preparingVoice.asStateFlow()
+    private val sessionHydration = CompletableDeferred<Unit>()
     private var lightJob: Job? = null
     private var writeJob: Job? = null
+    private val customMcpSchemaMap = mutableMapOf<String, kotlinx.serialization.json.JsonObject>()
+    private var customMcpJob: Job? = null
 
     private data class DeviceBinding(
         val key: String,
@@ -338,12 +422,34 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         getApplication<Application>().checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
 
+    internal suspend fun awaitSessionHydration() {
+        sessionHydration.await()
+    }
+
+    private fun readinessInput(): AppReadinessInput {
+        val snapshot = state.value
+        return AppReadinessInput(
+            microphoneGranted = hasMicrophonePermission(),
+            voiceStt = snapshot.voiceStt,
+            voiceTts = snapshot.voiceTts,
+            activeTextModelStatus = AppSessionReadiness.activeTextStatus(
+                snapshot.activeTextModelId,
+                snapshot.textModelStatusById,
+            ),
+            hasActiveTextModel = snapshot.activeTextModelId != null &&
+                snapshot.textModelProfiles.any { it.id == snapshot.activeTextModelId },
+        )
+    }
+
+    private fun voiceAssistReady(): Boolean =
+        AppSessionReadiness.evaluateVoiceAssist(readinessInput()).ready
+
     private fun voiceStartDecision(confirmed: Boolean, checkPreparing: Boolean): VoiceStartDecision =
         decideVoiceStart(
             confirmed = confirmed,
             foreground = foreground,
             micPermission = hasMicrophonePermission(),
-            keyConfiguration = state.value.voiceConfigured(),
+            keyConfiguration = voiceAssistReady(),
             busy = voiceState.value.isVoiceRunning() || assistantTurn?.isActive == true ||
                 voiceChanges.values.any { it.isActive } || (checkPreparing && voicePrepare?.isActive == true),
         )
@@ -354,7 +460,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         voiceCallActiveMutable.value = true
         voiceUserCaptionMutable.value = null
         voiceReplyCaptionMutable.value = null
-        if (autoStart && hasMicrophonePermission() && state.value.voiceConfigured()) {
+        if (autoStart && hasMicrophonePermission() && voiceAssistReady()) {
             startVoice(confirmed = true)
         }
     }
@@ -362,6 +468,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     internal fun exitVoiceCall() {
         silenceAutoSubmitJob?.cancel()
         silenceAutoSubmitJob = null
+        cancelListenIdleTimeout()
+        listenIdleTurnId = null
+        voiceEndAfterDismiss = false
         voiceCallActiveMutable.value = false
         voiceUserCaptionMutable.value = null
         voiceReplyCaptionMutable.value = null
@@ -430,6 +539,35 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         mutable.update { it.copy(assistantText = null, assistantHint = null) }
     }
 
+    private fun listenIdleTimeoutMs(): Long =
+        state.value.voicePrefs.listenIdleTimeoutSeconds.coerceIn(1, 120) * 1000L
+
+    private fun cancelListenIdleTimeout() {
+        listenIdleJob?.cancel()
+        listenIdleJob = null
+    }
+
+    private fun scheduleListenIdleTimeout(onTimeout: () -> Unit) {
+        cancelListenIdleTimeout()
+        val epoch = ++listenIdleEpoch
+        listenIdleJob = viewModelScope.launch {
+            delay(listenIdleTimeoutMs())
+            if (epoch == listenIdleEpoch) onTimeout()
+        }
+    }
+
+    private fun resetListenIdleTimeout(onTimeout: () -> Unit) {
+        scheduleListenIdleTimeout(onTimeout)
+    }
+
+    private suspend fun handleVoiceDismiss(heard: String, endAfterAck: Boolean): Boolean {
+        if (!VoiceDismissMatcher.isDismiss(heard)) return false
+        cancelListenIdleTimeout()
+        if (endAfterAck) voiceEndAfterDismiss = true
+        speakBlocking("好的")
+        return true
+    }
+
     /** Immediately aborts ALL active TTS playback so the microphone never records speaker output. */
     private fun stopAllPlaybackNow() {
         autoSpeakJob?.cancel()
@@ -459,6 +597,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     // --- Home Page In-Place Gemini Voice Bar (never leaves Home page!) ---
     internal fun stopHomeVoiceBar() {
+        cancelListenIdleTimeout()
         homeSilenceJob?.cancel()
         homeSilenceJob = null
         homeTurn?.finishInput()
@@ -477,27 +616,41 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             stopHomeVoiceBar()
             return
         }
-        if (!hasMicrophonePermission() || state.value.voiceStt !in usableVoiceCredentials || state.value.activeTextCredential() !in usableVoiceCredentials) {
-            homeBarStatusMutable.value = "请先在「我的」配置模型与语音识别并允许麦克风"
-            return
+        homeVoiceJob?.cancel()
+        homeVoiceJob = viewModelScope.launch {
+            awaitSessionHydration()
+            val readiness = AppSessionReadiness.evaluateVoiceAssist(readinessInput())
+            if (!readiness.ready) {
+                val app = getApplication<Application>()
+                homeBarStatusMutable.value = readiness.userMessage(app).ifBlank {
+                    app.getString(R.string.assist_configure_hint)
+                }
+                return@launch
+            }
+            startHomeGeminiBarSession(greeting)
         }
+    }
+
+    private suspend fun startHomeGeminiBarSession(greeting: String) {
         stopAllPlaybackNow()
         cancelHoldToTalk()
         homeBarActiveMutable.value = true
         homeBarTranscriptMutable.value = null
         homeBarStatusMutable.value = greeting
-        homeVoiceJob = viewModelScope.launch {
-            try {
+        try {
                 // 1) Speak greeting first so mic opens ONLY after speaker finishes
                 speakBlocking(greeting)
                 delay(220L)
-                ensureActive()
+                coroutineContext.ensureActive()
                 // 2) Open mic and listen with auto-endpointing (1.4s silence after speech)
                 homeBarStatusMutable.value = "🎙 正在听你说…"
                 val turn = azMicrophone.newTurn()
                 homeTurn = turn
                 var latestInterim = ""
                 var finalText = ""
+                scheduleListenIdleTimeout {
+                    homeTurn?.finishInput()
+                }
                 val asr = DoubaoRealtimeAsr { localSpeechKey(VOICE_STT) }
                 try {
                     asr.recognize(turn.frames).collect { item ->
@@ -505,7 +658,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                             is Transcript.Interim -> {
                                 latestInterim = item.text
                                 homeBarTranscriptMutable.value = "🎙 ${item.text}"
-                                if (item.text.isNotBlank()) {
+                                if (VoiceDismissMatcher.isDismiss(item.text)) {
+                                    homeTurn?.finishInput()
+                                } else if (VoiceSpeechActivity.isValidAsrSpeech(item.text)) {
+                                    resetListenIdleTimeout { homeTurn?.finishInput() }
                                     homeSilenceJob?.cancel()
                                     homeSilenceJob = viewModelScope.launch {
                                         delay(1400L)
@@ -520,6 +676,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                         }
                     }
                 } finally {
+                    cancelListenIdleTimeout()
                     homeSilenceJob?.cancel()
                     homeSilenceJob = null
                     homeTurn = null
@@ -528,9 +685,11 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 if (heard.isBlank()) {
                     homeBarStatusMutable.value = null
                     homeBarTranscriptMutable.value = null
-                    return@launch
+                    return
                 }
+                if (handleVoiceDismiss(heard, endAfterAck = false)) return
                 // 3) Process via AI + MCP right on Home, then speak reply
+                cancelListenIdleTimeout()
                 homeBarStatusMutable.value = "✦ 正在处理…"
                 appendChat(V3ChatRole.User, heard)
                 val reply = executeLlmWithHomeTools(heard, forVoice = true)
@@ -540,14 +699,13 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 homeBarStatusMutable.value = "🔊 正在回复…"
                 speakBlocking(reply)
                 homeBarStatusMutable.value = null
-            } catch (c: CancellationException) {
-                throw c
-            } catch (_: Exception) {
-                homeBarStatusMutable.value = "语音处理未完成，请再试一次"
-            } finally {
-                homeBarActiveMutable.value = false
-                homeTurn = null
-            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+            homeBarStatusMutable.value = "语音处理未完成，请再试一次"
+        } finally {
+            homeBarActiveMutable.value = false
+            homeTurn = null
         }
     }
 
@@ -571,12 +729,20 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 ensureActive()
                 val turn = azMicrophone.newTurn()
                 homeTurn = turn
+                scheduleListenIdleTimeout {
+                    homeTurn?.finishInput()
+                }
                 val asr = DoubaoRealtimeAsr { localSpeechKey(VOICE_STT) }
                 asr.recognize(turn.frames).collect { item ->
                     when (item) {
                         is Transcript.Interim -> {
                             latestInterim = item.text
                             homeBarTranscriptMutable.value = "🎙 ${item.text}（松手发送）"
+                            if (VoiceDismissMatcher.isDismiss(item.text)) {
+                                homeTurn?.finishInput()
+                            } else if (VoiceSpeechActivity.isValidAsrSpeech(item.text)) {
+                                resetListenIdleTimeout { homeTurn?.finishInput() }
+                            }
                         }
                         is Transcript.Final -> {
                             finalText = item.text
@@ -589,9 +755,19 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             } catch (_: Exception) {
                 homeBarStatusMutable.value = "识别未完成，请重试"
             } finally {
+                cancelListenIdleTimeout()
                 homeTurn = null
                 val recognized = finalText.trim().ifBlank { latestInterim.trim() }
                 if (recognized.isNotBlank() && foreground) {
+                    if (VoiceDismissMatcher.isDismiss(recognized)) {
+                        try {
+                            speakBlocking("好的")
+                        } catch (_: CancellationException) {
+                        }
+                        homeBarStatusMutable.value = null
+                        homeBarActiveMutable.value = false
+                        return@launch
+                    }
                     homeBarStatusMutable.value = "✦ 正在执行…"
                     homeBarTranscriptMutable.value = recognized
                     appendChat(V3ChatRole.User, recognized)
@@ -644,12 +820,20 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 ensureActive()
                 val turn = azMicrophone.newTurn()
                 holdTurn = turn
+                scheduleListenIdleTimeout {
+                    holdTurn?.finishInput()
+                }
                 val asr = DoubaoRealtimeAsr { localSpeechKey(VOICE_STT) }
                 asr.recognize(turn.frames).collect { item ->
                     when (item) {
                         is Transcript.Interim -> {
                             latestInterim = item.text
                             holdTranscriptMutable.value = item.text
+                            if (VoiceDismissMatcher.isDismiss(item.text)) {
+                                holdTurn?.finishInput()
+                            } else if (VoiceSpeechActivity.isValidAsrSpeech(item.text)) {
+                                resetListenIdleTimeout { holdTurn?.finishInput() }
+                            }
                         }
                         is Transcript.Final -> {
                             finalText = item.text
@@ -662,12 +846,20 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             } catch (_: Exception) {
                 mutable.update { it.copy(assistantHint = "语音识别失败，请检查豆包 STT 配置或网络。") }
             } finally {
+                cancelListenIdleTimeout()
                 holdActiveMutable.value = false
                 holdTurn = null
                 val recognized = finalText.trim().ifBlank { latestInterim.trim() }
                 holdTranscriptMutable.value = null
                 if (recognized.isNotBlank() && foreground) {
-                    sendText(recognized)
+                    if (VoiceDismissMatcher.isDismiss(recognized)) {
+                        try {
+                            speakBlocking("好的")
+                        } catch (_: CancellationException) {
+                        }
+                    } else {
+                        sendText(recognized)
+                    }
                 }
             }
         }
@@ -678,6 +870,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun cancelHoldToTalk() {
+        cancelListenIdleTimeout()
         holdTurn?.finishInput()
         holdTurn = null
         holdJob?.cancel()
@@ -696,6 +889,11 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     // --- Bidirectional Voice Call Turn Resolution via LLM + Aqara MCP ---
     private suspend fun resolveVoiceTurn(heard: String): VoiceResolution {
         coroutineContext.ensureActive()
+        if (VoiceDismissMatcher.isDismiss(heard)) {
+            voiceEndAfterDismiss = true
+            voiceUserCaptionMutable.value = heard
+            return VoiceResolution.Reply("好的")
+        }
         voiceUserCaptionMutable.value = heard
         appendChat(V3ChatRole.User, heard)
         val reply = executeLlmWithHomeTools(heard, forVoice = true)
@@ -786,6 +984,20 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                         }
                     }
                     put("required", buildJsonArray { add(JsonPrimitive("name")); add(JsonPrimitive("actions")) })
+                },
+            ),
+            LlmToolDefinition(
+                name = "propose_local_automation",
+                description = "根据自然语言生成手机端自动化规则草案（蓝牙/WiFi/地理围栏/传感器/时间等），仅预览，须经用户确认后才保存",
+                inputSchema = buildJsonObject {
+                    put("type", "object")
+                    putJsonObject("properties") {
+                        putJsonObject("description") {
+                            put("type", "string")
+                            put("description", "用户描述的自动化，例如：连上车载蓝牙就打开车库灯；客厅温度超过28度开空调")
+                        }
+                    }
+                    put("required", buildJsonArray { add(JsonPrimitive("description")) })
                 },
             ),
             LlmToolDefinition(
@@ -992,6 +1204,13 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 appendChat(V3ChatRole.Tool, "✦ 已创建 AI 场景「$name」：$summary")
                 "已成功创建并保存 AI 场景「$name」（$summary），可在首页「场景及自动化」一键执行或语音触发。"
             }
+            "propose_local_automation" -> {
+                val description = (args["description"] as? JsonPrimitive)?.content?.trim().orEmpty()
+                if (description.isEmpty()) return "请描述想要的自动化规则。"
+                generatePhoneAutomationFromText(description)
+                appendChat(V3ChatRole.Tool, "⚙ 已生成手机自动化预览，请在「记忆偏好/场景/自动化」页确认后才会保存。")
+                return "已生成自动化预览。未经您确认不会保存或执行；请在弹窗中检查触发条件与动作。"
+            }
             "create_automation" -> {
                 val name = (args["name"] as? JsonPrimitive)?.content?.trim().orEmpty()
                 val time = (args["time"] as? JsonPrimitive)?.content?.trim().orEmpty()
@@ -1143,10 +1362,40 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         if (secret == null) {
             return "请先到「我的」配置 ${profile.name} 的 API Key。"
         }
-        val tools = if (textModelSupportsTools(profile)) smartHomeToolDefinitions() else emptyList()
+        val homeTools = smartHomeToolDefinitions()
+        val customTools = if (textModelSupportsTools(profile)) {
+            com.aqaraassistant.app.custommcp.CustomMcpLlmBridge.toLlmDefinitions(
+                state.value.customMcpServers,
+                customMcpSchemaMap,
+            )
+        } else {
+            emptyList()
+        }
+        val (tools, toolsLimitNote) = if (textModelSupportsTools(profile)) {
+            com.aqaraassistant.app.custommcp.CustomMcpLlmBridge.truncateForModel(homeTools, customTools)
+        } else {
+            emptyList<LlmToolDefinition>() to null
+        }
+        val enabledCustomCount = customTools.size
+        if (enabledCustomCount > com.aqaraassistant.app.custommcp.CustomMcpLimits.MAX_ENABLED_TOOLS) {
+            mutable.update {
+                it.copy(assistantHint = "第三方 MCP 工具过多（$enabledCustomCount），建议减少启用数量。")
+            }
+        }
         val historyMessages = mutableListOf<LlmMessage>(
             LlmMessage.System(
-                buildHomeContextPrompt() + if (forVoice) " 请用自然口语化的简短中文回复，适合语音对话朗读。" else "",
+                buildString {
+                    append(buildHomeContextPrompt())
+                    toolsLimitNote?.let { append(" ").append(it) }
+                    append(
+                        if (customTools.isNotEmpty()) {
+                            " 第三方 MCP 工具仅用于检索与数据处理，不得用于操控家中设备。"
+                        } else {
+                            ""
+                        },
+                    )
+                    if (forVoice) append(" 请用自然口语化的简短中文回复，适合语音对话朗读。")
+                },
             ),
         )
         val recent = chatMessages.value.dropLast(1).takeLast(8)
@@ -1193,7 +1442,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     historyMessages += LlmMessage.Assistant(buffer.toString().ifBlank { null }, proposals)
                     for (proposal in proposals) {
                         val toolResult = try {
-                            executeSmartHomeTool(proposal)
+                            executeChatTool(proposal)
                         } catch (c: CancellationException) {
                             throw c
                         } catch (_: Exception) {
@@ -1249,12 +1498,15 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 if (canSwitch) {
                     val currentPower = existing?.power
                     if (currentPower != null) {
-                        directSetDevicePower(binding, currentPower.opposite)
+                        val desired = currentPower.opposite
+                        applyOptimisticPower(binding.key, desired)
+                        directSetDevicePower(binding, desired)
                     } else {
-                        // First fetch latest status; if it has power, toggle it!
                         val freshPower = fetchSingleDeviceStatus(binding)?.power
                         if (freshPower != null) {
-                            directSetDevicePower(binding, freshPower.opposite)
+                            val desired = freshPower.opposite
+                            applyOptimisticPower(binding.key, desired)
+                            directSetDevicePower(binding, desired)
                         }
                     }
                 } else {
@@ -1299,6 +1551,22 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private fun applyOptimisticPower(key: String, desired: AqaraPower) {
+        val merged = DevicePowerStateMerge.optimisticStatus(deviceStatusesByKey[key], desired)
+        deviceStatusesByKey[key] = merged
+        pendingPowerWriteByKey[key] = desired to (System.currentTimeMillis() + 8_000L)
+        rebuildHomeFromSnapshot()
+    }
+
+    private fun clearPendingPower(key: String, confirmed: AqaraPower? = null) {
+        val pending = pendingPowerWriteByKey[key]
+        if (confirmed != null && pending?.first == confirmed) {
+            pendingPowerWriteByKey.remove(key)
+        } else if (pending != null && System.currentTimeMillis() > pending.second) {
+            pendingPowerWriteByKey.remove(key)
+        }
+    }
+
     private suspend fun directSetDevicePower(binding: DeviceBinding, desired: AqaraPower): String {
         val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
         if (stored !is ProviderSecretStore.ReadResult.Available) return "未配置 Aqara Token"
@@ -1311,15 +1579,37 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             val updated = controller.setPower(epId, desired)
             return if (updated != null) {
                 attempt = LocalExecutionAttempt.READBACK_VERIFIED
-                deviceStatusesByKey[binding.key] = updated
+                val displayed = deviceStatusesByKey[binding.key]
+                val merged = DevicePowerStateMerge.mergeAfterCommand(displayed, updated, desired)
+                deviceStatusesByKey[binding.key] = merged
+                if (merged.power == desired) clearPendingPower(binding.key, desired)
                 rebuildHomeFromSnapshot()
+                if (prefs.proactiveIntelligencePrefs().enabled) {
+                    com.aqaraassistant.app.proactive.ProactiveOperationLogger.logDeviceControl(
+                        getApplication(),
+                        AiSceneAction(
+                            deviceQuery = binding.deviceName,
+                            roomName = binding.roomName,
+                            power = if (desired == AqaraPower.ON) "on" else "off",
+                        ),
+                    )
+                }
                 if (desired == AqaraPower.ON) "已开启" else "已关闭"
             } else {
                 controller.readStatus(epId)?.let { actual ->
-                    deviceStatusesByKey[binding.key] = actual
+                    val displayed = deviceStatusesByKey[binding.key]
+                    deviceStatusesByKey[binding.key] = DevicePowerStateMerge.mergeAfterCommand(
+                        displayed,
+                        actual,
+                        pendingPowerWriteByKey[binding.key]?.first ?: desired,
+                    )
                     rebuildHomeFromSnapshot()
                 }
-                "已发送指令但核实设备状态未改变，请重试"
+                if (deviceStatusesByKey[binding.key]?.power == desired) {
+                    if (desired == AqaraPower.ON) "已开启" else "已关闭"
+                } else {
+                    "已发送指令但核实设备状态未改变，请重试"
+                }
             }
         } catch (c: CancellationException) {
             throw c
@@ -1584,6 +1874,231 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         aiAutomationsMutable.value = aiStore.deleteAutomation(id)
     }
 
+    fun toggleLocalAutomation(id: String, enabled: Boolean) {
+        localAutomationsMutable.value = localAutomationStore.toggle(id, enabled)
+        AutomationBootstrap.sync(getApplication())
+    }
+
+    fun deleteLocalAutomation(id: String) {
+        localAutomationsMutable.value = localAutomationStore.delete(id)
+        AutomationBootstrap.sync(getApplication())
+    }
+
+    fun dismissPhoneAutoDraft() { phoneAutoDraftMutable.value = null }
+    fun dismissSensorAutoDraft() { sensorAutoDraftMutable.value = null }
+    fun dismissAiSceneDraft() { aiSceneDraftMutable.value = null }
+
+    fun confirmPhoneAutoDraft() = confirmLocalAutoDraft(phoneAutoDraftMutable)
+    fun confirmSensorAutoDraft() = confirmLocalAutoDraft(sensorAutoDraftMutable)
+
+    private fun confirmLocalAutoDraft(holder: MutableStateFlow<AutomationAiDraft?>) {
+        val draft = holder.value?.rule ?: return
+        localAutomationsMutable.value = localAutomationStore.upsert(draft)
+        holder.value = null
+        AutomationBootstrap.sync(getApplication())
+    }
+
+    fun confirmAiSceneDraft() {
+        val scene = aiSceneDraftMutable.value?.scene ?: return
+        aiScenesMutable.value = aiStore.upsertScene(scene)
+        aiSceneDraftMutable.value = null
+    }
+
+    fun runLocalAutomationNow(rule: LocalAutomationRule) {
+        viewModelScope.launch {
+            val res = executeLocalAutomationRule(rule)
+            aiSceneFeedbackMutable.value = "⚙ 「${rule.name}」：$res"
+        }
+    }
+
+    fun generatePhoneAutomationFromText(text: String) = generateAutomationFromText(
+        text,
+        setOf(
+            AutomationTriggerKind.TIME,
+            AutomationTriggerKind.BLUETOOTH,
+            AutomationTriggerKind.WIFI,
+            AutomationTriggerKind.GEOFENCE,
+        ),
+        phoneAutoDraftMutable,
+        phoneAutoBusyMutable,
+    )
+
+    fun generateSensorAutomationFromText(text: String) = generateAutomationFromText(
+        text,
+        setOf(AutomationTriggerKind.AQARA_SENSOR),
+        sensorAutoDraftMutable,
+        sensorAutoBusyMutable,
+    )
+
+    fun generateAiSceneFromText(text: String) {
+        if (text.isBlank() || aiSceneBusyMutable.value) return
+        aiSceneBusyMutable.value = true
+        viewModelScope.launch {
+            try {
+                val deviceLines = deviceResolveHints().map { "${it.displayName} room=${it.roomName}" }
+                val system = AiSceneAiCodegen.systemPrompt(deviceLines)
+                val profile = activeTextProfile() ?: run {
+                    aiSceneDraftMutable.value = AiSceneDraft(null, emptyList(), "未配置文字模型")
+                    return@launch
+                }
+                val stored = withContext(Dispatchers.IO) { secrets.load(profile.secretStorageKey()) }
+                val secret = (stored as? ProviderSecretStore.ReadResult.Available)?.value
+                if (secret == null) {
+                    aiSceneDraftMutable.value = AiSceneDraft(null, emptyList(), "文字模型凭据不可用")
+                    return@launch
+                }
+                val client = openTextModelGateway(profile) { secret }
+                val reply = StringBuilder()
+                client.stream(
+                    LlmRequest(
+                        model = profile.model,
+                        messages = listOf(LlmMessage.System(system), LlmMessage.User(text)),
+                        tools = emptyList(),
+                    ),
+                ).collect { ev ->
+                    if (ev is LlmEvent.TextDelta) reply.append(ev.text)
+                }
+                aiSceneDraftMutable.value = AiSceneAiCodegen.parseLlmJson(reply.toString())
+            } catch (_: Exception) {
+                aiSceneDraftMutable.value = AiSceneDraft(null, emptyList(), "AI 生成失败")
+            } finally {
+                aiSceneBusyMutable.value = false
+            }
+        }
+    }
+
+    private fun generateAutomationFromText(
+        text: String,
+        allowedTriggers: Set<AutomationTriggerKind>,
+        draftHolder: MutableStateFlow<AutomationAiDraft?>,
+        busy: MutableStateFlow<Boolean>,
+    ) {
+        if (text.isBlank() || busy.value) return
+        busy.value = true
+        viewModelScope.launch {
+            try {
+                val hints = deviceResolveHints()
+                if (syncedScenes.isEmpty()) {
+                    try { loadScenesInternal() } catch (_: Exception) {}
+                }
+                val scenes = syncedScenes
+                val system = AutomationAiCodegen.systemPrompt(hints, scenes, allowedTriggers)
+                val profile = activeTextProfile() ?: run {
+                    draftHolder.value = AutomationAiDraft(null, emptyList(), "未配置文字模型")
+                    return@launch
+                }
+                val stored = withContext(Dispatchers.IO) { secrets.load(profile.secretStorageKey()) }
+                val secret = (stored as? ProviderSecretStore.ReadResult.Available)?.value
+                if (secret == null) {
+                    draftHolder.value = AutomationAiDraft(null, emptyList(), "文字模型凭据不可用")
+                    return@launch
+                }
+                val client = openTextModelGateway(profile) { secret }
+                val reply = StringBuilder()
+                client.stream(
+                    LlmRequest(
+                        model = profile.model,
+                        messages = listOf(LlmMessage.System(system), LlmMessage.User(text)),
+                        tools = emptyList(),
+                    ),
+                ).collect { ev ->
+                    if (ev is LlmEvent.TextDelta) reply.append(ev.text)
+                }
+                var draft = AutomationAiCodegen.parseLlmJson(reply.toString())
+                val rule = draft.rule
+                if (rule != null && rule.trigger.kind !in allowedTriggers) {
+                    draft = AutomationAiDraft(null, draft.warnings, "触发类型不在本区域允许范围")
+                }
+                draft.rule?.let { r ->
+                    val resolved = resolveAutomationReferences(r, hints, scenes)
+                    draft = draft.copy(rule = resolved.first, warnings = draft.warnings + resolved.second)
+                }
+                draftHolder.value = draft
+            } catch (_: Exception) {
+                draftHolder.value = AutomationAiDraft(null, emptyList(), "AI 生成失败，请重试")
+            } finally {
+                busy.value = false
+            }
+        }
+    }
+
+    private fun deviceResolveHints(): List<DeviceResolveHint> =
+        deviceBindings.values.mapNotNull { b ->
+            val endpointId = endpointIdByKey[b.key] ?: return@mapNotNull null
+            DeviceResolveHint(
+                endpointId = endpointId,
+                displayName = prefs.customNames()[b.stableId] ?: defaultCardName(b.endpointName, b.deviceName),
+                roomName = b.roomName,
+                deviceType = b.deviceType,
+            )
+        }
+
+    private fun resolveAutomationReferences(
+        rule: LocalAutomationRule,
+        hints: List<DeviceResolveHint>,
+        scenes: List<AqaraCatalogScene>,
+    ): Pair<LocalAutomationRule, List<String>> {
+        val warnings = mutableListOf<String>()
+        var trigger = rule.trigger
+        val sensor = trigger.sensor
+        if (sensor != null && sensor.endpointId.isBlank()) {
+            val id = AutomationAiCodegen.resolveDeviceEndpoint(hints, sensor.deviceName, null)
+            if (id == null) warnings += "未匹配传感器：${sensor.deviceName}"
+            else trigger = trigger.copy(sensor = sensor.copy(endpointId = id))
+        }
+        val actions = rule.actions.map { action ->
+            if (action.kind == AutomationActionKind.RUN_SCENE && action.sceneId.isNullOrBlank()) {
+                val name = action.sceneName.orEmpty()
+                val sid = AutomationAiCodegen.resolveSceneId(scenes, name)
+                if (sid == null) warnings += "未匹配场景：$name"
+                action.copy(sceneId = sid)
+            } else action
+        }
+        return rule.copy(trigger = trigger, actions = actions) to warnings
+    }
+
+    private suspend fun executeLocalAutomationRule(rule: LocalAutomationRule): String {
+        val notes = mutableListOf<String>()
+        for (action in rule.actions) {
+            when (action.kind) {
+                AutomationActionKind.DEVICE_CONTROL -> {
+                    val dev = action.device ?: continue
+                    notes += executeAiActions(listOf(dev.toAiSceneAction()))
+                }
+                AutomationActionKind.RUN_SCENE -> {
+                    val sceneId = action.sceneId
+                    val scene = if (!sceneId.isNullOrBlank()) {
+                        sceneById[sceneId]
+                    } else {
+                        syncedScenes.firstOrNull { it.name.equals(action.sceneName, true) }
+                    }
+                    if (scene == null) {
+                        notes += "未找到场景"
+                    } else {
+                        notes += if (runSceneInternal(scene)) "已执行场景「${scene.name}」" else "场景执行失败"
+                    }
+                }
+                AutomationActionKind.SPEAK -> {
+                    val msg = action.speakText.orEmpty()
+                    if (msg.isNotBlank()) {
+                        speakTextReplyIfEnabled(msg)
+                        notes += "已播报"
+                    }
+                }
+                AutomationActionKind.NOTIFY -> {
+                    AutomationNotificationHelper.showActionNotification(
+                        getApplication(),
+                        action.notifyTitle.orEmpty().ifBlank { rule.name },
+                        action.notifyBody.orEmpty().ifBlank { rule.name },
+                    )
+                    notes += "已通知"
+                }
+            }
+        }
+        localAutomationStore.markTriggered(rule.id, System.currentTimeMillis())
+        return notes.joinToString("；").ifBlank { "已完成" }
+    }
+
     fun addMemoryTriple(subject: String, relation: String, target: String, category: String, detail: String) {
         memoryTriplesMutable.value = memoryGraph.upsertTriple(subject, relation, target, category, detail)
     }
@@ -1598,6 +2113,111 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     fun clearMemoryGraph() {
         memoryTriplesMutable.value = memoryGraph.clearAll()
+    }
+
+    private fun refreshProactiveCards() {
+        proactiveCardsMutable.value = proactiveStateStore.activeRecommendations()
+            .map { it.toCard() }
+    }
+
+    fun setProactiveIntelligenceEnabled(enabled: Boolean) {
+        val updated = prefs.updateProactiveIntelligencePrefs { it.copy(enabled = enabled) }
+        mutable.update { it.copy(proactivePrefs = updated) }
+        if (!enabled) {
+            proactiveStateStore.saveActiveRecommendations(emptyList())
+            refreshProactiveCards()
+        }
+    }
+
+    fun clearProactiveOperationHistory() {
+        operationLogStore.clearAll()
+        proactiveStateStore.clearFeedback()
+        proactiveStateStore.saveActiveRecommendations(emptyList())
+        refreshProactiveCards()
+    }
+
+    fun ignoreProactiveRecommendation(recId: String) {
+        val rec = proactiveStateStore.activeRecommendations().firstOrNull { it.id == recId } ?: return
+        proactiveStateStore.recordIgnore(rec.patternKey)
+        proactiveStateStore.saveActiveRecommendations(
+            proactiveStateStore.activeRecommendations().filterNot { it.id == recId },
+        )
+        refreshProactiveCards()
+        com.aqaraassistant.app.proactive.runtime.ProactiveNotificationHelper.cancel(getApplication(), recId)
+    }
+
+    fun blockProactiveRecommendation(recId: String) {
+        val rec = proactiveStateStore.activeRecommendations().firstOrNull { it.id == recId } ?: return
+        proactiveStateStore.blockPattern(rec.patternKey)
+        proactiveStateStore.saveActiveRecommendations(
+            proactiveStateStore.activeRecommendations().filterNot { it.id == recId },
+        )
+        refreshProactiveCards()
+        com.aqaraassistant.app.proactive.runtime.ProactiveNotificationHelper.cancel(getApplication(), recId)
+    }
+
+    fun executeProactiveRecommendation(recId: String) {
+        viewModelScope.launch {
+            val rec = proactiveStateStore.activeRecommendations().firstOrNull { it.id == recId } ?: return@launch
+            when (rec.action.kind) {
+                com.aqaraassistant.app.proactive.ProactiveOperationKind.DEVICE_CONTROL -> {
+                    val act = rec.action.deviceAction ?: return@launch
+                    executeAiActions(listOf(act))
+                }
+                com.aqaraassistant.app.proactive.ProactiveOperationKind.RUN_SCENE -> {
+                    val scene = syncedScenes.firstOrNull {
+                        it.name.equals(rec.action.sceneName, true) ||
+                            rec.action.sceneId != null && it.name == rec.action.sceneId
+                    }
+                    if (scene != null) runSceneInternal(scene)
+                }
+            }
+            ignoreProactiveRecommendation(recId)
+        }
+    }
+
+    fun convertProactiveToAutomation(recId: String) {
+        val rec = proactiveStateStore.activeRecommendations().firstOrNull { it.id == recId } ?: return
+        val timeTrigger = AutomationTimeTrigger(
+            hour = rec.typicalHour,
+            minute = rec.typicalMinute,
+            weekdays = rec.weekdays,
+        )
+        val actions = when (rec.action.kind) {
+            com.aqaraassistant.app.proactive.ProactiveOperationKind.DEVICE_CONTROL -> {
+                val dev = rec.action.deviceAction ?: return
+                listOf(
+                    AutomationAction(
+                        kind = AutomationActionKind.DEVICE_CONTROL,
+                        device = AutomationDeviceAction(
+                            deviceQuery = dev.deviceQuery,
+                            roomName = dev.roomName,
+                            power = dev.power,
+                            brightness = dev.brightness,
+                            colorTempKelvin = dev.colorTempKelvin,
+                            color = dev.color,
+                        ),
+                    ),
+                )
+            }
+            com.aqaraassistant.app.proactive.ProactiveOperationKind.RUN_SCENE -> listOf(
+                AutomationAction(
+                    kind = AutomationActionKind.RUN_SCENE,
+                    sceneId = rec.action.sceneId,
+                    sceneName = rec.action.sceneName,
+                ),
+            )
+        }
+        val rule = LocalAutomationRule(
+            name = "主动智能：${rec.title.take(24)}",
+            trigger = AutomationTrigger(kind = AutomationTriggerKind.TIME, time = timeTrigger),
+            actions = actions,
+        )
+        val merged = localAutomationStore.rules() + rule
+        localAutomationStore.saveRules(merged)
+        localAutomationsMutable.value = merged
+        com.aqaraassistant.app.automation.runtime.AutomationBootstrap.sync(getApplication())
+        ignoreProactiveRecommendation(recId)
     }
 
     // --- Voice Preferences & TTS Test ---
@@ -1618,6 +2238,14 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     fun setAllowInterrupt(enabled: Boolean) {
         val updated = prefs.updateVoicePreferences { it.copy(allowInterrupt = enabled) }
+        mutable.update { it.copy(voicePrefs = updated) }
+    }
+
+    fun cycleListenIdleTimeoutSeconds() {
+        val choices = listOf(5, 8, 10, 15, 30)
+        val current = state.value.voicePrefs.listenIdleTimeoutSeconds
+        val next = choices[(choices.indexOf(current).takeIf { it >= 0 } ?: 0).let { (it + 1) % choices.size }]
+        val updated = prefs.updateVoicePreferences { it.copy(listenIdleTimeoutSeconds = next) }
         mutable.update { it.copy(voicePrefs = updated) }
     }
 
@@ -1675,6 +2303,32 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     init {
+        AutomationRuntimeBridge.handler = object : AutomationRuntimeHandler {
+            override suspend fun executeRule(rule: LocalAutomationRule): String =
+                executeLocalAutomationRule(rule)
+
+            override suspend fun readSensorAttributes(endpointId: String): Map<String, String>? {
+                val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
+                if (stored !is ProviderSecretStore.ReadResult.Available) return null
+                val credentials = McpCredentialProvider { id -> if (id == AqaraMcp.serverId) stored.value else null }
+                val controller = AqaraDeviceController(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
+                return try {
+                    val status = controller.readStatus(endpointId) ?: return null
+                    val map = status.attributes.toMutableMap()
+                    status.power?.let { map["on_off"] = if (it == mcp.AqaraPower.ON) "on" else "off" }
+                    status.brightnessPercent?.let { map["brightness"] = it.toString() }
+                    map
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }
+        AutomationBootstrap.sync(application)
+        ProactiveRuntimeHooks.homeCardCallback = { proactiveCardsMutable.value = it }
+        refreshProactiveCards()
+        reloadAmapKeyStatus()
+        refreshHomeLocation()
+
         // Scheduled AI Automation ticker (checks every 20s for matching HH:mm rules)
         viewModelScope.launch {
             val fmt = DateTimeFormatter.ofPattern("HH:mm")
@@ -1692,36 +2346,48 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             }
         }
         viewModelScope.launch {
-            val (stt, tts) = withContext(Dispatchers.IO) {
-                credentialStatus(secrets.load(VOICE_STT)) to credentialStatus(secrets.load(VOICE_TTS))
-            }
-            mutable.update {
-                it.copy(
-                    voiceStt = if (VOICE_STT !in voiceChanges) stt else it.voiceStt,
-                    voiceTts = if (VOICE_TTS !in voiceChanges) tts else it.voiceTts,
-                )
-            }
-        }
-        viewModelScope.launch {
-            val aqaraStatus = withContext(Dispatchers.IO) {
-                migrateLegacyCredentials(secrets, prefs)
-                credentialStatus(secrets.load("aqara"))
-            }
-            reloadTextModelState()
-            mutable.update { current ->
-                current.copy(
-                    aqara = if (aqaraChange == null) aqaraStatus else current.aqara,
-                    appLanguage = prefs.appLanguage(),
-                    autoUpdateEnabled = prefs.autoUpdateEnabled(),
-                    updateManifestUrl = prefs.updateManifestUrl(),
-                )
-            }
-            if (aqaraChange == null && aqaraStatus == V3CredentialStatus.SavedLocally) {
-                refreshAqara()
-            }
-            val app = getApplication<AqaraApplication>()
-            app.backgroundUpdateManifest?.let { manifest ->
-                mutable.update { it.copy(pendingUpdate = manifest, updateMessage = app.backgroundUpdateMessage) }
+            try {
+                coroutineScope {
+                    val voiceDeferred = async(Dispatchers.IO) {
+                        credentialStatus(secrets.load(VOICE_STT)) to credentialStatus(secrets.load(VOICE_TTS))
+                    }
+                    val coreDeferred = async(Dispatchers.IO) {
+                        migrateLegacyCredentials(secrets, prefs)
+                        credentialStatus(secrets.load("aqara"))
+                    }
+                    val (stt, tts) = voiceDeferred.await()
+                    mutable.update {
+                        it.copy(
+                            voiceStt = if (VOICE_STT !in voiceChanges) stt else it.voiceStt,
+                            voiceTts = if (VOICE_TTS !in voiceChanges) tts else it.voiceTts,
+                        )
+                    }
+                    val aqaraStatus = coreDeferred.await()
+                    reloadTextModelState()
+                    reloadCustomMcpServers()
+                    mutable.update { current ->
+                        current.copy(
+                            aqara = if (aqaraChange == null) aqaraStatus else current.aqara,
+                            appLanguage = prefs.appLanguage(),
+                            autoUpdateEnabled = prefs.autoUpdateEnabled(),
+                            updateManifestUrl = prefs.updateManifestUrl(),
+                        )
+                    }
+                    if (aqaraChange == null && aqaraStatus == V3CredentialStatus.SavedLocally) {
+                        refreshAqara()
+                    }
+                    val app = getApplication<AqaraApplication>()
+                    app.backgroundUpdateManifest?.let { manifest ->
+                        if (UpdateAvailability.hasNewerVersion(manifest, BuildConfig.VERSION_CODE)) {
+                            mutable.update {
+                                it.copy(pendingUpdate = manifest, updateMessage = app.backgroundUpdateMessage)
+                            }
+                        }
+                    }
+                    maybeCheckForUpdateOnForeground(force = false)
+                }
+            } finally {
+                sessionHydration.complete(Unit)
             }
         }
         // Bidirectional Voice Call manager:
@@ -1731,9 +2397,24 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             voiceState.collect { st ->
                 when (st) {
                     is VoiceState.Listening -> {
+                        if (voiceCallActiveMutable.value) {
+                            if (listenIdleTurnId != st.id) {
+                                listenIdleTurnId = st.id
+                                scheduleListenIdleTimeout {
+                                    if (voiceCallActiveMutable.value) exitVoiceCall()
+                                }
+                            }
+                        }
                         val interim = st.interim?.trim().orEmpty()
                         if (interim.isNotEmpty() && voiceCallActiveMutable.value) {
                             voiceUserCaptionMutable.value = interim
+                            if (VoiceDismissMatcher.isDismiss(interim)) {
+                                finishOrInterruptVoice()
+                            } else if (VoiceSpeechActivity.isValidAsrSpeech(interim)) {
+                                resetListenIdleTimeout {
+                                    if (voiceCallActiveMutable.value) exitVoiceCall()
+                                }
+                            }
                             silenceAutoSubmitJob?.cancel()
                             val turnId = st.id
                             silenceAutoSubmitJob = viewModelScope.launch {
@@ -1747,9 +2428,25 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                             }
                         }
                     }
-                    is VoiceState.Completed, is VoiceState.NoSpeech -> {
+                    is VoiceState.Resolving,
+                    is VoiceState.Speaking,
+                    is VoiceState.AwaitingDeviceResult,
+                    -> {
+                        cancelListenIdleTimeout()
+                        listenIdleTurnId = null
                         silenceAutoSubmitJob?.cancel()
                         silenceAutoSubmitJob = null
+                    }
+                    is VoiceState.Completed, is VoiceState.NoSpeech -> {
+                        cancelListenIdleTimeout()
+                        listenIdleTurnId = null
+                        silenceAutoSubmitJob?.cancel()
+                        silenceAutoSubmitJob = null
+                        if (voiceEndAfterDismiss) {
+                            voiceEndAfterDismiss = false
+                            exitVoiceCall()
+                            return@collect
+                        }
                         if (voiceCallActiveMutable.value && state.value.voicePrefs.continuousCall && foreground) {
                             delay(350)
                             if (voiceCallActiveMutable.value && foreground && !voiceState.value.isVoiceRunning()) {
@@ -1769,6 +2466,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                         }
                     }
                     else -> {
+                        cancelListenIdleTimeout()
+                        listenIdleTurnId = null
                         silenceAutoSubmitJob?.cancel()
                         silenceAutoSubmitJob = null
                     }
@@ -1783,6 +2482,130 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private fun activeTextProfile(): TextModelProfile? {
         val id = state.value.activeTextModelId ?: return null
         return state.value.textModelProfiles.firstOrNull { it.id == id }
+    }
+
+    private fun reloadCustomMcpServers() {
+        mutable.update { it.copy(customMcpServers = prefs.loadCustomMcpServers()) }
+    }
+
+    fun addCustomMcpExaPreset() {
+        saveCustomMcpServer(com.aqaraassistant.app.custommcp.CustomMcpServerProfile.exaSearchPreset(), null)
+    }
+
+    fun saveCustomMcpServer(profile: com.aqaraassistant.app.custommcp.CustomMcpServerProfile, secret: String?) {
+        if (customMcpJob?.isActive == true) return
+        customMcpJob = viewModelScope.launch {
+            val normalized = com.aqaraassistant.app.custommcp.CustomMcpServerProfile.create(
+                id = profile.id,
+                displayName = profile.displayName,
+                endpointUrl = profile.endpointUrl,
+                transport = profile.transport,
+                authType = profile.authType,
+                customHeaderName = profile.customHeaderName,
+                enabled = profile.enabled,
+                tools = profile.tools,
+            ) ?: return@launch
+            val secretTrim = secret?.trim().orEmpty()
+            if (normalized.authType != com.aqaraassistant.app.custommcp.CustomMcpAuthType.NONE && secretTrim.isNotEmpty()) {
+                withContext(Dispatchers.IO) { secrets.save(normalized.secretStorageKey(), secretTrim) }
+            }
+            val list = prefs.loadCustomMcpServers().filterNot { it.id == normalized.id } + normalized
+            prefs.saveCustomMcpServers(list)
+            reloadCustomMcpServers()
+        }
+    }
+
+    fun removeCustomMcpServer(id: String) {
+        if (customMcpJob?.isActive == true) return
+        customMcpJob = viewModelScope.launch {
+            withContext(Dispatchers.IO) { secrets.remove(com.aqaraassistant.app.custommcp.CustomMcpServerProfile.secretStorageKey(id)) }
+            prefs.saveCustomMcpServers(prefs.loadCustomMcpServers().filterNot { it.id == id })
+            customMcpSchemaMap.keys.filter { it.startsWith("$id::") }.forEach { customMcpSchemaMap.remove(it) }
+            mutable.update {
+                it.copy(
+                    customMcpServers = prefs.loadCustomMcpServers(),
+                    customMcpMessages = it.customMcpMessages - id,
+                    customMcpDiscovered = it.customMcpDiscovered - id,
+                )
+            }
+        }
+    }
+
+    fun setCustomMcpServerEnabled(id: String, enabled: Boolean) {
+        updateCustomMcpProfile(id) { it.copy(enabled = enabled) }
+    }
+
+    fun setCustomMcpToolEnabled(id: String, toolName: String, enabled: Boolean) {
+        updateCustomMcpProfile(id) { profile ->
+            profile.copy(tools = profile.tools + (toolName to enabled))
+        }
+    }
+
+    fun testCustomMcpServer(id: String) {
+        if (customMcpJob?.isActive == true) return
+        val profile = state.value.customMcpServers.firstOrNull { it.id == id } ?: return
+        mutable.update { it.copy(customMcpBusyId = id) }
+        customMcpJob = viewModelScope.launch {
+            try {
+                val result = com.aqaraassistant.app.custommcp.CustomMcpRuntime.testConnection(profile, secrets)
+                if (result.success) {
+                    val mergedTools = result.tools.associate { tool ->
+                        tool.name to (profile.tools[tool.name] ?: true)
+                    }
+                    val mcpTools = com.aqaraassistant.app.custommcp.CustomMcpRuntime.listToolSchemas(
+                        profile.copy(tools = mergedTools.mapValues { true }),
+                        secrets,
+                    )
+                    customMcpSchemaMap.putAll(
+                        com.aqaraassistant.app.custommcp.CustomMcpLlmBridge.mergeToolSchemasFromDiscovery(
+                            customMcpSchemaMap,
+                            profile,
+                            mcpTools,
+                        ),
+                    )
+                    updateCustomMcpProfile(id) { it.copy(tools = mergedTools) }
+                }
+                mutable.update {
+                    it.copy(
+                        customMcpBusyId = null,
+                        customMcpMessages = it.customMcpMessages + (id to result.message),
+                        customMcpDiscovered = if (result.success) {
+                            it.customMcpDiscovered + (id to result.tools)
+                        } else {
+                            it.customMcpDiscovered
+                        },
+                    )
+                }
+            } finally {
+                mutable.update { state -> state.copy(customMcpBusyId = null) }
+            }
+        }
+    }
+
+    private fun updateCustomMcpProfile(id: String, transform: (com.aqaraassistant.app.custommcp.CustomMcpServerProfile) -> com.aqaraassistant.app.custommcp.CustomMcpServerProfile) {
+        val current = prefs.loadCustomMcpServers()
+        val updated = current.map { if (it.id == id) transform(it) else it }
+        prefs.saveCustomMcpServers(updated)
+        reloadCustomMcpServers()
+    }
+
+    private fun resolveCustomMcpBinding(llmToolName: String): com.aqaraassistant.app.custommcp.CustomMcpToolBinding? =
+        com.aqaraassistant.app.custommcp.CustomMcpLlmBridge.bindings(state.value.customMcpServers)
+            .firstOrNull { it.llmToolName == llmToolName }
+
+    private suspend fun executeChatTool(proposal: LlmToolProposal): String {
+        resolveCustomMcpBinding(proposal.name)?.let { binding ->
+            val result = com.aqaraassistant.app.custommcp.CustomMcpRuntime.invokeTool(
+                binding.profile,
+                secrets,
+                binding.remoteToolName,
+                proposal.arguments,
+            )
+            val tag = "${binding.profile.displayName}：${result.take(96)}"
+            appendChat(V3ChatRole.Tool, "🔍 $tag")
+            return result
+        }
+        return executeSmartHomeTool(proposal)
     }
 
     private suspend fun reloadTextModelState() {
@@ -1851,35 +2674,68 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     fun checkForUpdate() {
         updateJob?.cancel()
         updateJob = viewModelScope.launch {
-            val checker = AppUpdateChecker(getApplication())
-            when (val check = checker.checkForUpdate(prefs.updateManifestUrl(), BuildConfig.VERSION_CODE)) {
-                UpdateCheckResult.Unavailable -> mutable.update {
+            applyUpdateCheckResult(
+                AppUpdateChecker(getApplication()).checkForUpdate(
+                    prefs.updateManifestUrl(),
+                    BuildConfig.VERSION_CODE,
+                ),
+                userInitiated = true,
+            )
+            prefs.setLastUpdateCheckAtMs(System.currentTimeMillis())
+        }
+    }
+
+    fun maybeCheckForUpdateOnForeground(force: Boolean = false) {
+        val url = prefs.updateManifestUrl()
+        if (!UpdateAvailability.isManifestUrlConfigured(url)) return
+        val now = System.currentTimeMillis()
+        val due = force || now - prefs.lastUpdateCheckAtMs() >= UpdateAvailability.CHECK_INTERVAL_MS
+        if (!due) return
+        updateJob?.cancel()
+        updateJob = viewModelScope.launch {
+            applyUpdateCheckResult(
+                AppUpdateChecker(getApplication()).checkForUpdate(url, BuildConfig.VERSION_CODE),
+                userInitiated = false,
+            )
+            prefs.setLastUpdateCheckAtMs(System.currentTimeMillis())
+        }
+    }
+
+    private fun applyUpdateCheckResult(check: UpdateCheckResult, userInitiated: Boolean) {
+        when (check) {
+            UpdateCheckResult.Unavailable -> if (userInitiated) {
+                mutable.update {
                     it.copy(updateMessage = getApplication<Application>().getString(R.string.update_unavailable))
                 }
-                is UpdateCheckResult.UpToDate -> mutable.update {
-                    it.copy(
-                        updateMessage = getApplication<Application>().getString(
-                            R.string.update_up_to_date,
-                            check.remoteVersion,
-                        ),
-                        pendingUpdate = null,
-                    )
-                }
-                is UpdateCheckResult.UpdateAvailable -> mutable.update {
+            }
+            is UpdateCheckResult.UpToDate -> mutable.update {
+                it.copy(
+                    pendingUpdate = null,
+                    updateMessage = if (userInitiated) {
+                        getApplication<Application>().getString(R.string.update_up_to_date, check.remoteVersion)
+                    } else {
+                        it.updateMessage
+                    },
+                )
+            }
+            is UpdateCheckResult.UpdateAvailable -> {
+                mutable.update {
                     it.copy(
                         pendingUpdate = check.manifest,
-                        updateMessage = getApplication<Application>().getString(
-                            R.string.update_available,
-                            check.manifest.version,
-                        ),
+                        updateBannerDismissed = false,
+                        updateMessage = if (userInitiated) {
+                            getApplication<Application>().getString(R.string.update_available, check.manifest.version)
+                        } else {
+                            it.updateMessage
+                        },
                     )
                 }
             }
         }
     }
 
-    fun dismissPendingUpdate() {
-        mutable.update { it.copy(pendingUpdate = null) }
+    fun dismissUpdateBannerForSession() {
+        mutable.update { it.copy(updateBannerDismissed = true) }
     }
 
     fun installPendingUpdate() {
@@ -1891,7 +2747,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     it.copy(updateMessage = getApplication<Application>().getString(R.string.update_hash_failed))
                 }
                 ApkDownloadResult.NetworkError -> mutable.update {
-                    it.copy(updateMessage = getApplication<Application>().getString(R.string.update_unavailable))
+                    it.copy(updateMessage = getApplication<Application>().getString(R.string.update_download_failed))
                 }
                 is ApkDownloadResult.Ready -> {
                     val context = getApplication<Application>()
@@ -1911,7 +2767,6 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
                     context.startActivity(intent)
-                    mutable.update { it.copy(pendingUpdate = null) }
                 }
             }
         }
@@ -1938,6 +2793,99 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         try {
             context.startActivity(AppPermissionStatus.settingsIntent(context, kind))
         } catch (_: Exception) {}
+    }
+
+    fun handlePermissionRow(
+        activity: ComponentActivity,
+        kind: AppPermissionKind,
+        launch: (Array<String>) -> Unit,
+    ) {
+        if (kind == AppPermissionKind.BackgroundLocation &&
+            !AppPermissionStatus.hasFineLocation(activity) &&
+            !AppPermissionStatus.hasCoarseLocation(activity)
+        ) {
+            handlePermissionRow(activity, AppPermissionKind.FineLocation, launch)
+            return
+        }
+        val perms = PermissionRequestHelper.runtimePermissions(kind, activity)
+        if (kind == AppPermissionKind.Notifications) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val postPerms = arrayOf(Manifest.permission.POST_NOTIFICATIONS)
+                if (PermissionRequestHelper.shouldRedirectToSettings(
+                        activity,
+                        postPerms,
+                        prefs.wasPermissionAsked(kind),
+                    )
+                ) {
+                    openPermissionSettings(kind)
+                    return
+                }
+                if (!AppPermissionStatus.hasPostNotificationsRuntime(activity)) {
+                    prefs.markPermissionAsked(kind)
+                    launch(postPerms)
+                    return
+                }
+            }
+            if (!NotificationManagerCompat.from(activity).areNotificationsEnabled()) {
+                openPermissionSettings(kind)
+            }
+            return
+        }
+        if (!PermissionRequestHelper.usesRuntimeRequest(kind, activity)) {
+            openPermissionSettings(kind)
+            return
+        }
+        if (PermissionRequestHelper.shouldRedirectToSettings(activity, perms, prefs.wasPermissionAsked(kind))) {
+            openPermissionSettings(kind)
+            return
+        }
+        prefs.markPermissionAsked(kind)
+        launch(perms)
+    }
+
+    fun refreshHomeLocation(force: Boolean = false) {
+        if (!foreground) return
+        viewModelScope.launch {
+            if (!force &&
+                homeLocationMutable.value is HomeLocationChip.Ready &&
+                !prefs.isHomeLocationCacheStale()
+            ) {
+                return@launch
+            }
+            if (homeLocationMutable.value !is HomeLocationChip.Ready || force) {
+                homeLocationMutable.value = HomeLocationChip.Locating
+            }
+            homeLocationMutable.value = withContext(Dispatchers.IO) {
+                homeLocationResolver.resolve(force)
+            }
+        }
+    }
+
+    fun saveAmapWebKey(key: String) {
+        viewModelScope.launch {
+            val trimmed = key.trim()
+            if (trimmed.length in 8..128 && trimmed.all { it in '!'..'~' }) {
+                withContext(Dispatchers.IO) { secrets.save(PermissionRequestHelper.AMAP_SECRET_KEY, trimmed) }
+            }
+            reloadAmapKeyStatus()
+            refreshHomeLocation(force = true)
+        }
+    }
+
+    fun removeAmapWebKey() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { secrets.remove(PermissionRequestHelper.AMAP_SECRET_KEY) }
+            reloadAmapKeyStatus()
+        }
+    }
+
+    internal fun reloadAmapKeyStatus() {
+        viewModelScope.launch {
+            val configured = withContext(Dispatchers.IO) {
+                secrets.load(PermissionRequestHelper.AMAP_SECRET_KEY) is ProviderSecretStore.ReadResult.Available
+            }
+            mutable.update { it.copy(amapWebKeyConfigured = configured) }
+        }
     }
 
     fun saveVoiceStt(key: String) = changeVoiceCredential(VOICE_STT, key)
@@ -2045,7 +2993,15 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         val credentials = McpCredentialProvider { id -> if (id == AqaraMcp.serverId) stored.value else null }
         val catalog = AqaraHomeCatalog(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
         return try {
-            catalog.runScene(scene)
+            val ok = catalog.runScene(scene)
+            if (ok && prefs.proactiveIntelligencePrefs().enabled) {
+                com.aqaraassistant.app.proactive.ProactiveOperationLogger.logSceneRun(
+                    getApplication(),
+                    scene.name,
+                    scene.name,
+                )
+            }
+            ok
         } finally {
             withContext(NonCancellable) { catalog.close() }
         }
@@ -2232,7 +3188,17 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     endpointIdByKey[key] = ep.id
                     val status = controller.readStatus(ep.id)
                     if (status != null) {
-                        deviceStatusesByKey[key] = status
+                        val pending = pendingPowerWriteByKey[key]
+                        val pendingActive = pending != null && System.currentTimeMillis() < pending.second
+                        deviceStatusesByKey[key] = DevicePowerStateMerge.mergeBackgroundPoll(
+                            deviceStatusesByKey[key],
+                            status,
+                            pending?.first,
+                            pendingActive,
+                        )
+                        pending?.let { p ->
+                            if (status.power == p.first) clearPendingPower(key, p.first)
+                        }
                         rebuildHomeFromSnapshot()
                     }
                 }
@@ -2392,9 +3358,16 @@ private fun V3LocalHomeState.activeTextCredential(): V3CredentialStatus {
     return textModelStatusById[id] ?: V3CredentialStatus.NotConfigured
 }
 
-private fun V3LocalHomeState.voiceConfigured(): Boolean =
-    activeTextCredential() in usableVoiceCredentials && voiceStt in usableVoiceCredentials &&
-        voiceTts in usableVoiceCredentials
+private fun V3LocalHomeState.voiceConfigured(microphoneGranted: Boolean): Boolean =
+    AppSessionReadiness.evaluateVoiceAssist(
+        AppReadinessInput(
+            microphoneGranted = microphoneGranted,
+            voiceStt = voiceStt,
+            voiceTts = voiceTts,
+            activeTextModelStatus = AppSessionReadiness.activeTextStatus(activeTextModelId, textModelStatusById),
+            hasActiveTextModel = activeTextModelId != null && textModelProfiles.any { it.id == activeTextModelId },
+        ),
+    ).ready
 
 private fun VoiceState.isVoiceRunning(): Boolean = when (this) {
     is VoiceState.Listening, is VoiceState.Resolving, is VoiceState.Speaking, is VoiceState.AwaitingDeviceResult -> true
@@ -2408,6 +3381,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_LAUNCH_ASSIST_VOICE = "aqara.launch_assist_voice"
+        const val EXTRA_PROACTIVE_EXECUTE_ID = "aqara.proactive_execute_id"
     }
 
     override fun onResume() {
@@ -2415,6 +3389,10 @@ class MainActivity : ComponentActivity() {
         microphoneGranted = model.hasMicrophonePermission()
         model.setForeground(true)
         model.maybeAutoRefreshStatuses()
+        model.refreshHomeLocation()
+        model.reloadAmapKeyStatus()
+        model.maybeCheckForUpdateOnForeground()
+        com.aqaraassistant.app.proactive.runtime.ProactiveRuntimeHooks.evaluateHabitWindow(this)
     }
 
     override fun onPause() {
@@ -2424,9 +3402,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         if (intent.getBooleanExtra(EXTRA_LAUNCH_ASSIST_VOICE, false)) {
             assistVoiceLaunchCounter++
         }
+        intent.getStringExtra(EXTRA_PROACTIVE_EXECUTE_ID)?.let { model.executeProactiveRecommendation(it) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -2434,11 +3414,12 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(EXTRA_LAUNCH_ASSIST_VOICE, false) == true) {
             assistVoiceLaunchCounter++
         }
+        intent?.getStringExtra(EXTRA_PROACTIVE_EXECUTE_ID)?.let { model.executeProactiveRecommendation(it) }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
-        model = ViewModelProvider(this)[V3LocalHomeModel::class.java]
+        model = appHomeModel()
         setContent {
             val screen by model.state.collectAsState()
             val systemDark = isSystemInDarkTheme()
@@ -2472,6 +3453,42 @@ class MainActivity : ComponentActivity() {
                 val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
                     microphoneGranted = granted
                 }
+                val activity = LocalContext.current as ComponentActivity
+                val homeLocation by model.homeLocation.collectAsState()
+                var permissionRefreshBump by remember { mutableIntStateOf(0) }
+                DisposableEffect(activity) {
+                    val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                        if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                            permissionRefreshBump++
+                        }
+                    }
+                    activity.lifecycle.addObserver(observer)
+                    onDispose { activity.lifecycle.removeObserver(observer) }
+                }
+                var showUpdateFlow by remember { mutableStateOf(false) }
+                val updateBannerVersion = remember(screen.pendingUpdate, screen.updateBannerDismissed) {
+                    if (UpdateAvailability.shouldShowHomeBanner(
+                            screen.pendingUpdate,
+                            BuildConfig.VERSION_CODE,
+                            screen.updateBannerDismissed,
+                        )
+                    ) {
+                        screen.pendingUpdate?.version
+                    } else {
+                        null
+                    }
+                }
+                val multiPermLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestMultiplePermissions(),
+                ) {
+                    permissionRefreshBump++
+                    model.refreshHomeLocation(force = true)
+                }
+                val locationPermLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestMultiplePermissions(),
+                ) {
+                    model.refreshHomeLocation(force = true)
+                }
                 val light by model.lightState.collectAsState()
                 val history by model.executionHistory.collectAsState()
                 val sceneShape by model.sceneShapeStatus.collectAsState()
@@ -2479,6 +3496,7 @@ class MainActivity : ComponentActivity() {
                 val aiAutomations by model.aiAutomations.collectAsState()
                 val aiSceneFeedback by model.aiSceneFeedback.collectAsState()
                 val memoryTriples by model.memoryTriples.collectAsState()
+                val proactiveRecs by model.proactiveCards.collectAsState()
                 val homeBarActive by model.homeBarActive.collectAsState()
                 val homeBarStatus by model.homeBarStatus.collectAsState()
                 val homeBarTranscript by model.homeBarTranscript.collectAsState()
@@ -2486,7 +3504,7 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(assistVoiceLaunchCounter) {
                     if (assistVoiceLaunchCounter > 0) {
                         destination = V3Destination.Assistant
-                        if (screen.voiceConfigured() && microphoneGranted) {
+                        if (screen.voiceConfigured(microphoneGranted) && microphoneGranted) {
                             model.enterVoiceCall(autoStart = true)
                         } else {
                             model.enterVoiceCall(autoStart = false)
@@ -2495,6 +3513,19 @@ class MainActivity : ComponentActivity() {
                 }
                 var openedDevice by remember { mutableStateOf<String?>(null) }
                 var openedScenes by remember { mutableStateOf(false) }
+                val localAutomationRules by model.localAutomations.collectAsState()
+                val phoneAutomationRules = remember(localAutomationRules) {
+                    localAutomationRules.filter { it.trigger.kind != AutomationTriggerKind.AQARA_SENSOR }
+                }
+                val sensorAutomationRules = remember(localAutomationRules) {
+                    localAutomationRules.filter { it.trigger.kind == AutomationTriggerKind.AQARA_SENSOR }
+                }
+                val phoneAutoDraft by model.phoneAutoDraft.collectAsState()
+                val sensorAutoDraft by model.sensorAutoDraft.collectAsState()
+                val phoneAutoBusyState by model.phoneAutoBusy.collectAsState()
+                val sensorAutoBusyState by model.sensorAutoBusy.collectAsState()
+                val aiSceneDraft by model.aiSceneDraft.collectAsState()
+                val aiSceneBusyState by model.aiSceneBusy.collectAsState()
                 var openHiddenInSettings by remember { mutableStateOf(false) }
                 var renamingDevice by remember { mutableStateOf<V3HomeDevice?>(null) }
                 var managingOtherDevice by remember { mutableStateOf<V3HomeDevice?>(null) }
@@ -2590,13 +3621,41 @@ class MainActivity : ComponentActivity() {
                         onLoad = model::loadScenes,
                         onRunScene = model::runScene,
                         aiScenes = aiScenes,
-                        aiAutomations = aiAutomations,
+                        legacyAiAutomations = aiAutomations,
+                        phoneAutomations = phoneAutomationRules,
+                        sensorAutomations = sensorAutomationRules,
+                        memoryTriples = memoryTriples,
                         aiFeedback = aiSceneFeedback,
                         onRunAiScene = model::runAiScene,
                         onDeleteAiScene = model::deleteAiScene,
-                        onToggleAutomation = model::toggleAutomation,
-                        onRunAutomationNow = model::runAutomationNow,
-                        onDeleteAutomation = model::deleteAutomation,
+                        onToggleLegacyAutomation = model::toggleAutomation,
+                        onRunLegacyAutomationNow = model::runAutomationNow,
+                        onDeleteLegacyAutomation = model::deleteAutomation,
+                        onTogglePhoneAutomation = model::toggleLocalAutomation,
+                        onDeletePhoneAutomation = model::deleteLocalAutomation,
+                        onRunPhoneAutomationNow = model::runLocalAutomationNow,
+                        onToggleSensorAutomation = model::toggleLocalAutomation,
+                        onDeleteSensorAutomation = model::deleteLocalAutomation,
+                        onRunSensorAutomationNow = model::runLocalAutomationNow,
+                        onAddMemoryTriple = model::addMemoryTriple,
+                        onUpdateMemoryTriple = model::updateMemoryTriple,
+                        onDeleteMemoryTriple = model::deleteMemoryTriple,
+                        onClearMemoryGraph = model::clearMemoryGraph,
+                        aiSceneBusy = aiSceneBusyState,
+                        aiSceneDraft = aiSceneDraft,
+                        onDismissAiSceneDraft = model::dismissAiSceneDraft,
+                        onConfirmAiSceneDraft = model::confirmAiSceneDraft,
+                        onGenerateAiScene = model::generateAiSceneFromText,
+                        phoneAutoBusy = phoneAutoBusyState,
+                        phoneAutoDraft = phoneAutoDraft,
+                        onDismissPhoneAutoDraft = model::dismissPhoneAutoDraft,
+                        onConfirmPhoneAutoDraft = model::confirmPhoneAutoDraft,
+                        onGeneratePhoneAutomation = model::generatePhoneAutomationFromText,
+                        sensorAutoBusy = sensorAutoBusyState,
+                        sensorAutoDraft = sensorAutoDraft,
+                        onDismissSensorAutoDraft = model::dismissSensorAutoDraft,
+                        onConfirmSensorAutoDraft = model::confirmSensorAutoDraft,
+                        onGenerateSensorAutomation = model::generateSensorAutomationFromText,
                     )
                     destination == V3Destination.Profile -> V3SettingsScreen(
                         uiState = V3SettingsUiState(
@@ -2621,6 +3680,13 @@ class MainActivity : ComponentActivity() {
                             aqaraBusy = screen.loading || screen.savingAqara,
                             aqaraHomeChoices = screen.aqaraHomeChoices,
                             manualExecutionEntries = history.entries,
+                            amapWebKeyConfigured = screen.amapWebKeyConfigured,
+                            proactivePrefs = screen.proactivePrefs,
+                            customMcpServers = screen.customMcpServers,
+                            customMcpBusyId = screen.customMcpBusyId,
+                            customMcpMessages = screen.customMcpMessages,
+                            customMcpDiscovered = screen.customMcpDiscovered,
+                            pendingUpdate = screen.pendingUpdate,
                         ),
                         onSelectDestination = navigate,
                         onSaveAqara = model::saveAqara,
@@ -2633,7 +3699,11 @@ class MainActivity : ComponentActivity() {
                         onToggleAutoUpdate = model::setAutoUpdateEnabled,
                         onSetUpdateManifestUrl = model::setUpdateManifestUrl,
                         onSelectAppLanguage = model::selectAppLanguage,
-                        onOpenPermissionSettings = model::openPermissionSettings,
+                        onPermissionAction = { kind ->
+                            model.handlePermissionRow(activity, kind) { multiPermLauncher.launch(it) }
+                        },
+                        onSaveAmapWebKey = model::saveAmapWebKey,
+                        onRemoveAmapWebKey = model::removeAmapWebKey,
                         onSaveVoiceStt = model::saveVoiceStt,
                         onRemoveVoiceStt = model::removeVoiceStt,
                         onSaveVoiceTts = model::saveVoiceTts,
@@ -2645,6 +3715,10 @@ class MainActivity : ComponentActivity() {
                         onToggleContinuousCall = model::setContinuousCall,
                         onToggleAutoSpeak = model::setAutoSpeak,
                         onToggleAllowInterrupt = model::setAllowInterrupt,
+                        onCycleListenIdleTimeout = model::cycleListenIdleTimeoutSeconds,
+                        onToggleProactiveIntelligence = model::setProactiveIntelligenceEnabled,
+                        onClearProactiveHistory = model::clearProactiveOperationHistory,
+                        permissionRefreshSeed = permissionRefreshBump,
                         onSelectThemeMode = model::setThemeMode,
                         onAddMemoryTriple = model::addMemoryTriple,
                         onUpdateMemoryTriple = model::updateMemoryTriple,
@@ -2652,6 +3726,12 @@ class MainActivity : ComponentActivity() {
                         onClearMemoryGraph = model::clearMemoryGraph,
                         onTestVoicePlayback = model::testVoicePlayback,
                         initialOpenHomeConnection = openHiddenInSettings,
+                        onSaveCustomMcpServer = model::saveCustomMcpServer,
+                        onRemoveCustomMcpServer = model::removeCustomMcpServer,
+                        onTestCustomMcpServer = model::testCustomMcpServer,
+                        onToggleCustomMcpServer = model::setCustomMcpServerEnabled,
+                        onToggleCustomMcpTool = model::setCustomMcpToolEnabled,
+                        onAddCustomMcpExaPreset = model::addCustomMcpExaPreset,
                     )
                     destination == V3Destination.Assistant -> V3AssistantScreen(
                         state = V3AssistantUiState(
@@ -2687,7 +3767,7 @@ class MainActivity : ComponentActivity() {
                             } else {
                                 screen.assistantHint
                             },
-                            voiceEnabled = !voicePreparing && screen.voiceConfigured() &&
+                            voiceEnabled = !voicePreparing && screen.voiceConfigured(microphoneGranted) &&
                                 screen.assistantMode != V3AssistantMode.Processing,
                             microphonePermissionGranted = microphoneGranted,
                             voiceSessionActive = voiceActive,
@@ -2763,6 +3843,14 @@ class MainActivity : ComponentActivity() {
                                 model.tapHomeGeminiBar()
                             }
                         },
+                        onPhoneCallClick = {
+                            if (!microphoneGranted) {
+                                permission.launch(Manifest.permission.RECORD_AUDIO)
+                            } else {
+                                destination = V3Destination.Assistant
+                                model.enterVoiceCall(autoStart = true)
+                            }
+                        },
                         onStartHomeHoldToTalk = {
                             if (!microphoneGranted) {
                                 permission.launch(Manifest.permission.RECORD_AUDIO)
@@ -2791,33 +3879,61 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         hiddenDeviceCount = screen.hiddenDevices.size,
+                        homeLocation = homeLocation,
+                        onHomeLocationClick = {
+                            when (homeLocation) {
+                                HomeLocationChip.Unauthorized -> locationPermLauncher.launch(
+                                    arrayOf(
+                                        Manifest.permission.ACCESS_FINE_LOCATION,
+                                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                                    ),
+                                )
+                                else -> model.refreshHomeLocation(force = true)
+                            }
+                        },
                         onOpenHiddenDevices = {
                             openHiddenInSettings = true
                             destination = V3Destination.Profile
                         },
                         onReorderDevices = model::reorderDevices,
+                        proactiveCards = proactiveRecs,
+                        onProactiveExecute = model::executeProactiveRecommendation,
+                        onProactiveIgnore = model::ignoreProactiveRecommendation,
+                        onProactiveNever = model::blockProactiveRecommendation,
+                        onProactiveToAutomation = model::convertProactiveToAutomation,
+                        updateBannerVersion = updateBannerVersion,
+                        onUpdateBannerOpen = { showUpdateFlow = true },
+                        onUpdateBannerDismiss = model::dismissUpdateBannerForSession,
                     )
                 }
-                screen.pendingUpdate?.let { manifest ->
-                    AlertDialog(
-                        onDismissRequest = model::dismissPendingUpdate,
-                        title = {
-                            Text(stringResource(R.string.update_available, manifest.version))
-                        },
-                        text = {
-                            Text(manifest.notes.ifBlank { screen.updateMessage.orEmpty() })
-                        },
-                        confirmButton = {
-                            TextButton(onClick = model::installPendingUpdate) {
-                                Text(stringResource(R.string.about_check_update))
-                            }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = model::dismissPendingUpdate) {
-                                Text(stringResource(R.string.action_cancel))
-                            }
-                        },
-                    )
+                if (showUpdateFlow) {
+                    screen.pendingUpdate?.let { manifest ->
+                        AlertDialog(
+                            onDismissRequest = { showUpdateFlow = false },
+                            title = {
+                                Text(stringResource(R.string.update_available, manifest.version))
+                            },
+                            text = {
+                                Text(manifest.notes.ifBlank { screen.updateMessage.orEmpty() })
+                            },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    showUpdateFlow = false
+                                    model.installPendingUpdate()
+                                }) {
+                                    Text(stringResource(R.string.about_check_update))
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = {
+                                    showUpdateFlow = false
+                                    model.dismissUpdateBannerForSession()
+                                }) {
+                                    Text(stringResource(R.string.update_banner_later))
+                                }
+                            },
+                        )
+                    }
                 }
             }
             }

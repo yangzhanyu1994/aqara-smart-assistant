@@ -1,13 +1,6 @@
 package com.aqaraassistant.app.home
 
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.withFrameNanos
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -38,19 +31,14 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
@@ -78,13 +66,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aqaraassistant.app.R
+import com.aqaraassistant.app.location.HomeLocationChip
 import com.aqaraassistant.designsystem.LocalV3Glass
 import com.aqaraassistant.designsystem.V3Destination
 import com.aqaraassistant.designsystem.V3Glass
-import com.aqaraassistant.designsystem.V3Orb
-import com.aqaraassistant.designsystem.V3OrbExpression
-import com.aqaraassistant.designsystem.V3OrbMode
 import androidx.compose.ui.res.stringResource
+import com.aqaraassistant.app.proactive.ProactiveRecommendationCard
 
 data class V3HomeUiState(
     val greeting: String = "你好",
@@ -157,6 +144,7 @@ fun V3HomeScreen(
     onOpenDevice: (String) -> Unit = {},
     onLongPressDevice: (String) -> Unit = onOpenDevice,
     onOpenVoiceCall: () -> Unit = { onSelectDestination(V3Destination.Assistant) },
+    onPhoneCallClick: () -> Unit = onOpenVoiceCall,
     onStartHomeHoldToTalk: () -> Unit = {},
     onReleaseHomeHoldToTalk: () -> Unit = {},
     homeVoiceActive: Boolean = false,
@@ -166,6 +154,16 @@ fun V3HomeScreen(
     hiddenDeviceCount: Int = 0,
     onOpenHiddenDevices: (() -> Unit)? = null,
     onReorderDevices: ((List<String>) -> Unit)? = null,
+    homeLocation: HomeLocationChip = HomeLocationChip.Locating,
+    onHomeLocationClick: () -> Unit = {},
+    proactiveCards: List<ProactiveRecommendationCard> = emptyList(),
+    onProactiveExecute: (String) -> Unit = {},
+    onProactiveIgnore: (String) -> Unit = {},
+    onProactiveNever: (String) -> Unit = {},
+    onProactiveToAutomation: (String) -> Unit = {},
+    updateBannerVersion: String? = null,
+    onUpdateBannerOpen: () -> Unit = {},
+    onUpdateBannerDismiss: () -> Unit = {},
 ) {
     val palette = LocalV3Glass.current
     val home = uiState.home
@@ -191,6 +189,32 @@ fun V3HomeScreen(
                     .verticalScroll(rememberScrollState(), enabled = !reordering)
                     .padding(start = 22.dp, end = 22.dp, top = 28.dp, bottom = 12.dp),
             ) {
+                val locationText = when (homeLocation) {
+                    HomeLocationChip.Locating -> stringResource(R.string.home_location_locating)
+                    HomeLocationChip.Unauthorized -> stringResource(R.string.home_location_unauthorized)
+                    HomeLocationChip.Unavailable -> null
+                    is HomeLocationChip.Ready -> homeLocation.label
+                }
+                if (locationText != null) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.chipFill)
+                                .clickable(role = Role.Button, onClick = onHomeLocationClick)
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        ) {
+                            Text(
+                                locationText,
+                                color = palette.secondaryText,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
                 V3Text(uiState.greeting, 30, 42)
                 val subtitle = if (home == null) {
                     "未连接家庭"
@@ -198,6 +222,25 @@ fun V3HomeScreen(
                     home.onlineDeviceCount?.let { "${home.name} · ${it} 台设备在线" } ?: home.name
                 }
                 V3Text(subtitle, 13, 18, color = palette.secondaryText)
+                if (updateBannerVersion != null) {
+                    Spacer(Modifier.height(10.dp))
+                    HomeUpdateBanner(
+                        versionName = updateBannerVersion,
+                        onOpenUpdate = onUpdateBannerOpen,
+                        onDismiss = onUpdateBannerDismiss,
+                    )
+                }
+                if (proactiveCards.isNotEmpty()) {
+                    Spacer(Modifier.height(14.dp))
+                    ProactiveSuggestionsSection(
+                        cards = proactiveCards,
+                        highContrast = highContrast,
+                        onExecute = onProactiveExecute,
+                        onIgnore = onProactiveIgnore,
+                        onNever = onProactiveNever,
+                        onToAutomation = onProactiveToAutomation,
+                    )
+                }
                 Spacer(Modifier.height(16.dp))
                 RoomSelector(
                     if (home == null) emptyList() else listOf(V3HomeRoom("", "全部设备")) + home.rooms,
@@ -262,26 +305,57 @@ fun V3HomeScreen(
                 onOpenScenes?.let {
                     Spacer(Modifier.height(18.dp))
                     HomeEntry(
-                        label = "场景及自动化",
+                        label = stringResource(R.string.hub_home_entry),
                         highContrast = highContrast,
-                        semanticsLabel = "生活场景",
+                        semanticsLabel = stringResource(R.string.hub_home_entry_semantics),
                         onClick = it,
                     )
                 }
             }
-            GeminiVoiceInputBar(
+            V3FlowVoiceInputBar(
                 highContrast = highContrast,
                 active = homeVoiceActive,
-                statusLine = homeVoiceStatus,
-                transcriptLine = homeVoiceTranscript,
-                onTap = onOpenVoiceCall,
+                onBarShortTap = onOpenVoiceCall,
                 onLongPressStart = onStartHomeHoldToTalk,
                 onLongPressRelease = onReleaseHomeHoldToTalk,
+                trailingOrbExpression = homeFlowTrailingOrb(homeVoiceActive, homeVoiceStatus),
+                onPhoneClick = onPhoneCallClick,
+                phoneEnabled = true,
+                barContentDescription = stringResource(R.string.flow_input_bar_semantics),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 22.dp, vertical = 8.dp)
                     .navigationBarsPadding()
                     .imePadding(),
+                centerContent = {
+                    V3Text("✦", 20, 24, color = if (homeVoiceActive) Color(0xFF4EEBFF) else Color(0xFF60A5FA))
+                    val primary = homeVoiceTranscript?.takeIf { it.isNotBlank() }
+                        ?: homeVoiceStatus?.takeIf { it.isNotBlank() }
+                    if (homeVoiceActive && !primary.isNullOrBlank()) {
+                        Column(Modifier.weight(1f)) {
+                            V3Text(primary, 14, 20, color = palette.onGlass, maxLines = 2)
+                            V3Text(
+                                stringResource(R.string.home_voice_active),
+                                11, 15,
+                                color = Color(0xFF38BDF8),
+                                maxLines = 1,
+                            )
+                        }
+                    } else {
+                        Column(
+                            Modifier.weight(1f),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            V3Text(
+                                stringResource(R.string.input_hold_to_talk),
+                                12, 16,
+                                color = palette.secondaryText,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                },
             )
             HomeNavigation(onSelectDestination, highContrast, Modifier.align(Alignment.CenterHorizontally))
         }
@@ -565,138 +639,53 @@ private fun DeviceCard(
 }
 
 @Composable
-private fun GeminiVoiceInputBar(
+private fun ProactiveSuggestionsSection(
+    cards: List<ProactiveRecommendationCard>,
     highContrast: Boolean,
-    active: Boolean,
-    statusLine: String?,
-    transcriptLine: String?,
-    onTap: () -> Unit,
-    onLongPressStart: () -> Unit,
-    onLongPressRelease: () -> Unit,
-    modifier: Modifier = Modifier,
+    onExecute: (String) -> Unit,
+    onIgnore: (String) -> Unit,
+    onNever: (String) -> Unit,
+    onToAutomation: (String) -> Unit,
 ) {
     val palette = LocalV3Glass.current
-    val latestTap by rememberUpdatedState(onTap)
-    val latestHoldStart by rememberUpdatedState(onLongPressStart)
-    val latestHoldRelease by rememberUpdatedState(onLongPressRelease)
-    val latestActive by rememberUpdatedState(active)
-    // Pure draw-phase 60/120fps continuous angle with smooth velocity ramp (zero recomposition, zero phase snap!)
-    val angleState = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(Unit) {
-        var lastNanos = withFrameNanos { it }
-        var currentSpeed = 42f
-        while (true) {
-            withFrameNanos { now ->
-                val dt = ((now - lastNanos).coerceIn(0L, 64_000_000L)) / 1_000_000_000f
-                lastNanos = now
-                val targetSpeed = if (latestActive) 280f else 42f
-                currentSpeed += (targetSpeed - currentSpeed) * (dt * 6f).coerceAtMost(1f)
-                angleState.floatValue = (angleState.floatValue + currentSpeed * dt) % 360f
-            }
-        }
-    }
-    val shape = RoundedCornerShape(28.dp)
-    val auroraColorInts = remember {
-        intArrayOf(
-            0xFF4285F4.toInt(),
-            0xFF7B61FF.toInt(),
-            0xFFE066A6.toInt(),
-            0xFF38BDF8.toInt(),
-            0xFF34D399.toInt(),
-            0xFF4285F4.toInt(),
-        )
-    }
-    val shaderMatrix = remember { android.graphics.Matrix() }
-    val badgeBrush = remember {
-        Brush.linearGradient(listOf(Color(0xFF4285F4), Color(0xFF9B72CB), Color(0xFF38BDF8)))
-    }
-
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 66.dp)
-            .shadow(if (active) 16.dp else 8.dp, shape, ambientColor = Color(0x554285F4), spotColor = Color(0x669B72CB))
-            .clip(shape)
-            .background(if (highContrast) V3Glass.ContrastFill else palette.cardFill)
-            .drawWithContent {
-                drawContent()
-                val cornerPx = 28.dp.toPx()
-                val strokePx = (if (active) 2.8.dp else 1.6.dp).toPx()
-                val glowPx = (if (active) 6.5.dp else 3.5.dp).toPx()
-                val shader = android.graphics.SweepGradient(center.x, center.y, auroraColorInts, null)
-                shaderMatrix.setRotate(angleState.floatValue, center.x, center.y)
-                shader.setLocalMatrix(shaderMatrix)
-                val brush = ShaderBrush(shader)
-                val glowInset = glowPx / 2f
-                drawRoundRect(
-                    brush = brush,
-                    topLeft = Offset(glowInset, glowInset),
-                    size = Size(size.width - glowPx, size.height - glowPx),
-                    cornerRadius = CornerRadius((cornerPx - glowInset).coerceAtLeast(0f)),
-                    style = Stroke(width = glowPx),
-                    alpha = if (active) 0.34f else 0.18f,
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        V3Text(stringResource(R.string.proactive_home_title), 16, 22)
+        cards.take(3).forEach { card ->
+            Column(
+                Modifier.fillMaxWidth().homeGlass(20.dp, highContrast).padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                V3Text(card.title, 15, 20)
+                V3Text(card.body, 12, 18, color = palette.secondaryText, maxLines = 4)
+                V3Text(
+                    stringResource(R.string.proactive_confidence_label, card.confidencePercent),
+                    11,
+                    14,
+                    color = palette.secondaryText,
                 )
-                val inset = strokePx / 2f
-                drawRoundRect(
-                    brush = brush,
-                    topLeft = Offset(inset, inset),
-                    size = Size(size.width - strokePx, size.height - strokePx),
-                    cornerRadius = CornerRadius((cornerPx - inset).coerceAtLeast(0f)),
-                    style = Stroke(width = strokePx),
-                    alpha = if (active) 0.98f else 0.80f,
-                )
-            }
-            .semantics { contentDescription = "和家聊聊" }
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    val upEarly = withTimeoutOrNull(320L) {
-                        waitForUpOrCancellation(PointerEventPass.Initial)
-                    }
-                    if (upEarly == null) {
-                        latestHoldStart()
-                        waitForUpOrCancellation(PointerEventPass.Initial)
-                        latestHoldRelease()
-                    } else {
-                        latestTap()
-                    }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ProactiveChip(stringResource(R.string.proactive_action_execute), highContrast) { onExecute(card.id) }
+                    ProactiveChip(stringResource(R.string.proactive_action_ignore), highContrast) { onIgnore(card.id) }
+                    ProactiveChip(stringResource(R.string.proactive_action_never), highContrast) { onNever(card.id) }
+                }
+                ProactiveChip(stringResource(R.string.proactive_action_to_automation), highContrast) {
+                    onToAutomation(card.id)
                 }
             }
-            .padding(start = 18.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
-    ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            V3Text("✦", 20, 24, color = if (active) Color(0xFF4EEBFF) else Color(0xFF60A5FA))
-            Column(Modifier.weight(1f)) {
-                V3Text(
-                    transcriptLine?.takeIf { it.isNotBlank() }
-                        ?: statusLine?.takeIf { it.isNotBlank() }
-                        ?: stringResource(R.string.home_voice_hint),
-                    14, 20,
-                    color = palette.onGlass,
-                    maxLines = 2,
-                )
-                V3Text(
-                    if (active) stringResource(R.string.home_voice_active) else stringResource(R.string.home_voice_sub),
-                    11, 15,
-                    color = if (active) Color(0xFF38BDF8) else palette.secondaryText,
-                    maxLines = 1,
-                )
-            }
-            Box(
-                Modifier.size(38.dp).clip(CircleShape).background(badgeBrush),
-                contentAlignment = Alignment.Center,
-            ) {
-                V3Orb(
-                    mode = V3OrbMode.Animated,
-                    expression = if (active) V3OrbExpression.Listening else V3OrbExpression.Idle,
-                    size = 32.dp,
-                )
-            }
         }
+    }
+}
+
+@Composable
+private fun ProactiveChip(label: String, highContrast: Boolean, onClick: () -> Unit) {
+    val palette = LocalV3Glass.current
+    Box(
+        Modifier.clip(RoundedCornerShape(12.dp))
+            .background(if (highContrast) palette.chipSelectedFill else palette.chipFill)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+    ) {
+        V3Text(label, 12, 16, color = palette.onGlass, maxLines = 1)
     }
 }
 

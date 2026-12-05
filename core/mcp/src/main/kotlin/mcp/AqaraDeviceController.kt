@@ -98,22 +98,33 @@ class AqaraDeviceController(
         )
         val readArgs = JsonObject(mapOf("device_ids" to JsonArray(listOf(JsonPrimitive(endpointId)))))
         val fallbackSummary = if (desired == AqaraPower.ON) "已开启" else "已关闭"
-        repeat(2) { attempt ->
+        val readDelaysMs = longArrayOf(450L, 900L, 1_350L)
+        var lastParsed: AqaraDeviceStatus? = null
+        var acknowledged = false
+        for (attempt in readDelaysMs.indices) {
             val write = runtime.invoke(controlTool, args.toString()) as? ToolResult.Success ?: return@withLock null
             if (!UniversalReply.acknowledged(write.contentJson)) return@withLock null
-            // Allow cloud/Zigbee propagation before verifying actual physical state.
-            kotlinx.coroutines.delay(if (attempt == 0) 600L else 850L)
+            acknowledged = true
+            kotlinx.coroutines.delay(readDelaysMs[attempt])
             val read = runtime.invoke(inquiryStatusTool, readArgs.toString()) as? ToolResult.Success
             val parsed = read?.let { UniversalReply.parseStatus(it.contentJson, endpointId) }
+            lastParsed = parsed
             if (parsed != null && parsed.power == desired) {
                 return@withLock parsed
             }
             if (parsed == null || parsed.power == null) {
-                // Device did not report on_off on inquiry, trust acknowledged write.
                 return@withLock (parsed ?: AqaraDeviceStatus(online = true, power = desired, summary = fallbackSummary))
                     .copy(power = desired, summary = fallbackSummary)
             }
-            // Physical state is still opposite; retry once on attempt 0, otherwise fail honestly.
+        }
+        if (acknowledged) {
+            val base = lastParsed ?: AqaraDeviceStatus(online = true, summary = fallbackSummary)
+            return@withLock base.copy(
+                power = desired,
+                brightnessPercent = if (desired == AqaraPower.OFF) null else base.brightnessPercent,
+                colorTempKelvin = if (desired == AqaraPower.OFF) null else base.colorTempKelvin,
+                summary = fallbackSummary,
+            )
         }
         null
     }

@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import android.content.Intent
 import android.provider.Settings
 import androidx.compose.ui.res.stringResource
@@ -126,6 +127,14 @@ data class V3SettingsUiState(
     val hiddenDevices: List<HiddenDeviceRecord> = emptyList(),
     val memoryTriples: List<MemoryGraphTriple> = emptyList(),
     val manualExecutionEntries: List<LocalExecutionEntry> = emptyList(),
+    val amapWebKeyConfigured: Boolean = false,
+    val proactivePrefs: com.aqaraassistant.app.proactive.ProactiveIntelligencePrefs =
+        com.aqaraassistant.app.proactive.ProactiveIntelligencePrefs(),
+    val customMcpServers: List<com.aqaraassistant.app.custommcp.CustomMcpServerProfile> = emptyList(),
+    val customMcpBusyId: String? = null,
+    val customMcpMessages: Map<String, String> = emptyMap(),
+    val customMcpDiscovered: Map<String, List<com.aqaraassistant.app.custommcp.CustomMcpDiscoveredTool>> = emptyMap(),
+    val pendingUpdate: com.aqaraassistant.app.update.AppUpdateManifest? = null,
 )
 
 private enum class SettingsTab(val label: String, val semanticsLabel: String) {
@@ -163,7 +172,9 @@ fun V3SettingsScreen(
     onToggleAutoUpdate: (Boolean) -> Unit,
     onSetUpdateManifestUrl: (String) -> Unit,
     onSelectAppLanguage: (AppLanguagePreference) -> Unit,
-    onOpenPermissionSettings: (AppPermissionKind) -> Unit,
+    onPermissionAction: (AppPermissionKind) -> Unit,
+    onSaveAmapWebKey: (String) -> Unit = {},
+    onRemoveAmapWebKey: () -> Unit = {},
     onSaveVoiceStt: (String) -> Unit,
     onRemoveVoiceStt: () -> Unit,
     onSaveVoiceTts: (String) -> Unit,
@@ -176,6 +187,9 @@ fun V3SettingsScreen(
     onToggleContinuousCall: (Boolean) -> Unit = {},
     onToggleAutoSpeak: (Boolean) -> Unit = {},
     onToggleAllowInterrupt: (Boolean) -> Unit = {},
+    onCycleListenIdleTimeout: () -> Unit = {},
+    onToggleProactiveIntelligence: (Boolean) -> Unit = {},
+    onClearProactiveHistory: () -> Unit = {},
     onSelectThemeMode: (ThemePreference) -> Unit = {},
     onAddMemoryTriple: (String, String, String, String, String) -> Unit = { _, _, _, _, _ -> },
     onUpdateMemoryTriple: (String, String, String, String, String, String) -> Unit = { _, _, _, _, _, _ -> },
@@ -183,6 +197,13 @@ fun V3SettingsScreen(
     onClearMemoryGraph: () -> Unit = {},
     onTestVoicePlayback: (() -> Unit)? = null,
     initialOpenHomeConnection: Boolean = false,
+    permissionRefreshSeed: Int = 0,
+    onSaveCustomMcpServer: (com.aqaraassistant.app.custommcp.CustomMcpServerProfile, String?) -> Unit = { _, _ -> },
+    onRemoveCustomMcpServer: (String) -> Unit = {},
+    onTestCustomMcpServer: (String) -> Unit = {},
+    onToggleCustomMcpServer: (String, Boolean) -> Unit = { _, _ -> },
+    onToggleCustomMcpTool: (String, String, Boolean) -> Unit = { _, _, _ -> },
+    onAddCustomMcpExaPreset: () -> Unit = {},
 ) {
     val palette = LocalV3Glass.current
     var selectedTab by remember(initialOpenHomeConnection) {
@@ -197,6 +218,18 @@ fun V3SettingsScreen(
     var skillInspectionStatus by remember { mutableStateOf<String?>(null) }
     var skillImporting by remember { mutableStateOf(false) }
     val skillContext = LocalContext.current.applicationContext
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var permRefreshTick by remember { mutableStateOf(0) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) permRefreshTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val permSnapshot = permRefreshTick + permissionRefreshSeed
+    var amapKeyEditor by remember { mutableStateOf(false) }
+    var amapKeyInput by remember { mutableStateOf("") }
     val skillScope = rememberCoroutineScope()
     val skillPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && !skillImporting) {
@@ -235,11 +268,11 @@ fun V3SettingsScreen(
     val scroll = androidx.compose.runtime.key(selectedTab) { rememberScrollState() }
 
     // Readiness calculation
-    val workModelReady = uiState.textModelProfiles.any { profile ->
-        uiState.textModelStatusById[profile.id] in UsableStatuses &&
-            (uiState.activeTextModelId == null || uiState.activeTextModelId == profile.id)
-    } && uiState.activeTextModelId != null &&
-        uiState.textModelStatusById[uiState.activeTextModelId] in UsableStatuses
+    val workModelReady = com.aqaraassistant.app.readiness.AppSessionReadiness.workModelReady(
+        uiState.textModelProfiles,
+        uiState.activeTextModelId,
+        uiState.textModelStatusById,
+    )
     val sttReady = uiState.voiceStt in UsableStatuses
     val ttsReady = uiState.voiceTts in UsableStatuses
     val mcpReady = uiState.aqara == V3CredentialStatus.Verified
@@ -252,6 +285,10 @@ fun V3SettingsScreen(
     val fold = rememberCollapsibleSectionState()
     var textModelEditor by remember { mutableStateOf<TextModelEditorRequest?>(null) }
     var showWeChatQr by remember { mutableStateOf(false) }
+    var customMcpEditorOpen by remember { mutableStateOf(false) }
+    var customMcpEditor by remember {
+        mutableStateOf<com.aqaraassistant.app.custommcp.CustomMcpServerProfile?>(null)
+    }
     val allReady = missingItems.isEmpty()
 
     Box(modifier.fillMaxSize().background(palette.baseBg)) {
@@ -341,7 +378,7 @@ fun V3SettingsScreen(
 
                 Spacer(Modifier.height(16.dp))
 
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
                     when (selectedTab) {
                         SettingsTab.Models -> {
                             CollapsibleSettingsSection(
@@ -439,6 +476,13 @@ fun V3SettingsScreen(
                                     "语音打断",
                                     if (uiState.voicePrefs.allowInterrupt) "已开启 · 播报中可随时打断" else "已关闭",
                                 ) { onToggleAllowInterrupt(!uiState.voicePrefs.allowInterrupt) }
+                                SettingRow(
+                                    stringResource(R.string.voice_listen_idle_timeout_title),
+                                    stringResource(
+                                        R.string.voice_listen_idle_timeout_summary,
+                                        uiState.voicePrefs.listenIdleTimeoutSeconds,
+                                    ),
+                                ) { onCycleListenIdleTimeout() }
                                 uiState.voiceTestHint?.let { SettingText(it, 13, 18, color = palette.secondaryText) }
                                 SettingAction(
                                     "测试豆包播报",
@@ -446,11 +490,245 @@ fun V3SettingsScreen(
                                     onTestVoicePlayback.takeIf { ttsReady },
                                 )
                             }
+                            val permRows = permSnapshot.let { AppPermissionStatus.allRows(skillContext) }
+                            val permReady = permRows.all { it.granted }
+                            CollapsibleSettingsSection(
+                                sectionKey = "permissions",
+                                title = stringResource(R.string.section_permissions),
+                                summary = configuredSummary(permReady),
+                                ready = permReady,
+                                state = fold,
+                            ) {
+                                SettingRow(
+                                    stringResource(R.string.settings_amap_key),
+                                    if (uiState.amapWebKeyConfigured) stringResource(R.string.settings_status_configured)
+                                    else stringResource(R.string.settings_status_not_configured),
+                                    ready = uiState.amapWebKeyConfigured,
+                                ) { amapKeyEditor = true }
+                                for (row in permRows) {
+                                    val label = when (row.kind) {
+                                        AppPermissionKind.DefaultAssistant -> stringResource(R.string.perm_default_assistant)
+                                        AppPermissionKind.Microphone -> stringResource(R.string.perm_microphone)
+                                        AppPermissionKind.Overlay -> stringResource(R.string.perm_overlay)
+                                        AppPermissionKind.Notifications -> stringResource(R.string.perm_notifications)
+                                        AppPermissionKind.InstallPackages -> stringResource(R.string.perm_install)
+                                        AppPermissionKind.Bluetooth -> stringResource(R.string.perm_bluetooth)
+                                        AppPermissionKind.NearbyWifi -> stringResource(R.string.perm_nearby_wifi)
+                                        AppPermissionKind.FineLocation -> stringResource(R.string.perm_fine_location)
+                                        AppPermissionKind.BackgroundLocation -> stringResource(R.string.perm_background_location)
+                                        AppPermissionKind.ExactAlarm -> stringResource(R.string.perm_exact_alarm)
+                                        AppPermissionKind.BatteryOptimization -> stringResource(R.string.perm_battery_opt)
+                                        AppPermissionKind.AutostartGuide -> stringResource(R.string.perm_autostart)
+                                    }
+                                    SettingRow(
+                                        label,
+                                        if (row.granted) stringResource(R.string.perm_granted)
+                                        else stringResource(R.string.perm_denied),
+                                        ready = row.granted,
+                                    ) { onPermissionAction(row.kind) }
+                                }
+                            }
+                        }
+
+                        SettingsTab.HomeMcp -> {
+                            com.aqaraassistant.app.custommcp.CustomMcpSettingsBlock(
+                                uiState = uiState,
+                                fold = fold,
+                                onEditServer = { profile ->
+                                    customMcpEditor = profile
+                                    customMcpEditorOpen = true
+                                },
+                                onTestServer = onTestCustomMcpServer,
+                                onToggleServer = onToggleCustomMcpServer,
+                                onToggleTool = onToggleCustomMcpTool,
+                                onAddExaPreset = onAddCustomMcpExaPreset,
+                            )
+                            CollapsibleSettingsSection(
+                                sectionKey = "home_mcp",
+                                title = stringResource(R.string.section_home_mcp),
+                                summary = configuredSummary(mcpReady),
+                                ready = mcpReady,
+                                state = fold,
+                            ) {
+                                val openAqara = { editor = Provider.Aqara }
+                                SettingRow(
+                                    "Aqara MCP",
+                                    uiState.aqara.label,
+                                    ready = mcpReady,
+                                    onClick = openAqara.takeUnless { uiState.aqaraBusy },
+                                )
+                                uiState.aqaraConnectionHint?.let { SettingText(it, 13, 18, color = palette.secondaryText) }
+                                SettingAction(
+                                    "测试连接",
+                                    if (uiState.aqaraBusy) "正在处理…" else "请先保存 Aqara 凭据",
+                                    onTestAqara.takeIf { !uiState.aqaraBusy && uiState.aqara in UsableStatuses },
+                                )
+                                val nameCounts = uiState.aqaraHomeChoices.groupingBy { it.name }.eachCount()
+                                for (home in uiState.aqaraHomeChoices) {
+                                    if (nameCounts[home.name] == 1) {
+                                        SettingRow(home.name, "选择此家庭") { pendingHome = home }
+                                    } else {
+                                        SettingRow(home.name, "家庭重名，请先在 Aqara Home 区分名称")
+                                    }
+                                }
+                                if (uiState.hiddenDevices.isNotEmpty()) {
+                                    Spacer(Modifier.height(8.dp))
+                                    SettingText("已隐藏的设备块（点击恢复显示）", 13, 18, color = palette.secondaryText)
+                                    for (hidden in uiState.hiddenDevices) {
+                                        SettingRow(hidden.displayName, "已隐藏 · 点击恢复到首页") {
+                                            onUnhideDevice(hidden.stableId)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        SettingsTab.Other -> {
+                            CollapsibleSettingsSection(
+                                sectionKey = "proactive",
+                                title = stringResource(R.string.section_proactive),
+                                summary = if (uiState.proactivePrefs.enabled) {
+                                    stringResource(R.string.proactive_settings_enabled_summary)
+                                } else {
+                                    stringResource(R.string.proactive_settings_disabled_summary)
+                                },
+                                ready = uiState.proactivePrefs.enabled,
+                                state = fold,
+                            ) {
+                                SettingRow(
+                                    stringResource(R.string.proactive_settings_toggle),
+                                    if (uiState.proactivePrefs.enabled) {
+                                        stringResource(R.string.settings_status_configured)
+                                    } else {
+                                        stringResource(R.string.settings_status_not_configured)
+                                    },
+                                ) { onToggleProactiveIntelligence(!uiState.proactivePrefs.enabled) }
+                                SettingText(
+                                    stringResource(
+                                        R.string.proactive_settings_limits_summary,
+                                        uiState.proactivePrefs.dailyPushLimit,
+                                        uiState.proactivePrefs.dndStartHour,
+                                        uiState.proactivePrefs.dndEndHour,
+                                    ),
+                                    12,
+                                    18,
+                                    color = palette.secondaryText,
+                                )
+                                SettingAction(
+                                    stringResource(R.string.proactive_settings_clear_history),
+                                    stringResource(R.string.proactive_settings_clear_history_hint),
+                                ) { onClearProactiveHistory() }
+                            }
+                            CollapsibleSettingsSection(
+                                sectionKey = "theme",
+                                title = stringResource(R.string.section_theme),
+                                summary = uiState.voicePrefs.themeMode.label,
+                                ready = true,
+                                state = fold,
+                            ) {
+                                SettingRow("磨砂玻璃主题", "${uiState.voicePrefs.themeMode.label} · 点击切换") {
+                                    val modes = ThemePreference.entries
+                                    val next = modes[(modes.indexOf(uiState.voicePrefs.themeMode) + 1) % modes.size]
+                                    onSelectThemeMode(next)
+                                }
+                                val langLabel = when (uiState.appLanguage) {
+                                    AppLanguagePreference.System -> stringResource(R.string.locale_system)
+                                    AppLanguagePreference.Chinese -> stringResource(R.string.locale_chinese)
+                                    AppLanguagePreference.English -> stringResource(R.string.locale_english)
+                                }
+                                SettingRow(stringResource(R.string.locale_title), langLabel) {
+                                    val modes = AppLanguagePreference.entries
+                                    val next = modes[(modes.indexOf(uiState.appLanguage) + 1) % modes.size]
+                                    onSelectAppLanguage(next)
+                                }
+                            }
+                            CollapsibleSettingsSection(
+                                sectionKey = "execution_history",
+                                title = stringResource(R.string.section_execution_history),
+                                summary = stringResource(R.string.section_execution_history_summary),
+                                ready = uiState.manualExecutionEntries.isNotEmpty(),
+                                state = fold,
+                            ) {
+                                if (uiState.manualExecutionEntries.isEmpty()) {
+                                    SettingRow("暂无执行记录", "设备操作反馈会显示在这里（仅本次会话）。")
+                                } else {
+                                    for (entry in uiState.manualExecutionEntries.take(8)) {
+                                        val time = ExecutionTime.format(entry.completedAt.atZone(ZoneId.systemDefault()))
+                                        val outcome = when (entry.status) {
+                                            LocalExecutionStatus.VERIFIED -> "确认成功"
+                                            LocalExecutionStatus.NOT_SENT -> "未发送"
+                                            LocalExecutionStatus.UNVERIFIED -> "结果未核实"
+                                        }
+                                        SettingRow("设备操作 · $outcome", time)
+                                    }
+                                }
+                            }
+                            CollapsibleSettingsSection(
+                                sectionKey = "digital_assistant",
+                                title = stringResource(R.string.section_digital_assistant),
+                                summary = stringResource(R.string.section_digital_assistant_summary),
+                                ready = true,
+                                state = fold,
+                            ) {
+                                SettingRow("设为手机默认数字助手", "长按电源键或手势唤醒 Aqara 智慧助手（点击前往系统设置）") {
+                                    try {
+                                        val intent = Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).apply {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        skillContext.startActivity(intent)
+                                    } catch (_: Exception) {
+                                        try {
+                                            skillContext.startActivity(Intent(Settings.ACTION_SETTINGS).apply {
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            })
+                                        } catch (_: Exception) {}
+                                    }
+                                }
+                            }
+                            CollapsibleSettingsSection(
+                                sectionKey = "memory_graph",
+                                title = stringResource(R.string.section_memory_graph, uiState.memoryTriples.size),
+                                summary = stringResource(R.string.hub_section_memory_summary, uiState.memoryTriples.size),
+                                ready = uiState.memoryTriples.isNotEmpty(),
+                                state = fold,
+                            ) {
+                                MemoryGraphSection(
+                                    triples = uiState.memoryTriples,
+                                    onAddTriple = onAddMemoryTriple,
+                                    onUpdateTriple = onUpdateMemoryTriple,
+                                    onDeleteTriple = onDeleteMemoryTriple,
+                                    onClearAll = onClearMemoryGraph,
+                                )
+                            }
+                            CollapsibleSettingsSection(
+                                sectionKey = "local_skills",
+                                title = stringResource(R.string.section_local_skills),
+                                summary = stringResource(R.string.section_local_skills_summary),
+                                ready = skills.entries.isNotEmpty(),
+                                state = fold,
+                            ) {
+                                LocalSkillsContent(
+                                    catalog = skills,
+                                    importing = skillImporting,
+                                    notice = skillNotice,
+                                    inspectionStatus = skillInspectionStatus,
+                                    onChooseFile = {
+                                        if (!skillImporting) {
+                                            skillInspectionStatus = null
+                                            skillPicker.launch(SkillDocumentMimeTypes.copyOf())
+                                        }
+                                    },
+                                    onInspect = { skillInspectionConfirm = true },
+                                )
+                            }
                             CollapsibleSettingsSection(
                                 sectionKey = "about",
                                 title = stringResource(R.string.section_about),
                                 summary = uiState.versionName.ifBlank { configuredSummary(true) },
-                                ready = true,
+                                ready = !com.aqaraassistant.app.update.UpdateAvailability.shouldShowAboutBadge(
+                                    uiState.pendingUpdate,
+                                    uiState.versionCode,
+                                ),
                                 state = fold,
                             ) {
                                 SettingRow(
@@ -475,147 +753,9 @@ fun V3SettingsScreen(
                                     else stringResource(R.string.settings_status_not_configured),
                                 ) { onToggleAutoUpdate(!uiState.autoUpdateEnabled) }
                                 SettingRow(stringResource(R.string.about_manifest_url), uiState.updateManifestUrl) {
-                                    // URL edited via long-press cycle preset for now; advanced edit in profile Other tab optional
                                     onSetUpdateManifestUrl(uiState.updateManifestUrl)
                                 }
                             }
-                            val permRows = AppPermissionStatus.allRows(skillContext)
-                            val permReady = permRows.all { it.granted }
-                            CollapsibleSettingsSection(
-                                sectionKey = "permissions",
-                                title = stringResource(R.string.section_permissions),
-                                summary = configuredSummary(permReady),
-                                ready = permReady,
-                                state = fold,
-                            ) {
-                                for (row in permRows) {
-                                    val label = when (row.kind) {
-                                        AppPermissionKind.DefaultAssistant -> stringResource(R.string.perm_default_assistant)
-                                        AppPermissionKind.Microphone -> stringResource(R.string.perm_microphone)
-                                        AppPermissionKind.Overlay -> stringResource(R.string.perm_overlay)
-                                        AppPermissionKind.Notifications -> stringResource(R.string.perm_notifications)
-                                        AppPermissionKind.InstallPackages -> stringResource(R.string.perm_install)
-                                    }
-                                    SettingRow(
-                                        label,
-                                        if (row.granted) stringResource(R.string.perm_granted)
-                                        else stringResource(R.string.perm_denied),
-                                        ready = row.granted,
-                                    ) { onOpenPermissionSettings(row.kind) }
-                                }
-                            }
-                        }
-
-                        SettingsTab.HomeMcp -> {
-                            SectionHeader("Aqara 家庭 MCP", mcpReady, semanticsLabel = "家庭连接")
-                            val openAqara = { editor = Provider.Aqara }
-                            SettingRow(
-                                "Aqara MCP",
-                                uiState.aqara.label,
-                                ready = mcpReady,
-                                onClick = openAqara.takeUnless { uiState.aqaraBusy },
-                            )
-                            uiState.aqaraConnectionHint?.let { SettingText(it, 13, 18, color = palette.secondaryText) }
-                            SettingAction(
-                                "测试连接",
-                                if (uiState.aqaraBusy) "正在处理…" else "请先保存 Aqara 凭据",
-                                onTestAqara.takeIf { !uiState.aqaraBusy && uiState.aqara in UsableStatuses },
-                            )
-                            val nameCounts = uiState.aqaraHomeChoices.groupingBy { it.name }.eachCount()
-                            for (home in uiState.aqaraHomeChoices) {
-                                if (nameCounts[home.name] == 1) {
-                                    SettingRow(home.name, "选择此家庭") { pendingHome = home }
-                                } else {
-                                    SettingRow(home.name, "家庭重名，请先在 Aqara Home 区分名称")
-                                }
-                            }
-                            if (uiState.hiddenDevices.isNotEmpty()) {
-                                Spacer(Modifier.height(8.dp))
-                                SettingText("已隐藏的设备块（点击恢复显示）", 13, 18, color = palette.secondaryText)
-                                for (hidden in uiState.hiddenDevices) {
-                                    SettingRow(hidden.displayName, "已隐藏 · 点击恢复到首页") {
-                                        onUnhideDevice(hidden.stableId)
-                                    }
-                                }
-                            }
-                        }
-
-                        SettingsTab.Other -> {
-                            SectionHeader("主题与外观", ready = true)
-                            SettingRow("磨砂玻璃主题", "${uiState.voicePrefs.themeMode.label} · 点击切换") {
-                                val modes = ThemePreference.entries
-                                val next = modes[(modes.indexOf(uiState.voicePrefs.themeMode) + 1) % modes.size]
-                                onSelectThemeMode(next)
-                            }
-                            val langLabel = when (uiState.appLanguage) {
-                                AppLanguagePreference.System -> stringResource(R.string.locale_system)
-                                AppLanguagePreference.Chinese -> stringResource(R.string.locale_chinese)
-                                AppLanguagePreference.English -> stringResource(R.string.locale_english)
-                            }
-                            SettingRow(stringResource(R.string.locale_title), langLabel) {
-                                val modes = AppLanguagePreference.entries
-                                val next = modes[(modes.indexOf(uiState.appLanguage) + 1) % modes.size]
-                                onSelectAppLanguage(next)
-                            }
-
-                            Spacer(Modifier.height(4.dp))
-                            SectionHeader("执行记录", ready = true)
-                            if (uiState.manualExecutionEntries.isEmpty()) {
-                                SettingRow("暂无执行记录", "设备操作反馈会显示在这里（仅本次会话）。")
-                            } else {
-                                for (entry in uiState.manualExecutionEntries.take(8)) {
-                                    val time = ExecutionTime.format(entry.completedAt.atZone(ZoneId.systemDefault()))
-                                    val outcome = when (entry.status) {
-                                        LocalExecutionStatus.VERIFIED -> "确认成功"
-                                        LocalExecutionStatus.NOT_SENT -> "未发送"
-                                        LocalExecutionStatus.UNVERIFIED -> "结果未核实"
-                                    }
-                                    SettingRow("设备操作 · $outcome", time)
-                                }
-                            }
-
-                            Spacer(Modifier.height(4.dp))
-                            SectionHeader("手机数字助手", ready = true)
-                            SettingRow("设为手机默认数字助手", "长按电源键或手势唤醒 Aqara 智慧助手（点击前往系统设置）") {
-                                try {
-                                    val intent = Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).apply {
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    }
-                                    skillContext.startActivity(intent)
-                                } catch (_: Exception) {
-                                    try {
-                                        skillContext.startActivity(Intent(Settings.ACTION_SETTINGS).apply {
-                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        })
-                                    } catch (_: Exception) {}
-                                }
-                            }
-
-                            Spacer(Modifier.height(4.dp))
-                            SectionHeader("记忆偏好知识图谱（${uiState.memoryTriples.size} 条）", ready = true)
-                            MemoryGraphSection(
-                                triples = uiState.memoryTriples,
-                                onAddTriple = onAddMemoryTriple,
-                                onUpdateTriple = onUpdateMemoryTriple,
-                                onDeleteTriple = onDeleteMemoryTriple,
-                                onClearAll = onClearMemoryGraph,
-                            )
-
-                            Spacer(Modifier.height(4.dp))
-                            SectionHeader("本地技能", ready = true)
-                            LocalSkillsContent(
-                                catalog = skills,
-                                importing = skillImporting,
-                                notice = skillNotice,
-                                inspectionStatus = skillInspectionStatus,
-                                onChooseFile = {
-                                    if (!skillImporting) {
-                                        skillInspectionStatus = null
-                                        skillPicker.launch(SkillDocumentMimeTypes.copyOf())
-                                    }
-                                },
-                                onInspect = { skillInspectionConfirm = true },
-                            )
                         }
                     }
                 }
@@ -673,6 +813,28 @@ fun V3SettingsScreen(
         },
     )
 
+    if (customMcpEditorOpen) {
+        com.aqaraassistant.app.custommcp.CustomMcpEditorDialog(
+            initial = customMcpEditor,
+            onDismiss = {
+                customMcpEditorOpen = false
+                customMcpEditor = null
+            },
+            onSave = { profile, secret ->
+                customMcpEditorOpen = false
+                customMcpEditor = null
+                onSaveCustomMcpServer(profile, secret)
+            },
+            onRemove = customMcpEditor?.id?.let { id ->
+                {
+                    customMcpEditorOpen = false
+                    customMcpEditor = null
+                    onRemoveCustomMcpServer(id)
+                }
+            },
+        )
+    }
+
     val provider = editor
     if (provider != null) {
         CredentialEditor(
@@ -698,6 +860,38 @@ fun V3SettingsScreen(
                     Provider.VoiceStt -> onRemoveVoiceStt()
                     Provider.VoiceTts -> onRemoveVoiceTts()
                 }
+            },
+        )
+    }
+
+    if (amapKeyEditor) {
+        AlertDialog(
+            onDismissRequest = { amapKeyEditor = false },
+            title = { Text(stringResource(R.string.settings_amap_key)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.settings_amap_key_hint))
+                    OutlinedTextField(
+                        value = amapKeyInput,
+                        onValueChange = { amapKeyInput = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        visualTransformation = PasswordVisualTransformation(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onSaveAmapWebKey(amapKeyInput)
+                    amapKeyInput = ""
+                    amapKeyEditor = false
+                }) { Text(stringResource(R.string.action_save_local)) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    onRemoveAmapWebKey()
+                    amapKeyInput = ""
+                    amapKeyEditor = false
+                }) { Text(stringResource(R.string.action_remove)) }
             },
         )
     }
@@ -767,7 +961,7 @@ private fun LocalSkillsContent(
 }
 
 @Composable
-private fun SettingRow(
+internal fun SettingRow(
     title: String,
     subtitle: String,
     ready: Boolean? = null,
@@ -804,7 +998,7 @@ private fun SettingRow(
 }
 
 @Composable
-private fun SettingAction(label: String, unavailable: String, onClick: (() -> Unit)? = null) {
+internal fun SettingAction(label: String, unavailable: String, onClick: (() -> Unit)? = null) {
     val palette = LocalV3Glass.current
     Column(
         Modifier.fillMaxWidth().heightIn(min = 50.dp).settingsGlass(24.dp)
@@ -945,15 +1139,7 @@ private tailrec fun Context.findActivity(): ComponentActivity? = when (this) {
 }
 
 @Composable
-private fun Modifier.settingsGlass(corner: Dp): Modifier {
-    val palette = LocalV3Glass.current
-    val shape = RoundedCornerShape(corner)
-    return shadow(6.dp, shape, ambientColor = palette.shadow, spotColor = palette.shadow)
-        .clip(shape).background(palette.cardFill).border(V3Glass.BorderWidth, palette.cardBorder, shape)
-}
-
-@Composable
-private fun SettingText(
+internal fun SettingText(
     value: String,
     size: Int,
     lineHeight: Int,
