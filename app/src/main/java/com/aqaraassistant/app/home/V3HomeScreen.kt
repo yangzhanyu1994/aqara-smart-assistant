@@ -6,11 +6,9 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.RoundRect
-import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -587,16 +585,17 @@ private fun GeminiVoiceInputBar(
         }
     }
     val shape = RoundedCornerShape(28.dp)
-    val auroraColors = remember {
-        listOf(
-            Color(0xFF4285F4),
-            Color(0xFF7B61FF),
-            Color(0xFFE066A6),
-            Color(0xFF38BDF8),
-            Color(0xFF34D399),
-            Color(0xFF4285F4),
+    val auroraColorInts = remember {
+        intArrayOf(
+            0xFF4285F4.toInt(),
+            0xFF7B61FF.toInt(),
+            0xFFE066A6.toInt(),
+            0xFF38BDF8.toInt(),
+            0xFF34D399.toInt(),
+            0xFF4285F4.toInt(),
         )
     }
+    val shaderMatrix = remember { android.graphics.Matrix() }
     val badgeBrush = remember {
         Brush.linearGradient(listOf(Color(0xFF4285F4), Color(0xFF9B72CB), Color(0xFF38BDF8)))
     }
@@ -611,26 +610,30 @@ private fun GeminiVoiceInputBar(
             .drawWithContent {
                 drawContent()
                 val cornerPx = 28.dp.toPx()
-                val borderPath = Path().apply {
-                    addRoundRect(RoundRect(0f, 0f, size.width, size.height, CornerRadius(cornerPx, cornerPx)))
-                }
-                val sweep = Brush.sweepGradient(colors = auroraColors, center = center)
-                clipPath(borderPath) {
-                    rotate(degrees = angleState.floatValue, pivot = center) {
-                        drawRoundRect(
-                            brush = sweep,
-                            cornerRadius = CornerRadius(cornerPx, cornerPx),
-                            style = Stroke(width = (if (active) 7.5.dp else 4.dp).toPx()),
-                            alpha = if (active) 0.42f else 0.22f,
-                        )
-                        drawRoundRect(
-                            brush = sweep,
-                            cornerRadius = CornerRadius(cornerPx, cornerPx),
-                            style = Stroke(width = (if (active) 3.dp else 1.8.dp).toPx()),
-                            alpha = if (active) 0.98f else 0.78f,
-                        )
-                    }
-                }
+                val strokePx = (if (active) 2.8.dp else 1.6.dp).toPx()
+                val glowPx = (if (active) 6.5.dp else 3.5.dp).toPx()
+                val shader = android.graphics.SweepGradient(center.x, center.y, auroraColorInts, null)
+                shaderMatrix.setRotate(angleState.floatValue, center.x, center.y)
+                shader.setLocalMatrix(shaderMatrix)
+                val brush = ShaderBrush(shader)
+                val glowInset = glowPx / 2f
+                drawRoundRect(
+                    brush = brush,
+                    topLeft = Offset(glowInset, glowInset),
+                    size = Size(size.width - glowPx, size.height - glowPx),
+                    cornerRadius = CornerRadius((cornerPx - glowInset).coerceAtLeast(0f)),
+                    style = Stroke(width = glowPx),
+                    alpha = if (active) 0.34f else 0.18f,
+                )
+                val inset = strokePx / 2f
+                drawRoundRect(
+                    brush = brush,
+                    topLeft = Offset(inset, inset),
+                    size = Size(size.width - strokePx, size.height - strokePx),
+                    cornerRadius = CornerRadius((cornerPx - inset).coerceAtLeast(0f)),
+                    style = Stroke(width = strokePx),
+                    alpha = if (active) 0.98f else 0.80f,
+                )
             }
             .semantics { contentDescription = "和家聊聊" }
             .pointerInput(Unit) {

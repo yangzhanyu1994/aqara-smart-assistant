@@ -38,13 +38,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.RoundRect
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -112,16 +109,17 @@ class AssistActivity : ComponentActivity() {
                         }
                     }
                 }
-                val auroraColors = remember {
-                    listOf(
-                        Color(0xFF4285F4),
-                        Color(0xFF7B61FF),
-                        Color(0xFFE066A6),
-                        Color(0xFF38BDF8),
-                        Color(0xFF34D399),
-                        Color(0xFF4285F4),
+                val auroraColorInts = remember {
+                    intArrayOf(
+                        Color(0xFF4285F4).toArgb(),
+                        Color(0xFF7B61FF).toArgb(),
+                        Color(0xFFE066A6).toArgb(),
+                        Color(0xFF38BDF8).toArgb(),
+                        Color(0xFF34D399).toArgb(),
+                        Color(0xFF4285F4).toArgb(),
                     )
                 }
+                val shaderMatrix = remember { android.graphics.Matrix() }
                 val cardShape = RoundedCornerShape(28.dp)
 
                 // Fullscreen translucent overlay; tapping outside dismisses back to underlying app
@@ -148,26 +146,27 @@ class AssistActivity : ComponentActivity() {
                             .drawWithContent {
                                 drawContent()
                                 val cornerPx = 28.dp.toPx()
-                                val path = Path().apply {
-                                    addRoundRect(RoundRect(0f, 0f, size.width, size.height, CornerRadius(cornerPx, cornerPx)))
-                                }
-                                val sweep = Brush.sweepGradient(auroraColors, center)
-                                clipPath(path) {
-                                    rotate(angleState.floatValue, center) {
-                                        drawRoundRect(
-                                            brush = sweep,
-                                            cornerRadius = CornerRadius(cornerPx, cornerPx),
-                                            style = Stroke(width = (if (active) 7.5.dp else 4.dp).toPx()),
-                                            alpha = if (active) 0.42f else 0.22f,
-                                        )
-                                        drawRoundRect(
-                                            brush = sweep,
-                                            cornerRadius = CornerRadius(cornerPx, cornerPx),
-                                            style = Stroke(width = (if (active) 3.dp else 1.8.dp).toPx()),
-                                            alpha = if (active) 0.98f else 0.78f,
-                                        )
-                                    }
-                                }
+                                val shader = android.graphics.SweepGradient(
+                                    center.x,
+                                    center.y,
+                                    auroraColorInts,
+                                    null,
+                                )
+                                shaderMatrix.setRotate(angleState.floatValue, center.x, center.y)
+                                shader.setLocalMatrix(shaderMatrix)
+                                val brush = ShaderBrush(shader)
+                                drawRoundRect(
+                                    brush = brush,
+                                    cornerRadius = CornerRadius(cornerPx, cornerPx),
+                                    style = Stroke(width = (if (active) 7.5.dp else 4.dp).toPx()),
+                                    alpha = if (active) 0.42f else 0.22f,
+                                )
+                                drawRoundRect(
+                                    brush = brush,
+                                    cornerRadius = CornerRadius(cornerPx, cornerPx),
+                                    style = Stroke(width = (if (active) 3.dp else 1.8.dp).toPx()),
+                                    alpha = if (active) 0.98f else 0.78f,
+                                )
                             }
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
