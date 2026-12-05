@@ -3,6 +3,8 @@ package com.aqaraassistant.app.automation
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.floatOrNull
@@ -94,10 +96,10 @@ object AutomationAiCodegen {
             val name = (b?.get("displayName") as? JsonPrimitive)?.content.orEmpty()
             if (addr.isBlank() && name.isBlank()) warnings += "蓝牙设备未指定，请在编辑页选择"
         }
-        val merged = kotlinx.serialization.json.buildJsonObject {
+        val merged = buildJsonObject {
             obj.forEach { (k, v) -> put(k, v) }
-            if (!obj.containsKey("enabled")) put("enabled", true)
-            if (!obj.containsKey("cooldownSeconds")) put("cooldownSeconds", 60)
+            if (!obj.containsKey("enabled")) put("enabled", JsonPrimitive(true))
+            if (!obj.containsKey("cooldownSeconds")) put("cooldownSeconds", JsonPrimitive(60))
             if (!obj.containsKey("constraints")) put("constraints", JsonArray(emptyList()))
         }
         val rule = AutomationJsonCodec.decodeRule(merged)
@@ -122,7 +124,9 @@ object AutomationAiCodegen {
 
     fun resolveSceneId(scenes: List<AqaraCatalogScene>, name: String): String? {
         val n = name.trim()
-        return scenes.firstOrNull { it.name.equals(n, true) }?.id
-            ?: scenes.firstOrNull { it.name.contains(n, true) || n.contains(it.name, true) }?.id
+        val exact = scenes.indexOfFirst { it.name.equals(n, true) }
+        if (exact >= 0) return "scene-$exact"
+        val fuzzy = scenes.indexOfFirst { it.name.contains(n, true) || n.contains(it.name, true) }
+        return if (fuzzy >= 0) "scene-$fuzzy" else null
     }
 }

@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -60,7 +61,6 @@ import com.aqaraassistant.designsystem.V3Glass
 import com.aqaraassistant.designsystem.V3Orb
 import com.aqaraassistant.designsystem.V3OrbExpression
 import com.aqaraassistant.designsystem.V3OrbMode
-import com.aqaraassistant.designsystem.V3Text
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Home bottom bar: show work orb only while inline assist is active. */

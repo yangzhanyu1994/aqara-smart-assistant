@@ -142,7 +142,7 @@ fun AssistFloatingOverlay(
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                 ) {
                     Text(
-                        line.trimStart('🎙', ' '),
+                        line.trimAssistMicPrefix(),
                         color = palette.onGlass,
                         fontSize = 14.sp,
                         lineHeight = 20.sp,
@@ -198,7 +198,7 @@ private fun assistStatusText(
     transcriptLine: String?,
 ): String {
     val raw = statusLine.orEmpty()
-    val transcript = transcriptLine?.trim().orEmpty().trimStart('🎙', ' ')
+    val transcript = transcriptLine?.trim().orEmpty().trimAssistMicPrefix()
     return when {
         raw.contains("处理") || raw.contains("执行") || raw.contains("✦") ->
             stringResource(R.string.assist_status_thinking)
@@ -219,7 +219,7 @@ private fun assistTranscriptBody(
     transcriptLine: String?,
 ): String? {
     val raw = statusLine.orEmpty()
-    val transcript = transcriptLine?.trim().orEmpty().trimStart('🎙', ' ')
+    val transcript = transcriptLine?.trim().orEmpty().trimAssistMicPrefix()
     return when {
         raw.contains("回复") || raw.contains("🔊") -> transcript.takeIf { it.isNotBlank() }
         raw.contains("处理") || raw.contains("执行") || raw.contains("✦") -> null
@@ -227,6 +227,9 @@ private fun assistTranscriptBody(
         else -> transcript.takeIf { it.isNotBlank() }
     }
 }
+
+private fun String.trimAssistMicPrefix(): String =
+    removePrefix("🎙 ").removePrefix("🎙").trimStart()
 
 private fun resolveAssistOrbExpression(
     voiceActive: Boolean,

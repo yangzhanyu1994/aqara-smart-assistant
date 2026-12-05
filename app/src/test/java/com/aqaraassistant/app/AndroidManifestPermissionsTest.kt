@@ -8,9 +8,12 @@ class AndroidManifestPermissionsTest {
 
     @Test
     fun mergedManifestMustDeclareCriticalPermissions() {
-        val manifest = File("app/src/main/AndroidManifest.xml")
-        assertTrue("manifest file missing", manifest.isFile)
-        val xml = manifest.readText()
+        val manifest = listOf(
+            File("src/main/AndroidManifest.xml"),
+            File("app/src/main/AndroidManifest.xml"),
+        ).firstOrNull { it.isFile }
+        assertTrue("manifest file missing", manifest != null)
+        val xml = manifest!!.readText()
         val required = listOf(
             "android.permission.INTERNET",
             "android.permission.ACCESS_NETWORK_STATE",

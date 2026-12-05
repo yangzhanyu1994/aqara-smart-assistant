@@ -1,4 +1,9 @@
-plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id("org.jetbrains.kotlin.plugin.compose") }
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+    id("org.jetbrains.kotlin.plugin.serialization")
+}
 
 // CI supplies these only for the key-bearing release build. With no values,
 // local builds and CI lint/tests never use a release key or fall back to debug signing.
@@ -82,5 +87,8 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
     implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.work:work-runtime-ktx:2.10.0")
+    implementation("io.ktor:ktor-client-okhttp:3.2.3")
+    implementation("io.modelcontextprotocol:kotlin-sdk-client:0.10.0")
 }

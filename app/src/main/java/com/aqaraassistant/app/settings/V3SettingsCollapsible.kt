@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -102,7 +102,7 @@ internal fun CollapsibleSettingsSection(
                 Text(summary, color = palette.secondaryText, fontSize = 12.sp, lineHeight = 16.sp)
             }
             Icon(
-                imageVector = Icons.Filled.ExpandMore,
+                imageVector = Icons.Filled.KeyboardArrowDown,
                 contentDescription = null,
                 tint = palette.onGlass,
                 modifier = Modifier

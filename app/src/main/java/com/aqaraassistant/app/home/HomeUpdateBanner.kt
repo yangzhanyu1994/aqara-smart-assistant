@@ -32,7 +32,7 @@ fun HomeUpdateBanner(
         modifier
             .fillMaxWidth()
             .clip(shape)
-            .homeGlass(20.dp)
+            .homeGlass(20.dp, highContrast = false)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -62,7 +62,7 @@ fun HomeUpdateBanner(
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier
                 .clip(RoundedCornerShape(12.dp))
-                .homeGlass(12.dp)
+                .homeGlass(12.dp, highContrast = false)
                 .padding(horizontal = 10.dp, vertical = 4.dp),
         )
     }

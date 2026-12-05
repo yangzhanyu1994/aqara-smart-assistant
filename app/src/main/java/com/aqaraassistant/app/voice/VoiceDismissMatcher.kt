@@ -30,7 +30,7 @@ object VoiceDismissMatcher {
         val normalized = normalize(raw)
         if (normalized.isEmpty()) return false
         if (chinesePhrases.any { normalized == normalize(it) || normalized.contains(normalize(it)) }) return true
-        if (englishPhrases.any { normalized == it || normalized.contains(it) }) return true
+        if (englishPhrases.any { normalized.contains(normalize(it)) }) return true
         return false
     }
 

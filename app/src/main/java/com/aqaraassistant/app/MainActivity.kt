@@ -96,7 +96,6 @@ import com.aqaraassistant.app.permissions.AppPermissionStatus
 import com.aqaraassistant.app.permissions.PermissionRequestHelper
 import com.aqaraassistant.app.readiness.AppReadinessInput
 import com.aqaraassistant.app.readiness.AppSessionReadiness
-import androidx.activity.ComponentActivity
 import com.aqaraassistant.app.update.ApkDownloadResult
 import com.aqaraassistant.app.update.AppUpdateChecker
 import com.aqaraassistant.app.update.AppUpdateManifest
@@ -642,7 +641,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 // 1) Speak greeting first so mic opens ONLY after speaker finishes
                 speakBlocking(greeting)
                 delay(220L)
-                ensureActive()
+                coroutineContext.ensureActive()
                 // 2) Open mic and listen with auto-endpointing (1.4s silence after speech)
                 homeBarStatusMutable.value = "🎙 正在听你说…"
                 val turn = azMicrophone.newTurn()
@@ -2069,7 +2068,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 AutomationActionKind.RUN_SCENE -> {
                     val sceneId = action.sceneId
                     val scene = if (!sceneId.isNullOrBlank()) {
-                        syncedScenes.firstOrNull { it.id == sceneId }
+                        sceneById[sceneId]
                     } else {
                         syncedScenes.firstOrNull { it.name.equals(action.sceneName, true) }
                     }
@@ -2316,7 +2315,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 return try {
                     val status = controller.readStatus(endpointId) ?: return null
                     val map = status.attributes.toMutableMap()
-                    status.power?.wire?.let { map["on_off"] = it }
+                    status.power?.let { map["on_off"] = if (it == mcp.AqaraPower.ON) "on" else "off" }
                     status.brightnessPercent?.let { map["brightness"] = it.toString() }
                     map
                 } catch (_: Exception) {
@@ -3197,7 +3196,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                             pending?.first,
                             pendingActive,
                         )
-                        if (status.power == pending?.first) clearPendingPower(key, pending.first)
+                        pending?.let { p ->
+                            if (status.power == p.first) clearPendingPower(key, p.first)
+                        }
                         rebuildHomeFromSnapshot()
                     }
                 }

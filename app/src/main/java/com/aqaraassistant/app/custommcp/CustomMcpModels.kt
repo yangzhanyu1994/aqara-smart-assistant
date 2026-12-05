@@ -2,6 +2,7 @@ package com.aqaraassistant.app.custommcp
 
 import com.aqaraassistant.llm.LlmToolDefinition
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -72,12 +73,12 @@ data class CustomMcpServerProfile(
         }
 
         fun encodeProfilesJson(profiles: List<CustomMcpServerProfile>): String =
-            Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(serializer()), profiles)
+            Json.encodeToString(ListSerializer(CustomMcpServerProfile.serializer()), profiles)
 
         fun decodeProfilesJson(raw: String?): List<CustomMcpServerProfile> {
             if (raw.isNullOrBlank()) return emptyList()
             return runCatching {
-                Json.decodeFromString(kotlinx.serialization.builtins.ListSerializer(serializer()), raw)
+                Json.decodeFromString(ListSerializer(CustomMcpServerProfile.serializer()), raw)
             }.getOrDefault(emptyList())
         }
 
@@ -171,7 +172,7 @@ object CustomMcpLlmBridge {
         return defs
     }
 
-    fun schemaKey(profileId: String, remoteTool: String): String = "$profileId::$remote"
+    fun schemaKey(profileId: String, remoteTool: String): String = "$profileId::$remoteTool"
 
     private fun defaultObjectSchema(): JsonObject = kotlinx.serialization.json.buildJsonObject {
         put("type", "object")

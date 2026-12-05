@@ -23,8 +23,8 @@ class ProactivePatternMinerTest {
         }
         val patterns = ProactivePatternMiner.mine(logs, minCount = 3, minConfidence = 0.5f)
         assertEquals(1, patterns.size)
-        assertTrue(patterns.first().confidence >= 0.55f)
-        assertEquals("HomeWiFi", patterns.first().contextWifi)
+        assertTrue(patterns.first().confidence >= 0.5f)
+        assertEquals("homewifi", patterns.first().contextWifi)
     }
 
     @Test

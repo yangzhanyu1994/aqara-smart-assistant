@@ -21,7 +21,7 @@ import com.aqaraassistant.app.settings.V3SettingsUiState
 import com.aqaraassistant.designsystem.LocalV3Glass
 
 @Composable
-fun CustomMcpSettingsBlock(
+internal fun CustomMcpSettingsBlock(
     uiState: V3SettingsUiState,
     fold: CollapsibleSectionState,
     onEditServer: (CustomMcpServerProfile?) -> Unit,
