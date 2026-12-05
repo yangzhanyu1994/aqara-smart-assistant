@@ -78,6 +78,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aqaraassistant.app.R
+import com.aqaraassistant.app.location.HomeLocationChip
 import com.aqaraassistant.designsystem.LocalV3Glass
 import com.aqaraassistant.designsystem.V3Destination
 import com.aqaraassistant.designsystem.V3Glass
@@ -166,6 +167,8 @@ fun V3HomeScreen(
     hiddenDeviceCount: Int = 0,
     onOpenHiddenDevices: (() -> Unit)? = null,
     onReorderDevices: ((List<String>) -> Unit)? = null,
+    homeLocation: HomeLocationChip = HomeLocationChip.Locating,
+    onHomeLocationClick: () -> Unit = {},
 ) {
     val palette = LocalV3Glass.current
     val home = uiState.home
@@ -191,6 +194,32 @@ fun V3HomeScreen(
                     .verticalScroll(rememberScrollState(), enabled = !reordering)
                     .padding(start = 22.dp, end = 22.dp, top = 28.dp, bottom = 12.dp),
             ) {
+                val locationText = when (homeLocation) {
+                    HomeLocationChip.Locating -> stringResource(R.string.home_location_locating)
+                    HomeLocationChip.Unauthorized -> stringResource(R.string.home_location_unauthorized)
+                    HomeLocationChip.Unavailable -> null
+                    is HomeLocationChip.Ready -> homeLocation.label
+                }
+                if (locationText != null) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.chipFill)
+                                .clickable(role = Role.Button, onClick = onHomeLocationClick)
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        ) {
+                            Text(
+                                locationText,
+                                color = palette.secondaryText,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
                 V3Text(uiState.greeting, 30, 42)
                 val subtitle = if (home == null) {
                     "未连接家庭"
@@ -262,9 +291,9 @@ fun V3HomeScreen(
                 onOpenScenes?.let {
                     Spacer(Modifier.height(18.dp))
                     HomeEntry(
-                        label = "场景及自动化",
+                        label = stringResource(R.string.hub_home_entry),
                         highContrast = highContrast,
-                        semanticsLabel = "生活场景",
+                        semanticsLabel = stringResource(R.string.hub_home_entry_semantics),
                         onClick = it,
                     )
                 }

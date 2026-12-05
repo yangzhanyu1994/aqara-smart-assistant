@@ -92,4 +92,53 @@
     <string name="credential_not_configured">Not configured</string>
     <string name="credential_saved">Saved locally · not verified</string>
     <string name="credential_verified">Verified</string>
+
+    <string name="hub_home_entry">Memory / Scenes / Automations</string>
+    <string name="hub_home_entry_semantics">Memory Scenes Automations</string>
+    <string name="hub_back">‹  Back</string>
+    <string name="hub_title">Memory / Scenes / Automations</string>
+    <string name="hub_subtitle">Run scenes, preference memory, AI local scenes, and phone-side automations</string>
+    <string name="hub_section_scenes">1. Scenes</string>
+    <string name="hub_section_scenes_summary">Aqara home scenes and on-device AI scenes</string>
+    <string name="hub_scenes_loading">Loading scenes…</string>
+    <string name="hub_scenes_empty">No scenes yet. Sync after connecting home, or create an AI local scene.</string>
+    <string name="hub_scenes_reload">Sync home scenes</string>
+    <string name="hub_section_memory">2. Memory graph</string>
+    <string name="hub_section_memory_summary">%1$d preference entries</string>
+    <string name="hub_section_ai_scene">3. AI local scenes</string>
+    <string name="hub_section_ai_scene_summary">%1$d on-device scenes</string>
+    <string name="hub_ai_scene_hint">Describe device actions in natural language; saved locally (not Aqara cloud scenes).</string>
+    <string name="hub_ai_scene_placeholder">e.g. Guest mode: living room lights 4500K, 80% brightness</string>
+    <string name="hub_ai_scene_preview">Confirm AI scene</string>
+    <string name="hub_section_phone_auto">4. AI automations (phone triggers)</string>
+    <string name="hub_section_phone_auto_summary">%1$d rules</string>
+    <string name="hub_phone_auto_disclaimer">Bluetooth / Wi‑Fi / geofence / time triggers need background permissions on the phone.</string>
+    <string name="hub_phone_auto_placeholder">e.g. When car Bluetooth connects, turn on garage lights</string>
+    <string name="hub_section_sensor_auto">5. AI linkage (sensors)</string>
+    <string name="hub_section_sensor_auto_summary">%1$d rules</string>
+    <string name="hub_sensor_auto_placeholder">e.g. When living room temp exceeds 28°C, turn on AC</string>
+    <string name="hub_ai_generate">Generate preview</string>
+    <string name="hub_ai_generating">Generating…</string>
+
+    <string name="automation_title">Automations</string>
+    <string name="automation_title_semantics">Automations</string>
+    <string name="automation_back">Back</string>
+    <string name="automation_disclaimer">Sensor rules are evaluated on the phone (~60s poll). Delayed; not for sub-second security.</string>
+    <string name="automation_preview_title">Confirm automation</string>
+    <string name="automation_preview_save">Save</string>
+    <string name="automation_run_now">Test now</string>
+    <string name="automation_service_title">Automation background</string>
+    <string name="automation_service_body">Listening for Bluetooth, network, and sensor rules</string>
+
+    <string name="home_location_locating">Locating…</string>
+    <string name="home_location_unauthorized">Not allowed</string>
+    <string name="settings_amap_key">Amap Web API key</string>
+    <string name="settings_amap_key_hint">Fallback reverse geocoding when Geocoder is unavailable. Stored encrypted on device.</string>
+    <string name="perm_bluetooth">Bluetooth (connect / scan)</string>
+    <string name="perm_nearby_wifi">Wi‑Fi (nearby devices; SSID needs location)</string>
+    <string name="perm_fine_location">Fine location</string>
+    <string name="perm_background_location">Background location</string>
+    <string name="perm_exact_alarm">Exact alarms</string>
+    <string name="perm_battery_opt">Battery optimization exemption</string>
+    <string name="perm_autostart">Manufacturer autostart (manual)</string>
 </resources>

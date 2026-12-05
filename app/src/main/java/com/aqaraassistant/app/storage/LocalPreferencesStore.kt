@@ -3,6 +3,7 @@ package com.aqaraassistant.app.storage
 import android.content.Context
 import android.content.SharedPreferences
 import com.aqaraassistant.app.model.TextModelProfile
+import com.aqaraassistant.app.permissions.AppPermissionKind
 
 data class VoiceSpeakerOption(val id: String, val label: String)
 
@@ -155,7 +156,32 @@ class LocalPreferencesStore(context: Context) {
         }.apply()
     }
 
+    fun cachedHomeLocation(): String? =
+        prefs.getString(KEY_HOME_LOC_LABEL, null)?.takeIf { it.isNotBlank() }
+
+    fun saveHomeLocationCache(label: String, lat: Double, lon: Double) {
+        prefs.edit()
+            .putString(KEY_HOME_LOC_LABEL, label.take(64))
+            .putLong(KEY_HOME_LOC_AT, System.currentTimeMillis())
+            .putFloat(KEY_HOME_LOC_LAT, lat.toFloat())
+            .putFloat(KEY_HOME_LOC_LON, lon.toFloat())
+            .apply()
+    }
+
+    fun isHomeLocationCacheStale(ttlMs: Long = HOME_LOC_CACHE_TTL_MS): Boolean {
+        val at = prefs.getLong(KEY_HOME_LOC_AT, 0L)
+        return at == 0L || System.currentTimeMillis() - at > ttlMs
+    }
+
+    fun wasPermissionAsked(kind: AppPermissionKind): Boolean =
+        prefs.getBoolean("$KEY_PERM_ASKED${kind.name}", false)
+
+    fun markPermissionAsked(kind: AppPermissionKind) {
+        prefs.edit().putBoolean("$KEY_PERM_ASKED${kind.name}", true).apply()
+    }
+
     private companion object {
+        const val HOME_LOC_CACHE_TTL_MS = 30L * 60L * 1000L
         const val PREFS_NAME = "aqara_v3_local_prefs"
         const val PREFIX_RENAME = "rename::"
         const val PREFIX_HIDDEN = "hidden::"
@@ -170,5 +196,10 @@ class LocalPreferencesStore(context: Context) {
         const val KEY_APP_LANGUAGE = "app_language"
         const val KEY_AUTO_UPDATE = "auto_update_enabled"
         const val KEY_UPDATE_MANIFEST_URL = "update_manifest_url"
+        const val KEY_HOME_LOC_LABEL = "home_loc_label"
+        const val KEY_HOME_LOC_AT = "home_loc_at_ms"
+        const val KEY_HOME_LOC_LAT = "home_loc_lat"
+        const val KEY_HOME_LOC_LON = "home_loc_lon"
+        const val KEY_PERM_ASKED = "perm_asked_"
     }
 }

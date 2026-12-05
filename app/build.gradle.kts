@@ -24,8 +24,8 @@ android {
         applicationId = "com.aqaraassistant.app"
         minSdk = 33
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.0.1"
+        versionCode = 4
+        versionName = "1.0.2"
     }
     signingConfigs {
         getByName("debug") {
@@ -82,4 +82,5 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
     implementation("androidx.compose.material3:material3")
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
 }

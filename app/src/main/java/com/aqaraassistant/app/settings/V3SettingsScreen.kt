@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import android.content.Intent
 import android.provider.Settings
 import androidx.compose.ui.res.stringResource
@@ -126,6 +127,7 @@ data class V3SettingsUiState(
     val hiddenDevices: List<HiddenDeviceRecord> = emptyList(),
     val memoryTriples: List<MemoryGraphTriple> = emptyList(),
     val manualExecutionEntries: List<LocalExecutionEntry> = emptyList(),
+    val amapWebKeyConfigured: Boolean = false,
 )
 
 private enum class SettingsTab(val label: String, val semanticsLabel: String) {
@@ -163,7 +165,9 @@ fun V3SettingsScreen(
     onToggleAutoUpdate: (Boolean) -> Unit,
     onSetUpdateManifestUrl: (String) -> Unit,
     onSelectAppLanguage: (AppLanguagePreference) -> Unit,
-    onOpenPermissionSettings: (AppPermissionKind) -> Unit,
+    onPermissionAction: (AppPermissionKind) -> Unit,
+    onSaveAmapWebKey: (String) -> Unit = {},
+    onRemoveAmapWebKey: () -> Unit = {},
     onSaveVoiceStt: (String) -> Unit,
     onRemoveVoiceStt: () -> Unit,
     onSaveVoiceTts: (String) -> Unit,
@@ -197,6 +201,17 @@ fun V3SettingsScreen(
     var skillInspectionStatus by remember { mutableStateOf<String?>(null) }
     var skillImporting by remember { mutableStateOf(false) }
     val skillContext = LocalContext.current.applicationContext
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var permRefreshTick by remember { mutableStateOf(0) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) permRefreshTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    var amapKeyEditor by remember { mutableStateOf(false) }
+    var amapKeyInput by remember { mutableStateOf("") }
     val skillScope = rememberCoroutineScope()
     val skillPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && !skillImporting) {
@@ -479,7 +494,13 @@ fun V3SettingsScreen(
                                     onSetUpdateManifestUrl(uiState.updateManifestUrl)
                                 }
                             }
-                            val permRows = AppPermissionStatus.allRows(skillContext)
+                            SettingRow(
+                                stringResource(R.string.settings_amap_key),
+                                if (uiState.amapWebKeyConfigured) stringResource(R.string.settings_status_configured)
+                                else stringResource(R.string.settings_status_not_configured),
+                                ready = uiState.amapWebKeyConfigured,
+                            ) { amapKeyEditor = true }
+                            val permRows = remember(permRefreshTick) { AppPermissionStatus.allRows(skillContext) }
                             val permReady = permRows.all { it.granted }
                             CollapsibleSettingsSection(
                                 sectionKey = "permissions",
@@ -495,13 +516,20 @@ fun V3SettingsScreen(
                                         AppPermissionKind.Overlay -> stringResource(R.string.perm_overlay)
                                         AppPermissionKind.Notifications -> stringResource(R.string.perm_notifications)
                                         AppPermissionKind.InstallPackages -> stringResource(R.string.perm_install)
+                                        AppPermissionKind.Bluetooth -> stringResource(R.string.perm_bluetooth)
+                                        AppPermissionKind.NearbyWifi -> stringResource(R.string.perm_nearby_wifi)
+                                        AppPermissionKind.FineLocation -> stringResource(R.string.perm_fine_location)
+                                        AppPermissionKind.BackgroundLocation -> stringResource(R.string.perm_background_location)
+                                        AppPermissionKind.ExactAlarm -> stringResource(R.string.perm_exact_alarm)
+                                        AppPermissionKind.BatteryOptimization -> stringResource(R.string.perm_battery_opt)
+                                        AppPermissionKind.AutostartGuide -> stringResource(R.string.perm_autostart)
                                     }
                                     SettingRow(
                                         label,
                                         if (row.granted) stringResource(R.string.perm_granted)
                                         else stringResource(R.string.perm_denied),
                                         ready = row.granted,
-                                    ) { onOpenPermissionSettings(row.kind) }
+                                    ) { onPermissionAction(row.kind) }
                                 }
                             }
                         }
@@ -698,6 +726,38 @@ fun V3SettingsScreen(
                     Provider.VoiceStt -> onRemoveVoiceStt()
                     Provider.VoiceTts -> onRemoveVoiceTts()
                 }
+            },
+        )
+    }
+
+    if (amapKeyEditor) {
+        AlertDialog(
+            onDismissRequest = { amapKeyEditor = false },
+            title = { Text(stringResource(R.string.settings_amap_key)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.settings_amap_key_hint))
+                    OutlinedTextField(
+                        value = amapKeyInput,
+                        onValueChange = { amapKeyInput = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        visualTransformation = PasswordVisualTransformation(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onSaveAmapWebKey(amapKeyInput)
+                    amapKeyInput = ""
+                    amapKeyEditor = false
+                }) { Text(stringResource(R.string.action_save_local)) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    onRemoveAmapWebKey()
+                    amapKeyInput = ""
+                    amapKeyEditor = false
+                }) { Text(stringResource(R.string.action_remove)) }
             },
         )
     }

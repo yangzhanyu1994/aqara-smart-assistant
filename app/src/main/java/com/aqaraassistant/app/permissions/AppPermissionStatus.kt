@@ -7,15 +7,23 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 
 enum class AppPermissionKind {
     DefaultAssistant,
     Microphone,
+    FineLocation,
+    BackgroundLocation,
+    Bluetooth,
+    NearbyWifi,
     Overlay,
     Notifications,
     InstallPackages,
+    ExactAlarm,
+    BatteryOptimization,
+    AutostartGuide,
 }
 
 data class AppPermissionRow(
@@ -39,6 +47,57 @@ object AppPermissionStatus {
         ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
 
+    fun hasFineLocation(context: Context): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+
+    fun hasCoarseLocation(context: Context): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+
+    fun hasBackgroundLocation(context: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            hasFineLocation(context) || hasCoarseLocation(context)
+        }
+
+    fun hasBluetooth(context: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            hasBluetoothConnect(context) && hasBluetoothScan(context)
+        } else {
+            true
+        }
+
+    fun hasBluetoothConnect(context: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+
+    fun hasBluetoothScan(context: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_SCAN) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+
+    fun hasNearbyWifi(context: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.NEARBY_WIFI_DEVICES) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+
+    /** Wi‑Fi SSID automation also needs location on modern Android. */
+    fun hasWifiAutomationPermissions(context: Context): Boolean =
+        hasNearbyWifi(context) && (hasFineLocation(context) || hasCoarseLocation(context))
+
     fun canDrawOverlays(context: Context): Boolean =
         Settings.canDrawOverlays(context)
 
@@ -57,22 +116,46 @@ object AppPermissionStatus {
             true
         }
 
+    fun canScheduleExactAlarms(context: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val alarm = context.getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
+            alarm.canScheduleExactAlarms()
+        } else {
+            true
+        }
+
+    fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        return pm.isIgnoringBatteryOptimizations(context.packageName)
+    }
+
+    fun autostartAssumedConfigured(): Boolean = false
+
     fun allRows(context: Context): List<AppPermissionRow> = listOf(
         AppPermissionRow(AppPermissionKind.DefaultAssistant, isDefaultAssistant(context)),
         AppPermissionRow(AppPermissionKind.Microphone, hasMicrophone(context)),
+        AppPermissionRow(AppPermissionKind.FineLocation, hasFineLocation(context) || hasCoarseLocation(context)),
+        AppPermissionRow(AppPermissionKind.BackgroundLocation, hasBackgroundLocation(context)),
+        AppPermissionRow(AppPermissionKind.Bluetooth, hasBluetooth(context)),
+        AppPermissionRow(AppPermissionKind.NearbyWifi, hasWifiAutomationPermissions(context)),
         AppPermissionRow(AppPermissionKind.Overlay, canDrawOverlays(context)),
         AppPermissionRow(AppPermissionKind.Notifications, hasPostNotifications(context)),
         AppPermissionRow(AppPermissionKind.InstallPackages, canRequestPackageInstalls(context)),
+        AppPermissionRow(AppPermissionKind.ExactAlarm, canScheduleExactAlarms(context)),
+        AppPermissionRow(AppPermissionKind.BatteryOptimization, isIgnoringBatteryOptimizations(context)),
+        AppPermissionRow(AppPermissionKind.AutostartGuide, autostartAssumedConfigured()),
     )
 
     fun settingsIntent(context: Context, kind: AppPermissionKind): Intent = when (kind) {
         AppPermissionKind.DefaultAssistant -> Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        AppPermissionKind.Microphone -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-            data = Uri.fromParts("package", context.packageName, null)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
+        AppPermissionKind.Microphone,
+        AppPermissionKind.FineLocation,
+        AppPermissionKind.BackgroundLocation,
+        AppPermissionKind.Bluetooth,
+        AppPermissionKind.NearbyWifi,
+        -> appDetails(context)
         AppPermissionKind.Overlay -> Intent(
             Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
             Uri.parse("package:${context.packageName}"),
@@ -93,6 +176,18 @@ object AppPermissionStatus {
         } else {
             appDetails(context)
         }
+        AppPermissionKind.ExactAlarm -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                data = Uri.parse("package:${context.packageName}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        } else {
+            appDetails(context)
+        }
+        AppPermissionKind.BatteryOptimization -> Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        AppPermissionKind.AutostartGuide -> appDetails(context)
     }
 
     private fun appDetails(context: Context) = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {

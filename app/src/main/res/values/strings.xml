@@ -92,4 +92,53 @@
     <string name="credential_not_configured">未配置</string>
     <string name="credential_saved">已保存到本机 · 未验证</string>
     <string name="credential_verified">已验证</string>
+
+    <string name="hub_home_entry">记忆偏好/场景/自动化</string>
+    <string name="hub_home_entry_semantics">记忆偏好场景自动化</string>
+    <string name="hub_back">‹  返回</string>
+    <string name="hub_title">记忆偏好/场景/自动化</string>
+    <string name="hub_subtitle">场景一键执行、偏好记忆、AI 本地场景与手机端自动化</string>
+    <string name="hub_section_scenes">1. 场景</string>
+    <string name="hub_section_scenes_summary">Aqara 家庭场景与本机 AI 场景</string>
+    <string name="hub_scenes_loading">正在加载场景…</string>
+    <string name="hub_scenes_empty">暂无场景。连接家庭后点下方同步，或用 AI 配置本地场景。</string>
+    <string name="hub_scenes_reload">同步家庭场景</string>
+    <string name="hub_section_memory">2. 记忆图谱</string>
+    <string name="hub_section_memory_summary">已记录 %1$d 条偏好</string>
+    <string name="hub_section_ai_scene">3. AI 配置场景</string>
+    <string name="hub_section_ai_scene_summary">本机 %1$d 个场景</string>
+    <string name="hub_ai_scene_hint">自然语言描述设备动作，确认后保存到本机（非 Aqara 云端场景）。</string>
+    <string name="hub_ai_scene_placeholder">例如：会客模式，客厅灯色温4500K、亮度80%</string>
+    <string name="hub_ai_scene_preview">确认 AI 场景</string>
+    <string name="hub_section_phone_auto">4. AI 配置自动化（手机触发）</string>
+    <string name="hub_section_phone_auto_summary">%1$d 条规则</string>
+    <string name="hub_phone_auto_disclaimer">蓝牙 / Wi‑Fi / 位置围栏 / 定时等由手机判断，后台需相应权限。</string>
+    <string name="hub_phone_auto_placeholder">例如：连上车载蓝牙就打开车库灯</string>
+    <string name="hub_section_sensor_auto">5. AI 配置联动自动化（传感器）</string>
+    <string name="hub_section_sensor_auto_summary">%1$d 条规则</string>
+    <string name="hub_sensor_auto_placeholder">例如：客厅温度超过 28 度就开空调</string>
+    <string name="hub_ai_generate">AI 生成预览</string>
+    <string name="hub_ai_generating">生成中…</string>
+
+    <string name="automation_title">自动化</string>
+    <string name="automation_title_semantics">自动化</string>
+    <string name="automation_back">返回</string>
+    <string name="automation_disclaimer">手机端轮询传感器判断，默认约 60 秒间隔，有延迟，不适合秒级安防。</string>
+    <string name="automation_preview_title">确认自动化规则</string>
+    <string name="automation_preview_save">确认保存</string>
+    <string name="automation_run_now">立即测试</string>
+    <string name="automation_service_title">自动化后台监听</string>
+    <string name="automation_service_body">正在监听蓝牙、网络与传感器联动</string>
+
+    <string name="home_location_locating">定位中</string>
+    <string name="home_location_unauthorized">未授权</string>
+    <string name="settings_amap_key">高德 Web 服务 Key</string>
+    <string name="settings_amap_key_hint">用于国产机 Geocoder 不可用时的逆地理编码（Web 服务），仅存本机加密存储。</string>
+    <string name="perm_bluetooth">蓝牙（连接 / 扫描）</string>
+    <string name="perm_nearby_wifi">Wi‑Fi（附近设备 + 读 SSID 需位置）</string>
+    <string name="perm_fine_location">精确位置</string>
+    <string name="perm_background_location">后台位置</string>
+    <string name="perm_exact_alarm">精确闹钟</string>
+    <string name="perm_battery_opt">电池优化白名单</string>
+    <string name="perm_autostart">厂商自启动（需手动检查）</string>
 </resources>

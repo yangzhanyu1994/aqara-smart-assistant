@@ -36,13 +36,28 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import coil.ImageLoader
 import coil.compose.rememberAsyncImagePainter
 import coil.decode.SvgDecoder
+import com.aqaraassistant.app.automation.AutomationActionKind
+import com.aqaraassistant.app.automation.AiSceneAiCodegen
+import com.aqaraassistant.app.automation.AiSceneDraft
+import com.aqaraassistant.app.automation.AutomationAiCodegen
+import com.aqaraassistant.app.automation.AutomationAiDraft
+import com.aqaraassistant.app.automation.AutomationRuleStore
+import com.aqaraassistant.app.automation.AutomationTriggerKind
+import com.aqaraassistant.app.automation.DeviceResolveHint
+import com.aqaraassistant.app.automation.LocalAutomationRule
+import com.aqaraassistant.app.automation.runtime.AutomationBootstrap
+import com.aqaraassistant.app.automation.runtime.AutomationNotificationHelper
+import com.aqaraassistant.app.automation.runtime.AutomationRuntimeBridge
+import com.aqaraassistant.app.automation.runtime.AutomationRuntimeHandler
 import com.aqaraassistant.app.assistant.V3AssistantMode
 import com.aqaraassistant.app.assistant.V3AssistantScreen
 import com.aqaraassistant.app.assistant.V3AssistantUiState
@@ -66,8 +81,12 @@ import com.aqaraassistant.app.model.TextModelProfile
 import com.aqaraassistant.app.model.migrateLegacyCredentials
 import com.aqaraassistant.app.model.openTextModelGateway
 import com.aqaraassistant.app.model.textModelSupportsTools
+import com.aqaraassistant.app.location.HomeLocationChip
+import com.aqaraassistant.app.location.HomeLocationResolver
 import com.aqaraassistant.app.permissions.AppPermissionKind
 import com.aqaraassistant.app.permissions.AppPermissionStatus
+import com.aqaraassistant.app.permissions.PermissionRequestHelper
+import androidx.activity.ComponentActivity
 import com.aqaraassistant.app.update.ApkDownloadResult
 import com.aqaraassistant.app.update.AppUpdateChecker
 import com.aqaraassistant.app.update.AppUpdateManifest
@@ -174,6 +193,7 @@ data class V3LocalHomeState(
     val updateManifestUrl: String = AppUpdateManifest.DEFAULT_MANIFEST_URL,
     val updateMessage: String? = null,
     val pendingUpdate: AppUpdateManifest? = null,
+    val amapWebKeyConfigured: Boolean = false,
     val voiceStt: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val voiceTts: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val voicePrefs: VoicePreferences = VoicePreferences(),
@@ -203,6 +223,32 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     internal val aiSceneFeedback = aiSceneFeedbackMutable.asStateFlow()
     private val memoryTriplesMutable = MutableStateFlow(memoryGraph.triples())
     internal val memoryTriples = memoryTriplesMutable.asStateFlow()
+    private val localAutomationStore = AutomationRuleStore(application)
+    private val localAutomationsMutable = MutableStateFlow(localAutomationStore.rules())
+    internal val localAutomations = localAutomationsMutable.asStateFlow()
+    private val phoneAutoDraftMutable = MutableStateFlow<AutomationAiDraft?>(null)
+    internal val phoneAutoDraft = phoneAutoDraftMutable.asStateFlow()
+    private val sensorAutoDraftMutable = MutableStateFlow<AutomationAiDraft?>(null)
+    internal val sensorAutoDraft = sensorAutoDraftMutable.asStateFlow()
+    private val phoneAutoBusyMutable = MutableStateFlow(false)
+    internal val phoneAutoBusy = phoneAutoBusyMutable.asStateFlow()
+    private val sensorAutoBusyMutable = MutableStateFlow(false)
+    internal val sensorAutoBusy = sensorAutoBusyMutable.asStateFlow()
+    private val aiSceneDraftMutable = MutableStateFlow<AiSceneDraft?>(null)
+    internal val aiSceneDraft = aiSceneDraftMutable.asStateFlow()
+    private val aiSceneBusyMutable = MutableStateFlow(false)
+    internal val aiSceneBusy = aiSceneBusyMutable.asStateFlow()
+    private val homeLocationResolver by lazy {
+        HomeLocationResolver(
+            getApplication(),
+            prefs,
+        ) {
+            val stored = secrets.load(PermissionRequestHelper.AMAP_SECRET_KEY)
+            (stored as? ProviderSecretStore.ReadResult.Available)?.value
+        }
+    }
+    private val homeLocationMutable = MutableStateFlow<HomeLocationChip>(HomeLocationChip.Locating)
+    internal val homeLocation = homeLocationMutable.asStateFlow()
     private val mutable = MutableStateFlow(
         V3LocalHomeState(
             voicePrefs = prefs.voicePreferences(),
@@ -789,6 +835,20 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 },
             ),
             LlmToolDefinition(
+                name = "propose_local_automation",
+                description = "根据自然语言生成手机端自动化规则草案（蓝牙/WiFi/地理围栏/传感器/时间等），仅预览，须经用户确认后才保存",
+                inputSchema = buildJsonObject {
+                    put("type", "object")
+                    putJsonObject("properties") {
+                        putJsonObject("description") {
+                            put("type", "string")
+                            put("description", "用户描述的自动化，例如：连上车载蓝牙就打开车库灯；客厅温度超过28度开空调")
+                        }
+                    }
+                    put("required", buildJsonArray { add(JsonPrimitive("description")) })
+                },
+            ),
+            LlmToolDefinition(
                 name = "create_automation",
                 description = "一句话创建定时自动化或起床闹钟（支持延迟关闭，如早上8点叫我起床，主卧床下灯带亮度25%，10分钟后关闭）",
                 inputSchema = buildJsonObject {
@@ -991,6 +1051,13 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 memoryTriplesMutable.value = memoryGraph.upsertTriple("用户", "自定义场景", name, "场景", summary)
                 appendChat(V3ChatRole.Tool, "✦ 已创建 AI 场景「$name」：$summary")
                 "已成功创建并保存 AI 场景「$name」（$summary），可在首页「场景及自动化」一键执行或语音触发。"
+            }
+            "propose_local_automation" -> {
+                val description = (args["description"] as? JsonPrimitive)?.content?.trim().orEmpty()
+                if (description.isEmpty()) return "请描述想要的自动化规则。"
+                generatePhoneAutomationFromText(description)
+                appendChat(V3ChatRole.Tool, "⚙ 已生成手机自动化预览，请在「记忆偏好/场景/自动化」页确认后才会保存。")
+                return "已生成自动化预览。未经您确认不会保存或执行；请在弹窗中检查触发条件与动作。"
             }
             "create_automation" -> {
                 val name = (args["name"] as? JsonPrimitive)?.content?.trim().orEmpty()
@@ -1584,6 +1651,231 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         aiAutomationsMutable.value = aiStore.deleteAutomation(id)
     }
 
+    fun toggleLocalAutomation(id: String, enabled: Boolean) {
+        localAutomationsMutable.value = localAutomationStore.toggle(id, enabled)
+        AutomationBootstrap.sync(getApplication())
+    }
+
+    fun deleteLocalAutomation(id: String) {
+        localAutomationsMutable.value = localAutomationStore.delete(id)
+        AutomationBootstrap.sync(getApplication())
+    }
+
+    fun dismissPhoneAutoDraft() { phoneAutoDraftMutable.value = null }
+    fun dismissSensorAutoDraft() { sensorAutoDraftMutable.value = null }
+    fun dismissAiSceneDraft() { aiSceneDraftMutable.value = null }
+
+    fun confirmPhoneAutoDraft() = confirmLocalAutoDraft(phoneAutoDraftMutable)
+    fun confirmSensorAutoDraft() = confirmLocalAutoDraft(sensorAutoDraftMutable)
+
+    private fun confirmLocalAutoDraft(holder: MutableStateFlow<AutomationAiDraft?>) {
+        val draft = holder.value?.rule ?: return
+        localAutomationsMutable.value = localAutomationStore.upsert(draft)
+        holder.value = null
+        AutomationBootstrap.sync(getApplication())
+    }
+
+    fun confirmAiSceneDraft() {
+        val scene = aiSceneDraftMutable.value?.scene ?: return
+        aiScenesMutable.value = aiStore.upsertScene(scene)
+        aiSceneDraftMutable.value = null
+    }
+
+    fun runLocalAutomationNow(rule: LocalAutomationRule) {
+        viewModelScope.launch {
+            val res = executeLocalAutomationRule(rule)
+            aiSceneFeedbackMutable.value = "⚙ 「${rule.name}」：$res"
+        }
+    }
+
+    fun generatePhoneAutomationFromText(text: String) = generateAutomationFromText(
+        text,
+        setOf(
+            AutomationTriggerKind.TIME,
+            AutomationTriggerKind.BLUETOOTH,
+            AutomationTriggerKind.WIFI,
+            AutomationTriggerKind.GEOFENCE,
+        ),
+        phoneAutoDraftMutable,
+        phoneAutoBusyMutable,
+    )
+
+    fun generateSensorAutomationFromText(text: String) = generateAutomationFromText(
+        text,
+        setOf(AutomationTriggerKind.AQARA_SENSOR),
+        sensorAutoDraftMutable,
+        sensorAutoBusyMutable,
+    )
+
+    fun generateAiSceneFromText(text: String) {
+        if (text.isBlank() || aiSceneBusyMutable.value) return
+        aiSceneBusyMutable.value = true
+        viewModelScope.launch {
+            try {
+                val deviceLines = deviceResolveHints().map { "${it.displayName} room=${it.roomName}" }
+                val system = AiSceneAiCodegen.systemPrompt(deviceLines)
+                val profile = activeTextProfile() ?: run {
+                    aiSceneDraftMutable.value = AiSceneDraft(null, emptyList(), "未配置文字模型")
+                    return@launch
+                }
+                val stored = withContext(Dispatchers.IO) { secrets.load(profile.secretStorageKey()) }
+                val secret = (stored as? ProviderSecretStore.ReadResult.Available)?.value
+                if (secret == null) {
+                    aiSceneDraftMutable.value = AiSceneDraft(null, emptyList(), "文字模型凭据不可用")
+                    return@launch
+                }
+                val client = openTextModelGateway(profile) { secret }
+                val reply = StringBuilder()
+                client.stream(
+                    LlmRequest(
+                        model = profile.model,
+                        messages = listOf(LlmMessage.System(system), LlmMessage.User(text)),
+                        tools = emptyList(),
+                    ),
+                ).collect { ev ->
+                    if (ev is LlmEvent.TextDelta) reply.append(ev.text)
+                }
+                aiSceneDraftMutable.value = AiSceneAiCodegen.parseLlmJson(reply.toString())
+            } catch (_: Exception) {
+                aiSceneDraftMutable.value = AiSceneDraft(null, emptyList(), "AI 生成失败")
+            } finally {
+                aiSceneBusyMutable.value = false
+            }
+        }
+    }
+
+    private fun generateAutomationFromText(
+        text: String,
+        allowedTriggers: Set<AutomationTriggerKind>,
+        draftHolder: MutableStateFlow<AutomationAiDraft?>,
+        busy: MutableStateFlow<Boolean>,
+    ) {
+        if (text.isBlank() || busy.value) return
+        busy.value = true
+        viewModelScope.launch {
+            try {
+                val hints = deviceResolveHints()
+                if (syncedScenes.isEmpty()) {
+                    try { loadScenesInternal() } catch (_: Exception) {}
+                }
+                val scenes = syncedScenes
+                val system = AutomationAiCodegen.systemPrompt(hints, scenes, allowedTriggers)
+                val profile = activeTextProfile() ?: run {
+                    draftHolder.value = AutomationAiDraft(null, emptyList(), "未配置文字模型")
+                    return@launch
+                }
+                val stored = withContext(Dispatchers.IO) { secrets.load(profile.secretStorageKey()) }
+                val secret = (stored as? ProviderSecretStore.ReadResult.Available)?.value
+                if (secret == null) {
+                    draftHolder.value = AutomationAiDraft(null, emptyList(), "文字模型凭据不可用")
+                    return@launch
+                }
+                val client = openTextModelGateway(profile) { secret }
+                val reply = StringBuilder()
+                client.stream(
+                    LlmRequest(
+                        model = profile.model,
+                        messages = listOf(LlmMessage.System(system), LlmMessage.User(text)),
+                        tools = emptyList(),
+                    ),
+                ).collect { ev ->
+                    if (ev is LlmEvent.TextDelta) reply.append(ev.text)
+                }
+                var draft = AutomationAiCodegen.parseLlmJson(reply.toString())
+                val rule = draft.rule
+                if (rule != null && rule.trigger.kind !in allowedTriggers) {
+                    draft = AutomationAiDraft(null, draft.warnings, "触发类型不在本区域允许范围")
+                }
+                draft.rule?.let { r ->
+                    val resolved = resolveAutomationReferences(r, hints, scenes)
+                    draft = draft.copy(rule = resolved.first, warnings = draft.warnings + resolved.second)
+                }
+                draftHolder.value = draft
+            } catch (_: Exception) {
+                draftHolder.value = AutomationAiDraft(null, emptyList(), "AI 生成失败，请重试")
+            } finally {
+                busy.value = false
+            }
+        }
+    }
+
+    private fun deviceResolveHints(): List<DeviceResolveHint> =
+        deviceBindings.values.mapNotNull { b ->
+            val endpointId = endpointIdByKey[b.key] ?: return@mapNotNull null
+            DeviceResolveHint(
+                endpointId = endpointId,
+                displayName = prefs.customNames()[b.stableId] ?: defaultCardName(b.endpointName, b.deviceName),
+                roomName = b.roomName,
+                deviceType = b.deviceType,
+            )
+        }
+
+    private fun resolveAutomationReferences(
+        rule: LocalAutomationRule,
+        hints: List<DeviceResolveHint>,
+        scenes: List<AqaraCatalogScene>,
+    ): Pair<LocalAutomationRule, List<String>> {
+        val warnings = mutableListOf<String>()
+        var trigger = rule.trigger
+        val sensor = trigger.sensor
+        if (sensor != null && sensor.endpointId.isBlank()) {
+            val id = AutomationAiCodegen.resolveDeviceEndpoint(hints, sensor.deviceName, null)
+            if (id == null) warnings += "未匹配传感器：${sensor.deviceName}"
+            else trigger = trigger.copy(sensor = sensor.copy(endpointId = id))
+        }
+        val actions = rule.actions.map { action ->
+            if (action.kind == AutomationActionKind.RUN_SCENE && action.sceneId.isNullOrBlank()) {
+                val name = action.sceneName.orEmpty()
+                val sid = AutomationAiCodegen.resolveSceneId(scenes, name)
+                if (sid == null) warnings += "未匹配场景：$name"
+                action.copy(sceneId = sid)
+            } else action
+        }
+        return rule.copy(trigger = trigger, actions = actions) to warnings
+    }
+
+    private suspend fun executeLocalAutomationRule(rule: LocalAutomationRule): String {
+        val notes = mutableListOf<String>()
+        for (action in rule.actions) {
+            when (action.kind) {
+                AutomationActionKind.DEVICE_CONTROL -> {
+                    val dev = action.device ?: continue
+                    notes += executeAiActions(listOf(dev.toAiSceneAction()))
+                }
+                AutomationActionKind.RUN_SCENE -> {
+                    val sceneId = action.sceneId
+                    val scene = if (!sceneId.isNullOrBlank()) {
+                        syncedScenes.firstOrNull { it.id == sceneId }
+                    } else {
+                        syncedScenes.firstOrNull { it.name.equals(action.sceneName, true) }
+                    }
+                    if (scene == null) {
+                        notes += "未找到场景"
+                    } else {
+                        notes += if (runSceneInternal(scene)) "已执行场景「${scene.name}」" else "场景执行失败"
+                    }
+                }
+                AutomationActionKind.SPEAK -> {
+                    val msg = action.speakText.orEmpty()
+                    if (msg.isNotBlank()) {
+                        speakTextReplyIfEnabled(msg)
+                        notes += "已播报"
+                    }
+                }
+                AutomationActionKind.NOTIFY -> {
+                    AutomationNotificationHelper.showActionNotification(
+                        getApplication(),
+                        action.notifyTitle.orEmpty().ifBlank { rule.name },
+                        action.notifyBody.orEmpty().ifBlank { rule.name },
+                    )
+                    notes += "已通知"
+                }
+            }
+        }
+        localAutomationStore.markTriggered(rule.id, System.currentTimeMillis())
+        return notes.joinToString("；").ifBlank { "已完成" }
+    }
+
     fun addMemoryTriple(subject: String, relation: String, target: String, category: String, detail: String) {
         memoryTriplesMutable.value = memoryGraph.upsertTriple(subject, relation, target, category, detail)
     }
@@ -1675,6 +1967,30 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     init {
+        AutomationRuntimeBridge.handler = object : AutomationRuntimeHandler {
+            override suspend fun executeRule(rule: LocalAutomationRule): String =
+                executeLocalAutomationRule(rule)
+
+            override suspend fun readSensorAttributes(endpointId: String): Map<String, String>? {
+                val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
+                if (stored !is ProviderSecretStore.ReadResult.Available) return null
+                val credentials = McpCredentialProvider { id -> if (id == AqaraMcp.serverId) stored.value else null }
+                val controller = AqaraDeviceController(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
+                return try {
+                    val status = controller.readStatus(endpointId) ?: return null
+                    val map = status.attributes.toMutableMap()
+                    status.power?.wire?.let { map["on_off"] = it }
+                    status.brightnessPercent?.let { map["brightness"] = it.toString() }
+                    map
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }
+        AutomationBootstrap.sync(application)
+        reloadAmapKeyStatus()
+        refreshHomeLocation()
+
         // Scheduled AI Automation ticker (checks every 20s for matching HH:mm rules)
         viewModelScope.launch {
             val fmt = DateTimeFormatter.ofPattern("HH:mm")
@@ -1938,6 +2254,76 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         try {
             context.startActivity(AppPermissionStatus.settingsIntent(context, kind))
         } catch (_: Exception) {}
+    }
+
+    fun handlePermissionRow(
+        activity: ComponentActivity,
+        kind: AppPermissionKind,
+        launch: (Array<String>) -> Unit,
+    ) {
+        if (kind == AppPermissionKind.BackgroundLocation &&
+            !AppPermissionStatus.hasFineLocation(activity) &&
+            !AppPermissionStatus.hasCoarseLocation(activity)
+        ) {
+            handlePermissionRow(activity, AppPermissionKind.FineLocation, launch)
+            return
+        }
+        val perms = PermissionRequestHelper.runtimePermissions(kind, activity)
+        if (!PermissionRequestHelper.usesRuntimeRequest(kind, activity)) {
+            openPermissionSettings(kind)
+            return
+        }
+        if (PermissionRequestHelper.shouldRedirectToSettings(activity, perms, prefs.wasPermissionAsked(kind))) {
+            openPermissionSettings(kind)
+            return
+        }
+        prefs.markPermissionAsked(kind)
+        launch(perms)
+    }
+
+    fun refreshHomeLocation(force: Boolean = false) {
+        if (!foreground) return
+        viewModelScope.launch {
+            if (!force &&
+                homeLocationMutable.value is HomeLocationChip.Ready &&
+                !prefs.isHomeLocationCacheStale()
+            ) {
+                return@launch
+            }
+            if (homeLocationMutable.value !is HomeLocationChip.Ready || force) {
+                homeLocationMutable.value = HomeLocationChip.Locating
+            }
+            homeLocationMutable.value = withContext(Dispatchers.IO) {
+                homeLocationResolver.resolve(force)
+            }
+        }
+    }
+
+    fun saveAmapWebKey(key: String) {
+        viewModelScope.launch {
+            val trimmed = key.trim()
+            if (trimmed.length in 8..128 && trimmed.all { it in '!'..'~' }) {
+                withContext(Dispatchers.IO) { secrets.save(PermissionRequestHelper.AMAP_SECRET_KEY, trimmed) }
+            }
+            reloadAmapKeyStatus()
+            refreshHomeLocation(force = true)
+        }
+    }
+
+    fun removeAmapWebKey() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { secrets.remove(PermissionRequestHelper.AMAP_SECRET_KEY) }
+            reloadAmapKeyStatus()
+        }
+    }
+
+    internal fun reloadAmapKeyStatus() {
+        viewModelScope.launch {
+            val configured = withContext(Dispatchers.IO) {
+                secrets.load(PermissionRequestHelper.AMAP_SECRET_KEY) is ProviderSecretStore.ReadResult.Available
+            }
+            mutable.update { it.copy(amapWebKeyConfigured = configured) }
+        }
     }
 
     fun saveVoiceStt(key: String) = changeVoiceCredential(VOICE_STT, key)
@@ -2415,6 +2801,8 @@ class MainActivity : ComponentActivity() {
         microphoneGranted = model.hasMicrophonePermission()
         model.setForeground(true)
         model.maybeAutoRefreshStatuses()
+        model.refreshHomeLocation()
+        model.reloadAmapKeyStatus()
     }
 
     override fun onPause() {
@@ -2472,6 +2860,18 @@ class MainActivity : ComponentActivity() {
                 val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
                     microphoneGranted = granted
                 }
+                val activity = LocalContext.current as ComponentActivity
+                val homeLocation by model.homeLocation.collectAsState()
+                val multiPermLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestMultiplePermissions(),
+                ) {
+                    model.refreshHomeLocation(force = true)
+                }
+                val locationPermLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestMultiplePermissions(),
+                ) {
+                    model.refreshHomeLocation(force = true)
+                }
                 val light by model.lightState.collectAsState()
                 val history by model.executionHistory.collectAsState()
                 val sceneShape by model.sceneShapeStatus.collectAsState()
@@ -2495,6 +2895,19 @@ class MainActivity : ComponentActivity() {
                 }
                 var openedDevice by remember { mutableStateOf<String?>(null) }
                 var openedScenes by remember { mutableStateOf(false) }
+                val localAutomationRules by model.localAutomations.collectAsState()
+                val phoneAutomationRules = remember(localAutomationRules) {
+                    localAutomationRules.filter { it.trigger.kind != AutomationTriggerKind.AQARA_SENSOR }
+                }
+                val sensorAutomationRules = remember(localAutomationRules) {
+                    localAutomationRules.filter { it.trigger.kind == AutomationTriggerKind.AQARA_SENSOR }
+                }
+                val phoneAutoDraft by model.phoneAutoDraft.collectAsState()
+                val sensorAutoDraft by model.sensorAutoDraft.collectAsState()
+                val phoneAutoBusyState by model.phoneAutoBusy.collectAsState()
+                val sensorAutoBusyState by model.sensorAutoBusy.collectAsState()
+                val aiSceneDraft by model.aiSceneDraft.collectAsState()
+                val aiSceneBusyState by model.aiSceneBusy.collectAsState()
                 var openHiddenInSettings by remember { mutableStateOf(false) }
                 var renamingDevice by remember { mutableStateOf<V3HomeDevice?>(null) }
                 var managingOtherDevice by remember { mutableStateOf<V3HomeDevice?>(null) }
@@ -2590,13 +3003,41 @@ class MainActivity : ComponentActivity() {
                         onLoad = model::loadScenes,
                         onRunScene = model::runScene,
                         aiScenes = aiScenes,
-                        aiAutomations = aiAutomations,
+                        legacyAiAutomations = aiAutomations,
+                        phoneAutomations = phoneAutomationRules,
+                        sensorAutomations = sensorAutomationRules,
+                        memoryTriples = memoryTriples,
                         aiFeedback = aiSceneFeedback,
                         onRunAiScene = model::runAiScene,
                         onDeleteAiScene = model::deleteAiScene,
-                        onToggleAutomation = model::toggleAutomation,
-                        onRunAutomationNow = model::runAutomationNow,
-                        onDeleteAutomation = model::deleteAutomation,
+                        onToggleLegacyAutomation = model::toggleAutomation,
+                        onRunLegacyAutomationNow = model::runAutomationNow,
+                        onDeleteLegacyAutomation = model::deleteAutomation,
+                        onTogglePhoneAutomation = model::toggleLocalAutomation,
+                        onDeletePhoneAutomation = model::deleteLocalAutomation,
+                        onRunPhoneAutomationNow = model::runLocalAutomationNow,
+                        onToggleSensorAutomation = model::toggleLocalAutomation,
+                        onDeleteSensorAutomation = model::deleteLocalAutomation,
+                        onRunSensorAutomationNow = model::runLocalAutomationNow,
+                        onAddMemoryTriple = model::addMemoryTriple,
+                        onUpdateMemoryTriple = model::updateMemoryTriple,
+                        onDeleteMemoryTriple = model::deleteMemoryTriple,
+                        onClearMemoryGraph = model::clearMemoryGraph,
+                        aiSceneBusy = aiSceneBusyState,
+                        aiSceneDraft = aiSceneDraft,
+                        onDismissAiSceneDraft = model::dismissAiSceneDraft,
+                        onConfirmAiSceneDraft = model::confirmAiSceneDraft,
+                        onGenerateAiScene = model::generateAiSceneFromText,
+                        phoneAutoBusy = phoneAutoBusyState,
+                        phoneAutoDraft = phoneAutoDraft,
+                        onDismissPhoneAutoDraft = model::dismissPhoneAutoDraft,
+                        onConfirmPhoneAutoDraft = model::confirmPhoneAutoDraft,
+                        onGeneratePhoneAutomation = model::generatePhoneAutomationFromText,
+                        sensorAutoBusy = sensorAutoBusyState,
+                        sensorAutoDraft = sensorAutoDraft,
+                        onDismissSensorAutoDraft = model::dismissSensorAutoDraft,
+                        onConfirmSensorAutoDraft = model::confirmSensorAutoDraft,
+                        onGenerateSensorAutomation = model::generateSensorAutomationFromText,
                     )
                     destination == V3Destination.Profile -> V3SettingsScreen(
                         uiState = V3SettingsUiState(
@@ -2621,6 +3062,7 @@ class MainActivity : ComponentActivity() {
                             aqaraBusy = screen.loading || screen.savingAqara,
                             aqaraHomeChoices = screen.aqaraHomeChoices,
                             manualExecutionEntries = history.entries,
+                            amapWebKeyConfigured = screen.amapWebKeyConfigured,
                         ),
                         onSelectDestination = navigate,
                         onSaveAqara = model::saveAqara,
@@ -2633,7 +3075,11 @@ class MainActivity : ComponentActivity() {
                         onToggleAutoUpdate = model::setAutoUpdateEnabled,
                         onSetUpdateManifestUrl = model::setUpdateManifestUrl,
                         onSelectAppLanguage = model::selectAppLanguage,
-                        onOpenPermissionSettings = model::openPermissionSettings,
+                        onPermissionAction = { kind ->
+                            model.handlePermissionRow(activity, kind) { multiPermLauncher.launch(it) }
+                        },
+                        onSaveAmapWebKey = model::saveAmapWebKey,
+                        onRemoveAmapWebKey = model::removeAmapWebKey,
                         onSaveVoiceStt = model::saveVoiceStt,
                         onRemoveVoiceStt = model::removeVoiceStt,
                         onSaveVoiceTts = model::saveVoiceTts,
@@ -2791,6 +3237,18 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         hiddenDeviceCount = screen.hiddenDevices.size,
+                        homeLocation = homeLocation,
+                        onHomeLocationClick = {
+                            when (homeLocation) {
+                                HomeLocationChip.Unauthorized -> locationPermLauncher.launch(
+                                    arrayOf(
+                                        Manifest.permission.ACCESS_FINE_LOCATION,
+                                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                                    ),
+                                )
+                                else -> model.refreshHomeLocation(force = true)
+                            }
+                        },
                         onOpenHiddenDevices = {
                             openHiddenInSettings = true
                             destination = V3Destination.Profile
