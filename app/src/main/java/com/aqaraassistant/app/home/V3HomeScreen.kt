@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -266,17 +268,21 @@ fun V3HomeScreen(
                         onClick = it,
                     )
                 }
-                Spacer(Modifier.height(12.dp))
-                GeminiVoiceInputBar(
-                    highContrast = highContrast,
-                    active = homeVoiceActive,
-                    statusLine = homeVoiceStatus,
-                    transcriptLine = homeVoiceTranscript,
-                    onTap = onOpenVoiceCall,
-                    onLongPressStart = onStartHomeHoldToTalk,
-                    onLongPressRelease = onReleaseHomeHoldToTalk,
-                )
             }
+            GeminiVoiceInputBar(
+                highContrast = highContrast,
+                active = homeVoiceActive,
+                statusLine = homeVoiceStatus,
+                transcriptLine = homeVoiceTranscript,
+                onTap = onOpenVoiceCall,
+                onLongPressStart = onStartHomeHoldToTalk,
+                onLongPressRelease = onReleaseHomeHoldToTalk,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp, vertical = 8.dp)
+                    .navigationBarsPadding()
+                    .imePadding(),
+            )
             HomeNavigation(onSelectDestination, highContrast, Modifier.align(Alignment.CenterHorizontally))
         }
     }
@@ -567,6 +573,7 @@ private fun GeminiVoiceInputBar(
     onTap: () -> Unit,
     onLongPressStart: () -> Unit,
     onLongPressRelease: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val palette = LocalV3Glass.current
     val latestTap by rememberUpdatedState(onTap)
@@ -605,7 +612,7 @@ private fun GeminiVoiceInputBar(
     }
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 66.dp)
             .shadow(if (active) 16.dp else 8.dp, shape, ambientColor = Color(0x554285F4), spotColor = Color(0x669B72CB))
