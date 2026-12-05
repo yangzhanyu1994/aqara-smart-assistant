@@ -713,9 +713,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                         directSetDevicePower(binding, currentPower.opposite)
                     } else {
                         // First fetch latest status; if it has power, toggle it!
-                        val fresh = fetchSingleDeviceStatus(binding)
-                        if (fresh?.power != null) {
-                            directSetDevicePower(binding, fresh.power.opposite)
+                        val freshPower = fetchSingleDeviceStatus(binding)?.power
+                        if (freshPower != null) {
+                            directSetDevicePower(binding, freshPower.opposite)
                         }
                     }
                 } else {
