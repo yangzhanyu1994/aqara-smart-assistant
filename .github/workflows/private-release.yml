@@ -131,24 +131,40 @@ jobs:
         run: |
           set -euo pipefail
           export LC_ALL=C
+          # Every check reports which one failed. Only public data is printed
+          # (certificate fingerprints, package metadata); never keys or passwords.
+          fail() { echo "::error title=Release verification failed::$*"; exit 1; }
+          norm_hex() { printf '%s' "$1" | tr -d ' \t\r\n:' | tr 'A-F' 'a-f'; }
           apk=app/build/outputs/apk/release/app-release.apk
           sdk_tools="$ANDROID_HOME/build-tools/35.0.0"
-          test -s "$apk"
-          [[ "$EXPECTED_CERT" =~ ^[0-9a-fA-F]{64}$ ]]
-          cert_info="$("$sdk_tools/apksigner" verify --verbose --print-certs "$apk")"
-          [[ "$cert_info" != *'CN=Android Debug'* ]]
-          signer_count="$(grep -c '^Signer #[0-9]\+ certificate SHA-256 digest:' <<< "$cert_info")"
-          [[ "$signer_count" == 1 ]]
-          actual_cert="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$cert_info")"
-          [[ "$actual_cert" == "${EXPECTED_CERT,,}" ]]
-          badging="$("$sdk_tools/aapt2" dump badging "$apk")"
-          manifest_version="$(awk -F "'" '/^package:/ { print $6 }' <<< "$badging")"
-          manifest_code="$(awk -F "'" '/^package:/ { print $4 }' <<< "$badging")"
-          manifest_id="$(awk -F "'" '/^package:/ { print $2 }' <<< "$badging")"
-          manifest_min_sdk="$(awk -F "'" '/^sdkVersion:/ { print $2 }' <<< "$badging")"
-          [[ "$manifest_version" == "$VERSION" && "$manifest_code" == "$VERSION_CODE" ]]
-          [[ "$manifest_id" == com.aqaraassistant.app && "$manifest_min_sdk" == 33 ]]
-          if grep -q '^application-debuggable' <<< "$badging"; then exit 1; fi
+          [[ -s "$apk" ]] || fail "file_exists: $apk is missing or empty"
+          expected_cert="$(norm_hex "$EXPECTED_CERT")"
+          [[ "$expected_cert" =~ ^[0-9a-f]{64}$ ]] \
+            || fail "expected_cert_format: PRIVATE_ANDROID_SIGNER_SHA256 normalizes to ${#expected_cert} chars, need 64 hex"
+          cert_info="$("$sdk_tools/apksigner" verify --verbose --print-certs "$apk" 2>"$RUNNER_TEMP/apksigner.err")" \
+            || { cat "$RUNNER_TEMP/apksigner.err" >&2; fail "apksigner_verify: apksigner exited non-zero"; }
+          echo "--- apksigner (public certificate info) ---"
+          grep -E '^[[:space:]]*(Verifies|Verified using|Number of signers|Signer #[0-9]+ certificate (DN|SHA-256 digest))' <<< "$cert_info" || true
+          if [[ "$cert_info" == *'CN=Android Debug'* ]]; then fail "debug_cert: APK is signed with an Android Debug certificate"; fi
+          signer_count="$(grep -cE '^[[:space:]]*Signer #[0-9]+ certificate SHA-256 digest:' <<< "$cert_info" || true)"
+          [[ "$signer_count" == 1 ]] || fail "signer_count: expected 1, got ${signer_count:-0}"
+          actual_cert="$(sed -nE 's/^[[:space:]]*Signer #1 certificate SHA-256 digest:[[:space:]]*//p' <<< "$cert_info" | head -n1 | tr -d ' \t\r\n:' | tr 'A-F' 'a-f')"
+          [[ "$actual_cert" =~ ^[0-9a-f]{64}$ ]] || fail "actual_cert_format: parsed signer digest is ${#actual_cert} chars, need 64 hex"
+          [[ "$actual_cert" == "$expected_cert" ]] \
+            || fail "cert_match: actual=$actual_cert expected=$expected_cert"
+          echo "cert_match=yes sha256=$actual_cert"
+          badging="$("$sdk_tools/aapt2" dump badging "$apk")" || fail "aapt2_badging: aapt2 dump badging exited non-zero"
+          echo "--- aapt2 badging (package/sdk lines) ---"
+          grep -E '^(package:|sdkVersion:|targetSdkVersion:)' <<< "$badging" || true
+          manifest_id="$(awk -F "'" '/^package:/ { print $2; exit }' <<< "$badging")"
+          manifest_code="$(awk -F "'" '/^package:/ { print $4; exit }' <<< "$badging")"
+          manifest_version="$(awk -F "'" '/^package:/ { print $6; exit }' <<< "$badging")"
+          manifest_min_sdk="$(awk -F "'" '/^sdkVersion:/ { print $2; exit }' <<< "$badging")"
+          [[ "$manifest_id" == com.aqaraassistant.app ]] || fail "manifest_id: got '$manifest_id', want com.aqaraassistant.app"
+          [[ "$manifest_version" == "$VERSION" ]] || fail "manifest_versionName: got '$manifest_version', want '$VERSION'"
+          [[ "$manifest_code" == "$VERSION_CODE" ]] || fail "manifest_versionCode: got '$manifest_code', want '$VERSION_CODE'"
+          [[ "$manifest_min_sdk" == 33 ]] || fail "manifest_minSdk: got '$manifest_min_sdk', want 33"
+          if grep -q '^application-debuggable' <<< "$badging"; then fail "debuggable: APK is debuggable"; fi
           mkdir -p release-assets
           name="aqara-smart-assistant-v$VERSION.apk"
           cp -- "$apk" "release-assets/$name"
