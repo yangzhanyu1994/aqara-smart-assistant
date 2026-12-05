@@ -192,6 +192,7 @@ fun V3SettingsScreen(
     onClearMemoryGraph: () -> Unit = {},
     onTestVoicePlayback: (() -> Unit)? = null,
     initialOpenHomeConnection: Boolean = false,
+    permissionRefreshSeed: Int = 0,
 ) {
     val palette = LocalV3Glass.current
     var selectedTab by remember(initialOpenHomeConnection) {
@@ -215,6 +216,7 @@ fun V3SettingsScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+    val permSnapshot = permRefreshTick + permissionRefreshSeed
     var amapKeyEditor by remember { mutableStateOf(false) }
     var amapKeyInput by remember { mutableStateOf("") }
     val skillScope = rememberCoroutineScope()
@@ -473,46 +475,7 @@ fun V3SettingsScreen(
                                     onTestVoicePlayback.takeIf { ttsReady },
                                 )
                             }
-                            CollapsibleSettingsSection(
-                                sectionKey = "about",
-                                title = stringResource(R.string.section_about),
-                                summary = uiState.versionName.ifBlank { configuredSummary(true) },
-                                ready = true,
-                                state = fold,
-                            ) {
-                                SettingRow(
-                                    stringResource(R.string.about_contact),
-                                    stringResource(R.string.about_contact_wechat_line, com.aqaraassistant.app.AuthorContact.WECHAT_DISPLAY_NAME),
-                                    onClick = { showWeChatQr = true },
-                                )
-                                SettingRow(
-                                    stringResource(R.string.about_version),
-                                    stringResource(
-                                        R.string.about_version_fmt,
-                                        uiState.versionName,
-                                        uiState.versionCode,
-                                    ),
-                                )
-                                SettingRow(stringResource(R.string.about_check_update), uiState.updateMessage.orEmpty()) {
-                                    onCheckForUpdate()
-                                }
-                                SettingRow(
-                                    stringResource(R.string.about_auto_update),
-                                    if (uiState.autoUpdateEnabled) stringResource(R.string.settings_status_configured)
-                                    else stringResource(R.string.settings_status_not_configured),
-                                ) { onToggleAutoUpdate(!uiState.autoUpdateEnabled) }
-                                SettingRow(stringResource(R.string.about_manifest_url), uiState.updateManifestUrl) {
-                                    // URL edited via long-press cycle preset for now; advanced edit in profile Other tab optional
-                                    onSetUpdateManifestUrl(uiState.updateManifestUrl)
-                                }
-                            }
-                            SettingRow(
-                                stringResource(R.string.settings_amap_key),
-                                if (uiState.amapWebKeyConfigured) stringResource(R.string.settings_status_configured)
-                                else stringResource(R.string.settings_status_not_configured),
-                                ready = uiState.amapWebKeyConfigured,
-                            ) { amapKeyEditor = true }
-                            val permRows = remember(permRefreshTick) { AppPermissionStatus.allRows(skillContext) }
+                            val permRows = permSnapshot.let { AppPermissionStatus.allRows(skillContext) }
                             val permReady = permRows.all { it.granted }
                             CollapsibleSettingsSection(
                                 sectionKey = "permissions",
@@ -521,6 +484,12 @@ fun V3SettingsScreen(
                                 ready = permReady,
                                 state = fold,
                             ) {
+                                SettingRow(
+                                    stringResource(R.string.settings_amap_key),
+                                    if (uiState.amapWebKeyConfigured) stringResource(R.string.settings_status_configured)
+                                    else stringResource(R.string.settings_status_not_configured),
+                                    ready = uiState.amapWebKeyConfigured,
+                                ) { amapKeyEditor = true }
                                 for (row in permRows) {
                                     val label = when (row.kind) {
                                         AppPermissionKind.DefaultAssistant -> stringResource(R.string.perm_default_assistant)
@@ -547,34 +516,41 @@ fun V3SettingsScreen(
                         }
 
                         SettingsTab.HomeMcp -> {
-                            SectionHeader("Aqara 家庭 MCP", mcpReady, semanticsLabel = "家庭连接")
-                            val openAqara = { editor = Provider.Aqara }
-                            SettingRow(
-                                "Aqara MCP",
-                                uiState.aqara.label,
+                            CollapsibleSettingsSection(
+                                sectionKey = "home_mcp",
+                                title = stringResource(R.string.section_home_mcp),
+                                summary = configuredSummary(mcpReady),
                                 ready = mcpReady,
-                                onClick = openAqara.takeUnless { uiState.aqaraBusy },
-                            )
-                            uiState.aqaraConnectionHint?.let { SettingText(it, 13, 18, color = palette.secondaryText) }
-                            SettingAction(
-                                "测试连接",
-                                if (uiState.aqaraBusy) "正在处理…" else "请先保存 Aqara 凭据",
-                                onTestAqara.takeIf { !uiState.aqaraBusy && uiState.aqara in UsableStatuses },
-                            )
-                            val nameCounts = uiState.aqaraHomeChoices.groupingBy { it.name }.eachCount()
-                            for (home in uiState.aqaraHomeChoices) {
-                                if (nameCounts[home.name] == 1) {
-                                    SettingRow(home.name, "选择此家庭") { pendingHome = home }
-                                } else {
-                                    SettingRow(home.name, "家庭重名，请先在 Aqara Home 区分名称")
+                                state = fold,
+                            ) {
+                                val openAqara = { editor = Provider.Aqara }
+                                SettingRow(
+                                    "Aqara MCP",
+                                    uiState.aqara.label,
+                                    ready = mcpReady,
+                                    onClick = openAqara.takeUnless { uiState.aqaraBusy },
+                                )
+                                uiState.aqaraConnectionHint?.let { SettingText(it, 13, 18, color = palette.secondaryText) }
+                                SettingAction(
+                                    "测试连接",
+                                    if (uiState.aqaraBusy) "正在处理…" else "请先保存 Aqara 凭据",
+                                    onTestAqara.takeIf { !uiState.aqaraBusy && uiState.aqara in UsableStatuses },
+                                )
+                                val nameCounts = uiState.aqaraHomeChoices.groupingBy { it.name }.eachCount()
+                                for (home in uiState.aqaraHomeChoices) {
+                                    if (nameCounts[home.name] == 1) {
+                                        SettingRow(home.name, "选择此家庭") { pendingHome = home }
+                                    } else {
+                                        SettingRow(home.name, "家庭重名，请先在 Aqara Home 区分名称")
+                                    }
                                 }
-                            }
-                            if (uiState.hiddenDevices.isNotEmpty()) {
-                                Spacer(Modifier.height(8.dp))
-                                SettingText("已隐藏的设备块（点击恢复显示）", 13, 18, color = palette.secondaryText)
-                                for (hidden in uiState.hiddenDevices) {
-                                    SettingRow(hidden.displayName, "已隐藏 · 点击恢复到首页") {
-                                        onUnhideDevice(hidden.stableId)
+                                if (uiState.hiddenDevices.isNotEmpty()) {
+                                    Spacer(Modifier.height(8.dp))
+                                    SettingText("已隐藏的设备块（点击恢复显示）", 13, 18, color = palette.secondaryText)
+                                    for (hidden in uiState.hiddenDevices) {
+                                        SettingRow(hidden.displayName, "已隐藏 · 点击恢复到首页") {
+                                            onUnhideDevice(hidden.stableId)
+                                        }
                                     }
                                 }
                             }
@@ -583,7 +559,7 @@ fun V3SettingsScreen(
                         SettingsTab.Other -> {
                             CollapsibleSettingsSection(
                                 sectionKey = "proactive",
-                                title = stringResource(R.string.proactive_settings_title),
+                                title = stringResource(R.string.section_proactive),
                                 summary = if (uiState.proactivePrefs.enabled) {
                                     stringResource(R.string.proactive_settings_enabled_summary)
                                 } else {
@@ -616,81 +592,140 @@ fun V3SettingsScreen(
                                     stringResource(R.string.proactive_settings_clear_history_hint),
                                 ) { onClearProactiveHistory() }
                             }
-                            SectionHeader("主题与外观", ready = true)
-                            SettingRow("磨砂玻璃主题", "${uiState.voicePrefs.themeMode.label} · 点击切换") {
-                                val modes = ThemePreference.entries
-                                val next = modes[(modes.indexOf(uiState.voicePrefs.themeMode) + 1) % modes.size]
-                                onSelectThemeMode(next)
-                            }
-                            val langLabel = when (uiState.appLanguage) {
-                                AppLanguagePreference.System -> stringResource(R.string.locale_system)
-                                AppLanguagePreference.Chinese -> stringResource(R.string.locale_chinese)
-                                AppLanguagePreference.English -> stringResource(R.string.locale_english)
-                            }
-                            SettingRow(stringResource(R.string.locale_title), langLabel) {
-                                val modes = AppLanguagePreference.entries
-                                val next = modes[(modes.indexOf(uiState.appLanguage) + 1) % modes.size]
-                                onSelectAppLanguage(next)
-                            }
-
-                            Spacer(Modifier.height(4.dp))
-                            SectionHeader("执行记录", ready = true)
-                            if (uiState.manualExecutionEntries.isEmpty()) {
-                                SettingRow("暂无执行记录", "设备操作反馈会显示在这里（仅本次会话）。")
-                            } else {
-                                for (entry in uiState.manualExecutionEntries.take(8)) {
-                                    val time = ExecutionTime.format(entry.completedAt.atZone(ZoneId.systemDefault()))
-                                    val outcome = when (entry.status) {
-                                        LocalExecutionStatus.VERIFIED -> "确认成功"
-                                        LocalExecutionStatus.NOT_SENT -> "未发送"
-                                        LocalExecutionStatus.UNVERIFIED -> "结果未核实"
-                                    }
-                                    SettingRow("设备操作 · $outcome", time)
+                            CollapsibleSettingsSection(
+                                sectionKey = "theme",
+                                title = stringResource(R.string.section_theme),
+                                summary = uiState.voicePrefs.themeMode.label,
+                                ready = true,
+                                state = fold,
+                            ) {
+                                SettingRow("磨砂玻璃主题", "${uiState.voicePrefs.themeMode.label} · 点击切换") {
+                                    val modes = ThemePreference.entries
+                                    val next = modes[(modes.indexOf(uiState.voicePrefs.themeMode) + 1) % modes.size]
+                                    onSelectThemeMode(next)
+                                }
+                                val langLabel = when (uiState.appLanguage) {
+                                    AppLanguagePreference.System -> stringResource(R.string.locale_system)
+                                    AppLanguagePreference.Chinese -> stringResource(R.string.locale_chinese)
+                                    AppLanguagePreference.English -> stringResource(R.string.locale_english)
+                                }
+                                SettingRow(stringResource(R.string.locale_title), langLabel) {
+                                    val modes = AppLanguagePreference.entries
+                                    val next = modes[(modes.indexOf(uiState.appLanguage) + 1) % modes.size]
+                                    onSelectAppLanguage(next)
                                 }
                             }
-
-                            Spacer(Modifier.height(4.dp))
-                            SectionHeader("手机数字助手", ready = true)
-                            SettingRow("设为手机默认数字助手", "长按电源键或手势唤醒 Aqara 智慧助手（点击前往系统设置）") {
-                                try {
-                                    val intent = Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).apply {
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            CollapsibleSettingsSection(
+                                sectionKey = "execution_history",
+                                title = stringResource(R.string.section_execution_history),
+                                summary = stringResource(R.string.section_execution_history_summary),
+                                ready = uiState.manualExecutionEntries.isNotEmpty(),
+                                state = fold,
+                            ) {
+                                if (uiState.manualExecutionEntries.isEmpty()) {
+                                    SettingRow("暂无执行记录", "设备操作反馈会显示在这里（仅本次会话）。")
+                                } else {
+                                    for (entry in uiState.manualExecutionEntries.take(8)) {
+                                        val time = ExecutionTime.format(entry.completedAt.atZone(ZoneId.systemDefault()))
+                                        val outcome = when (entry.status) {
+                                            LocalExecutionStatus.VERIFIED -> "确认成功"
+                                            LocalExecutionStatus.NOT_SENT -> "未发送"
+                                            LocalExecutionStatus.UNVERIFIED -> "结果未核实"
+                                        }
+                                        SettingRow("设备操作 · $outcome", time)
                                     }
-                                    skillContext.startActivity(intent)
-                                } catch (_: Exception) {
+                                }
+                            }
+                            CollapsibleSettingsSection(
+                                sectionKey = "digital_assistant",
+                                title = stringResource(R.string.section_digital_assistant),
+                                summary = stringResource(R.string.section_digital_assistant_summary),
+                                ready = true,
+                                state = fold,
+                            ) {
+                                SettingRow("设为手机默认数字助手", "长按电源键或手势唤醒 Aqara 智慧助手（点击前往系统设置）") {
                                     try {
-                                        skillContext.startActivity(Intent(Settings.ACTION_SETTINGS).apply {
+                                        val intent = Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).apply {
                                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        })
-                                    } catch (_: Exception) {}
+                                        }
+                                        skillContext.startActivity(intent)
+                                    } catch (_: Exception) {
+                                        try {
+                                            skillContext.startActivity(Intent(Settings.ACTION_SETTINGS).apply {
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            })
+                                        } catch (_: Exception) {}
+                                    }
                                 }
                             }
-
-                            Spacer(Modifier.height(4.dp))
-                            SectionHeader("记忆偏好知识图谱（${uiState.memoryTriples.size} 条）", ready = true)
-                            MemoryGraphSection(
-                                triples = uiState.memoryTriples,
-                                onAddTriple = onAddMemoryTriple,
-                                onUpdateTriple = onUpdateMemoryTriple,
-                                onDeleteTriple = onDeleteMemoryTriple,
-                                onClearAll = onClearMemoryGraph,
-                            )
-
-                            Spacer(Modifier.height(4.dp))
-                            SectionHeader("本地技能", ready = true)
-                            LocalSkillsContent(
-                                catalog = skills,
-                                importing = skillImporting,
-                                notice = skillNotice,
-                                inspectionStatus = skillInspectionStatus,
-                                onChooseFile = {
-                                    if (!skillImporting) {
-                                        skillInspectionStatus = null
-                                        skillPicker.launch(SkillDocumentMimeTypes.copyOf())
-                                    }
-                                },
-                                onInspect = { skillInspectionConfirm = true },
-                            )
+                            CollapsibleSettingsSection(
+                                sectionKey = "memory_graph",
+                                title = stringResource(R.string.section_memory_graph, uiState.memoryTriples.size),
+                                summary = stringResource(R.string.hub_section_memory_summary, uiState.memoryTriples.size),
+                                ready = uiState.memoryTriples.isNotEmpty(),
+                                state = fold,
+                            ) {
+                                MemoryGraphSection(
+                                    triples = uiState.memoryTriples,
+                                    onAddTriple = onAddMemoryTriple,
+                                    onUpdateTriple = onUpdateMemoryTriple,
+                                    onDeleteTriple = onDeleteMemoryTriple,
+                                    onClearAll = onClearMemoryGraph,
+                                )
+                            }
+                            CollapsibleSettingsSection(
+                                sectionKey = "local_skills",
+                                title = stringResource(R.string.section_local_skills),
+                                summary = stringResource(R.string.section_local_skills_summary),
+                                ready = skills.entries.isNotEmpty(),
+                                state = fold,
+                            ) {
+                                LocalSkillsContent(
+                                    catalog = skills,
+                                    importing = skillImporting,
+                                    notice = skillNotice,
+                                    inspectionStatus = skillInspectionStatus,
+                                    onChooseFile = {
+                                        if (!skillImporting) {
+                                            skillInspectionStatus = null
+                                            skillPicker.launch(SkillDocumentMimeTypes.copyOf())
+                                        }
+                                    },
+                                    onInspect = { skillInspectionConfirm = true },
+                                )
+                            }
+                            CollapsibleSettingsSection(
+                                sectionKey = "about",
+                                title = stringResource(R.string.section_about),
+                                summary = uiState.versionName.ifBlank { configuredSummary(true) },
+                                ready = true,
+                                state = fold,
+                            ) {
+                                SettingRow(
+                                    stringResource(R.string.about_contact),
+                                    stringResource(R.string.about_contact_wechat_line, com.aqaraassistant.app.AuthorContact.WECHAT_DISPLAY_NAME),
+                                    onClick = { showWeChatQr = true },
+                                )
+                                SettingRow(
+                                    stringResource(R.string.about_version),
+                                    stringResource(
+                                        R.string.about_version_fmt,
+                                        uiState.versionName,
+                                        uiState.versionCode,
+                                    ),
+                                )
+                                SettingRow(stringResource(R.string.about_check_update), uiState.updateMessage.orEmpty()) {
+                                    onCheckForUpdate()
+                                }
+                                SettingRow(
+                                    stringResource(R.string.about_auto_update),
+                                    if (uiState.autoUpdateEnabled) stringResource(R.string.settings_status_configured)
+                                    else stringResource(R.string.settings_status_not_configured),
+                                ) { onToggleAutoUpdate(!uiState.autoUpdateEnabled) }
+                                SettingRow(stringResource(R.string.about_manifest_url), uiState.updateManifestUrl) {
+                                    onSetUpdateManifestUrl(uiState.updateManifestUrl)
+                                }
+                            }
                         }
                     }
                 }

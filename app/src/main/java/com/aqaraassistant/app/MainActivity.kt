@@ -1,6 +1,7 @@
 package com.aqaraassistant.app
 
 import android.Manifest
+import android.os.Build
 import android.app.Application
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -10,6 +11,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.core.app.NotificationManagerCompat
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
@@ -29,6 +31,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -2528,6 +2531,29 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             return
         }
         val perms = PermissionRequestHelper.runtimePermissions(kind, activity)
+        if (kind == AppPermissionKind.Notifications) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val postPerms = arrayOf(Manifest.permission.POST_NOTIFICATIONS)
+                if (PermissionRequestHelper.shouldRedirectToSettings(
+                        activity,
+                        postPerms,
+                        prefs.wasPermissionAsked(kind),
+                    )
+                ) {
+                    openPermissionSettings(kind)
+                    return
+                }
+                if (!AppPermissionStatus.hasPostNotificationsRuntime(activity)) {
+                    prefs.markPermissionAsked(kind)
+                    launch(postPerms)
+                    return
+                }
+            }
+            if (!NotificationManagerCompat.from(activity).areNotificationsEnabled()) {
+                openPermissionSettings(kind)
+            }
+            return
+        }
         if (!PermissionRequestHelper.usesRuntimeRequest(kind, activity)) {
             openPermissionSettings(kind)
             return
@@ -3134,9 +3160,20 @@ class MainActivity : ComponentActivity() {
                 }
                 val activity = LocalContext.current as ComponentActivity
                 val homeLocation by model.homeLocation.collectAsState()
+                var permissionRefreshBump by remember { mutableIntStateOf(0) }
+                DisposableEffect(activity) {
+                    val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                        if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                            permissionRefreshBump++
+                        }
+                    }
+                    activity.lifecycle.addObserver(observer)
+                    onDispose { activity.lifecycle.removeObserver(observer) }
+                }
                 val multiPermLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestMultiplePermissions(),
                 ) {
+                    permissionRefreshBump++
                     model.refreshHomeLocation(force = true)
                 }
                 val locationPermLauncher = rememberLauncherForActivityResult(
@@ -3368,6 +3405,7 @@ class MainActivity : ComponentActivity() {
                         onCycleListenIdleTimeout = model::cycleListenIdleTimeoutSeconds,
                         onToggleProactiveIntelligence = model::setProactiveIntelligenceEnabled,
                         onClearProactiveHistory = model::clearProactiveOperationHistory,
+                        permissionRefreshSeed = permissionRefreshBump,
                         onSelectThemeMode = model::setThemeMode,
                         onAddMemoryTriple = model::addMemoryTriple,
                         onUpdateMemoryTriple = model::updateMemoryTriple,

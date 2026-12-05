@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 
 enum class AppPermissionKind {
@@ -101,13 +102,23 @@ object AppPermissionStatus {
     fun canDrawOverlays(context: Context): Boolean =
         Settings.canDrawOverlays(context)
 
-    fun hasPostNotifications(context: Context): Boolean =
+    fun hasPostNotificationsRuntime(context: Context): Boolean =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
                 PackageManager.PERMISSION_GRANTED
         } else {
             true
         }
+
+    /** App notifications enabled (channel master switch + runtime grant on Android 13+). */
+    fun notificationsEnabled(context: Context): Boolean {
+        val enabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            enabled && hasPostNotificationsRuntime(context)
+        } else {
+            enabled
+        }
+    }
 
     fun canRequestPackageInstalls(context: Context): Boolean =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -139,7 +150,7 @@ object AppPermissionStatus {
         AppPermissionRow(AppPermissionKind.Bluetooth, hasBluetooth(context)),
         AppPermissionRow(AppPermissionKind.NearbyWifi, hasWifiAutomationPermissions(context)),
         AppPermissionRow(AppPermissionKind.Overlay, canDrawOverlays(context)),
-        AppPermissionRow(AppPermissionKind.Notifications, hasPostNotifications(context)),
+        AppPermissionRow(AppPermissionKind.Notifications, notificationsEnabled(context)),
         AppPermissionRow(AppPermissionKind.InstallPackages, canRequestPackageInstalls(context)),
         AppPermissionRow(AppPermissionKind.ExactAlarm, canScheduleExactAlarms(context)),
         AppPermissionRow(AppPermissionKind.BatteryOptimization, isIgnoringBatteryOptimizations(context)),
@@ -184,9 +195,10 @@ object AppPermissionStatus {
         } else {
             appDetails(context)
         }
-        AppPermissionKind.BatteryOptimization -> Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
+        AppPermissionKind.BatteryOptimization -> Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:${context.packageName}"),
+        ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
         AppPermissionKind.AutostartGuide -> appDetails(context)
     }
 

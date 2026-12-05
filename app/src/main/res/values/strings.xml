@@ -26,8 +26,18 @@
     <string name="section_custom_models">1. 自定义模型接入</string>
     <string name="section_stt">2. 语音识别模型</string>
     <string name="section_voice">3. 语音实时交互模型</string>
-    <string name="section_about">4. 关于</string>
-    <string name="section_permissions">5. 权限与授权</string>
+    <string name="section_permissions">4. 权限与授权</string>
+    <string name="section_home_mcp">5. 家庭 MCP</string>
+    <string name="section_proactive">6. 主动智能</string>
+    <string name="section_theme">7. 主题与外观</string>
+    <string name="section_execution_history">8. 执行记录</string>
+    <string name="section_execution_history_summary">本次会话的设备操作反馈</string>
+    <string name="section_digital_assistant">9. 手机数字助手</string>
+    <string name="section_digital_assistant_summary">默认助手与悬浮窗唤醒</string>
+    <string name="section_memory_graph">10. 记忆偏好知识图谱（%1$d 条）</string>
+    <string name="section_local_skills">11. 本地技能</string>
+    <string name="section_local_skills_summary">只读 SKILL.md 目录</string>
+    <string name="section_about">12. 关于</string>
 
     <string name="custom_models_add">添加模型配置</string>
     <string name="custom_models_active">当前使用：%1$s</string>

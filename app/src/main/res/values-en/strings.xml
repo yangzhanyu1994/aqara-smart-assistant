@@ -26,8 +26,18 @@
     <string name="section_custom_models">1. Custom models</string>
     <string name="section_stt">2. Speech recognition</string>
     <string name="section_voice">3. Voice interaction</string>
-    <string name="section_about">4. About</string>
-    <string name="section_permissions">5. Permissions</string>
+    <string name="section_permissions">4. Permissions</string>
+    <string name="section_home_mcp">5. Home MCP</string>
+    <string name="section_proactive">6. Proactive intelligence</string>
+    <string name="section_theme">7. Theme &amp; appearance</string>
+    <string name="section_execution_history">8. Execution history</string>
+    <string name="section_execution_history_summary">Device actions this session</string>
+    <string name="section_digital_assistant">9. Digital assistant</string>
+    <string name="section_digital_assistant_summary">Default assistant &amp; floating assist</string>
+    <string name="section_memory_graph">10. Memory graph (%1$d facts)</string>
+    <string name="section_local_skills">11. Local skills</string>
+    <string name="section_local_skills_summary">Read-only SKILL.md catalog</string>
+    <string name="section_about">12. About</string>
 
     <string name="custom_models_add">Add model profile</string>
     <string name="custom_models_active">Active: %1$s</string>
