@@ -2,6 +2,7 @@ package com.aqaraassistant.app.storage
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.aqaraassistant.app.custommcp.CustomMcpServerProfile
 import com.aqaraassistant.app.model.TextModelProfile
 import com.aqaraassistant.app.proactive.ProactiveIntelligencePrefs
 import com.aqaraassistant.app.permissions.AppPermissionKind
@@ -165,6 +166,15 @@ class LocalPreferencesStore(context: Context) {
         }.apply()
     }
 
+    fun loadCustomMcpServers(): List<CustomMcpServerProfile> =
+        CustomMcpServerProfile.decodeProfilesJson(prefs.getString(KEY_CUSTOM_MCP_PROFILES, null))
+
+    fun saveCustomMcpServers(profiles: List<CustomMcpServerProfile>) {
+        prefs.edit()
+            .putString(KEY_CUSTOM_MCP_PROFILES, CustomMcpServerProfile.encodeProfilesJson(profiles))
+            .apply()
+    }
+
     fun appLanguage(): AppLanguagePreference =
         prefs.getString(KEY_APP_LANGUAGE, AppLanguagePreference.System.name)
             ?.let { saved -> AppLanguagePreference.entries.firstOrNull { it.name == saved } }
@@ -235,6 +245,7 @@ class LocalPreferencesStore(context: Context) {
         const val KEY_THEME_MODE = "ui_theme_mode"
         const val KEY_DEVICE_ORDER = "home_device_order"
         const val KEY_TEXT_MODEL_PROFILES = "text_model_profiles_json"
+        const val KEY_CUSTOM_MCP_PROFILES = "custom_mcp_profiles_json"
         const val KEY_ACTIVE_TEXT_MODEL = "active_text_model_id"
         const val KEY_APP_LANGUAGE = "app_language"
         const val KEY_AUTO_UPDATE = "auto_update_enabled"

@@ -130,6 +130,10 @@ data class V3SettingsUiState(
     val amapWebKeyConfigured: Boolean = false,
     val proactivePrefs: com.aqaraassistant.app.proactive.ProactiveIntelligencePrefs =
         com.aqaraassistant.app.proactive.ProactiveIntelligencePrefs(),
+    val customMcpServers: List<com.aqaraassistant.app.custommcp.CustomMcpServerProfile> = emptyList(),
+    val customMcpBusyId: String? = null,
+    val customMcpMessages: Map<String, String> = emptyMap(),
+    val customMcpDiscovered: Map<String, List<com.aqaraassistant.app.custommcp.CustomMcpDiscoveredTool>> = emptyMap(),
 )
 
 private enum class SettingsTab(val label: String, val semanticsLabel: String) {
@@ -193,6 +197,12 @@ fun V3SettingsScreen(
     onTestVoicePlayback: (() -> Unit)? = null,
     initialOpenHomeConnection: Boolean = false,
     permissionRefreshSeed: Int = 0,
+    onSaveCustomMcpServer: (com.aqaraassistant.app.custommcp.CustomMcpServerProfile, String?) -> Unit = { _, _ -> },
+    onRemoveCustomMcpServer: (String) -> Unit = {},
+    onTestCustomMcpServer: (String) -> Unit = {},
+    onToggleCustomMcpServer: (String, Boolean) -> Unit = { _, _ -> },
+    onToggleCustomMcpTool: (String, String, Boolean) -> Unit = { _, _, _ -> },
+    onAddCustomMcpExaPreset: () -> Unit = {},
 ) {
     val palette = LocalV3Glass.current
     var selectedTab by remember(initialOpenHomeConnection) {
@@ -257,11 +267,11 @@ fun V3SettingsScreen(
     val scroll = androidx.compose.runtime.key(selectedTab) { rememberScrollState() }
 
     // Readiness calculation
-    val workModelReady = uiState.textModelProfiles.any { profile ->
-        uiState.textModelStatusById[profile.id] in UsableStatuses &&
-            (uiState.activeTextModelId == null || uiState.activeTextModelId == profile.id)
-    } && uiState.activeTextModelId != null &&
-        uiState.textModelStatusById[uiState.activeTextModelId] in UsableStatuses
+    val workModelReady = com.aqaraassistant.app.readiness.AppSessionReadiness.workModelReady(
+        uiState.textModelProfiles,
+        uiState.activeTextModelId,
+        uiState.textModelStatusById,
+    )
     val sttReady = uiState.voiceStt in UsableStatuses
     val ttsReady = uiState.voiceTts in UsableStatuses
     val mcpReady = uiState.aqara == V3CredentialStatus.Verified
@@ -274,6 +284,10 @@ fun V3SettingsScreen(
     val fold = rememberCollapsibleSectionState()
     var textModelEditor by remember { mutableStateOf<TextModelEditorRequest?>(null) }
     var showWeChatQr by remember { mutableStateOf(false) }
+    var customMcpEditorOpen by remember { mutableStateOf(false) }
+    var customMcpEditor by remember {
+        mutableStateOf<com.aqaraassistant.app.custommcp.CustomMcpServerProfile?>(null)
+    }
     val allReady = missingItems.isEmpty()
 
     Box(modifier.fillMaxSize().background(palette.baseBg)) {
@@ -363,7 +377,7 @@ fun V3SettingsScreen(
 
                 Spacer(Modifier.height(16.dp))
 
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
                     when (selectedTab) {
                         SettingsTab.Models -> {
                             CollapsibleSettingsSection(
@@ -516,6 +530,18 @@ fun V3SettingsScreen(
                         }
 
                         SettingsTab.HomeMcp -> {
+                            com.aqaraassistant.app.custommcp.CustomMcpSettingsBlock(
+                                uiState = uiState,
+                                fold = fold,
+                                onEditServer = { profile ->
+                                    customMcpEditor = profile
+                                    customMcpEditorOpen = true
+                                },
+                                onTestServer = onTestCustomMcpServer,
+                                onToggleServer = onToggleCustomMcpServer,
+                                onToggleTool = onToggleCustomMcpTool,
+                                onAddExaPreset = onAddCustomMcpExaPreset,
+                            )
                             CollapsibleSettingsSection(
                                 sectionKey = "home_mcp",
                                 title = stringResource(R.string.section_home_mcp),
@@ -783,6 +809,28 @@ fun V3SettingsScreen(
         },
     )
 
+    if (customMcpEditorOpen) {
+        com.aqaraassistant.app.custommcp.CustomMcpEditorDialog(
+            initial = customMcpEditor,
+            onDismiss = {
+                customMcpEditorOpen = false
+                customMcpEditor = null
+            },
+            onSave = { profile, secret ->
+                customMcpEditorOpen = false
+                customMcpEditor = null
+                onSaveCustomMcpServer(profile, secret)
+            },
+            onRemove = customMcpEditor?.id?.let { id ->
+                {
+                    customMcpEditorOpen = false
+                    customMcpEditor = null
+                    onRemoveCustomMcpServer(id)
+                }
+            },
+        )
+    }
+
     val provider = editor
     if (provider != null) {
         CredentialEditor(
@@ -909,7 +957,7 @@ private fun LocalSkillsContent(
 }
 
 @Composable
-private fun SettingRow(
+internal fun SettingRow(
     title: String,
     subtitle: String,
     ready: Boolean? = null,
@@ -946,7 +994,7 @@ private fun SettingRow(
 }
 
 @Composable
-private fun SettingAction(label: String, unavailable: String, onClick: (() -> Unit)? = null) {
+internal fun SettingAction(label: String, unavailable: String, onClick: (() -> Unit)? = null) {
     val palette = LocalV3Glass.current
     Column(
         Modifier.fillMaxWidth().heightIn(min = 50.dp).settingsGlass(24.dp)
@@ -1087,15 +1135,7 @@ private tailrec fun Context.findActivity(): ComponentActivity? = when (this) {
 }
 
 @Composable
-private fun Modifier.settingsGlass(corner: Dp): Modifier {
-    val palette = LocalV3Glass.current
-    val shape = RoundedCornerShape(corner)
-    return shadow(6.dp, shape, ambientColor = palette.shadow, spotColor = palette.shadow)
-        .clip(shape).background(palette.cardFill).border(V3Glass.BorderWidth, palette.cardBorder, shape)
-}
-
-@Composable
-private fun SettingText(
+internal fun SettingText(
     value: String,
     size: Int,
     lineHeight: Int,
