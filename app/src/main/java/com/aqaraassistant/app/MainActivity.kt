@@ -13,11 +13,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
@@ -99,9 +95,7 @@ import mcp.AqaraCatalogId
 import mcp.AqaraCatalogLight
 import mcp.AqaraLightPowerController
 import mcp.AqaraPower
-import mcp.AqaraSceneShapeProbe
-import mcp.AqaraSceneShape
-import mcp.SceneReplyShape
+import mcp.AqaraSceneCatalogResult
 import mcp.AqaraLightEndpoint
 import mcp.AqaraLightDiscovery
 import mcp.AqaraLightReading
@@ -143,7 +137,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private var refresh: Job? = null
     private var sceneProbeJob: Job? = null
     private var sceneProbeEpoch = 0L
-    private val sceneShape = MutableStateFlow<V3SceneShapeStatus>(V3SceneShapeStatus.Idle)
+    private val sceneShape = MutableStateFlow<V3SceneUiState>(V3SceneUiState.AwaitingCatalog)
     internal val sceneShapeStatus = sceneShape.asStateFlow()
     private var aqaraChange: Job? = null
     private var deepSeekChange: Job? = null
@@ -696,17 +690,17 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         ++sceneProbeEpoch
         sceneProbeJob?.cancel()
         sceneProbeJob = null
-        sceneShape.value = V3SceneShapeStatus.Idle
+        sceneShape.value = V3SceneUiState.AwaitingCatalog
     }
 
-    internal fun checkSceneShape() {
+    internal fun loadScenes() {
         if (!foreground || state.value.aqara != V3CredentialStatus.Verified ||
             state.value.home.home == null || sceneProbeJob?.isActive == true ||
             refresh?.isActive == true || aqaraChange?.isActive == true ||
             voiceState.value.isVoiceRunning() || writeJob?.isCompleted == false
         ) return
         val epoch = ++sceneProbeEpoch
-        sceneShape.value = V3SceneShapeStatus.Reading
+        sceneShape.value = V3SceneUiState.Loading
         sceneProbeJob = viewModelScope.launch {
             val result = try {
                 val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
@@ -714,15 +708,26 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 if (!foreground || sceneProbeEpoch != epoch) return@launch
                 if (stored is ProviderSecretStore.ReadResult.Available) {
                     val credentials = McpCredentialProvider { id -> if (id == AqaraMcp.serverId) stored.value else null }
-                    AqaraSceneShapeProbe(SdkMcpSessionFactory(receiveServerEvents = false), credentials).read()
-                } else AqaraSceneShape(SceneReplyShape.UNAVAILABLE)
+                    AqaraHomeCatalog(SdkMcpSessionFactory(receiveServerEvents = false), credentials).readScenes()
+                } else AqaraSceneCatalogResult.Unavailable(AqaraCatalogProblem.UNAVAILABLE)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                AqaraSceneShape(SceneReplyShape.UNAVAILABLE)
+                AqaraSceneCatalogResult.Unavailable(AqaraCatalogProblem.UNAVAILABLE)
             }
             ensureActive()
-            if (foreground && sceneProbeEpoch == epoch) sceneShape.value = V3SceneShapeStatus.Report(result)
+            if (foreground && sceneProbeEpoch == epoch) {
+                sceneShape.value = when (result) {
+                    is AqaraSceneCatalogResult.Ready -> if (result.names.isEmpty()) V3SceneUiState.ConfirmedEmpty
+                        else V3SceneUiState.ReadOnly(result.names)
+                    is AqaraSceneCatalogResult.Unavailable -> V3SceneUiState.Failed(when (result.problem) {
+                        AqaraCatalogProblem.HOME_SELECTION_REQUIRED -> "请在家庭连接中选择家庭，再重新加载场景。"
+                        AqaraCatalogProblem.UNRECOGNIZED_REPLY, AqaraCatalogProblem.INCONSISTENT_REPLY ->
+                            "应用无法识别 Aqara 返回的场景列表。"
+                        else -> "暂时无法读取 Aqara 场景，可以重试。"
+                    })
+                }
+            }
         }
     }
 
@@ -890,8 +895,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         clearLight()
         mutable.update { old ->
             val home = old.home.home ?: return@update old
-            if (home.rooms.none { it.id == id }) return@update old
-            old.copy(home = old.home.copy(home = home.copy(selectedRoomId = id)))
+            if (id.isNotEmpty() && home.rooms.none { it.id == id }) return@update old
+            old.copy(home = old.home.copy(home = home.copy(selectedRoomId = id.ifEmpty { null })))
         }
     }
 
@@ -906,18 +911,20 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         val home = snapshot.currentHome
         val targets = mutableMapOf<String, LightBinding>()
         val homeIds = snapshot.homes.map { it.id }.toSet()
-        val rooms = snapshot.rooms.mapIndexed { roomIndex, room ->
-            val devices = snapshot.devices.filter { it.room?.id == room.id }.mapIndexedNotNull { i, device ->
+        val devicesByRoom = snapshot.devices.groupBy { it.room?.id }
+        val roomsWithUnassigned = snapshot.rooms + listOf(null).takeIf { null in devicesByRoom }.orEmpty()
+        val rooms = roomsWithUnassigned.mapIndexed { roomIndex, room ->
+            val devices = devicesByRoom[room?.id].orEmpty().mapIndexed { i, device ->
                 val kind = when (device.deviceType.lowercase().filter(Char::isLetterOrDigit)) {
                     "airconditioner", "airconditioning", "ac" -> V3HomeDeviceKind.AirConditioner
                     "light", "lightstrip", "lighting" -> V3HomeDeviceKind.Light
                     "windowcovering", "curtain", "blind" -> V3HomeDeviceKind.Curtain
                     "outlet", "plug", "socket" -> V3HomeDeviceKind.Outlet
-                    else -> null
-                } ?: return@mapIndexedNotNull null
+                    else -> V3HomeDeviceKind.Other
+                }
                 val key = "room-$roomIndex-device-$i"
                 if (device is AqaraCatalogLight && device.deviceName.isNotBlank() &&
-                    device.endpointName.isNotBlank() && room.name.isNotBlank()
+                    device.endpointName.isNotBlank() && room != null
                 ) targets[key] = LightBinding(
                     V3LightTarget(device.deviceName, device.endpointName, room.name), device, homeIds,
                     uniqueSpokenAlias = snapshot.devices.count { it.deviceName == device.deviceName } == 1,
@@ -925,14 +932,23 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 V3HomeDevice(id = key, kind = kind, name = device.deviceName,
                     status = "未读取实时状态")
             }
-            V3HomeRoom(id = "room-$roomIndex", name = room.name, devices = devices)
+            V3HomeRoom(id = "room-$roomIndex", name = room?.name ?: "未分配房间", devices = devices)
         }
         val counts = targets.values.groupingBy { it.target }.eachCount()
+        val controllable = targets.filterValues { counts[it.target] == 1 }
+        val visibleRooms = rooms.map { room ->
+            room.copy(devices = room.devices.map { device ->
+                val canOpenControls = device.id in controllable
+                device.copy(
+                    canOpenControls = canOpenControls,
+                    status = if (canOpenControls) "打开电源控制" else "已同步 · 仅查看",
+                )
+            })
+        }
         return V3HomeUiState(home = V3HomeSummary(
             name = home?.name ?: "Aqara 当前家庭",
-            rooms = rooms,
-            selectedRoomId = rooms.firstOrNull()?.id,
-        )) to targets.filterValues { counts[it.target] == 1 }
+            rooms = visibleRooms,
+        )) to controllable
     }
 }
 
@@ -1038,12 +1054,11 @@ class MainActivity : ComponentActivity() {
                 val backdrop = painterResource(R.drawable.v3_room)
                 when {
                     openedScenes -> V3SceneScreen(
-                        state = V3SceneUiState.AwaitingCatalog,
+                        state = sceneShape,
                         onBack = { model.closeSceneShape(); openedScenes = false },
                         onSelectDestination = navigate,
-                        shapeStatus = sceneShape,
-                        shapeEnabled = screen.aqara == V3CredentialStatus.Verified && screen.home.home != null,
-                        onCheckShape = model::checkSceneShape,
+                        canLoad = screen.aqara == V3CredentialStatus.Verified && screen.home.home != null,
+                        onLoad = model::loadScenes,
                     )
                     destination == V3Destination.Profile -> V3SettingsScreen(
                         uiState = V3SettingsUiState(
@@ -1105,39 +1120,25 @@ class MainActivity : ComponentActivity() {
                         onInterruptVoice = model::interruptVoice,
                         onSendMessage = model::sendText,
                     )
-                    selectedDevice?.second?.kind == V3HomeDeviceKind.AirConditioner -> V3ThermostatPanel(
-                        assets = V3ThermostatAssets(
-                            background = backdrop,
-                            ring = rememberAsyncImagePainter("file:///android_asset/thermostat_ring.svg", imageLoader = loader),
-                            activeTick = rememberAsyncImagePainter("file:///android_asset/thermostat_tick_active.svg", imageLoader = loader),
-                            inactiveTick = rememberAsyncImagePainter("file:///android_asset/thermostat_tick_inactive.svg", imageLoader = loader),
-                        ), onBack = { openedDevice = null }, onNavigate = navigate
-                    )
                     selectedDevice?.second?.kind == V3HomeDeviceKind.Light -> {
                         val key = selectedDevice.second.id
                         val state = light?.takeIf { it.key == key }
-                        Column(Modifier.fillMaxSize()) {
-                            Column(Modifier.fillMaxWidth().safeDrawingPadding().padding(horizontal = 20.dp)) {
-                                Text(state?.power?.reading ?: "实时电源状态：未知")
-                                state?.hint?.let { Text(it) }
-                                if (state?.ready == true) {
-                                    TextButton(onClick = { model.requestLightPower(key) }) {
-                                        Text(state.power?.opposite?.action ?: "确认电源操作")
-                                    }
-                                } else if (state?.busy != true) {
-                                    TextButton(onClick = { model.openLight(key) }) { Text("读取实时状态") }
-                                }
-                            }
-                            V3LightPanel(
-                                assets = V3LightAssets(
-                                    background = backdrop, lamp = painterResource(R.drawable.v3_pendant),
-                                    brightnessThumb = rememberAsyncImagePainter("file:///android_asset/brightness_thumb.svg", imageLoader = loader),
-                                    spectrumThumb = rememberAsyncImagePainter("file:///android_asset/spectrum_thumb.svg", imageLoader = loader),
-                                ), onBack = { model.clearLight(); openedDevice = null }, onNavigate = navigate,
-                                state = V3LightState(roomName = selectedDevice.first, name = selectedDevice.second.name),
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
+                        val nextPower = state?.power?.opposite?.takeIf { state.ready }
+                        V3LightPowerPanel(
+                            background = backdrop,
+                            name = selectedDevice.second.name,
+                            room = selectedDevice.first,
+                            reading = state?.power?.reading ?: "实时电源状态：未知",
+                            hint = state?.hint,
+                            action = nextPower?.action ?: "读取实时状态",
+                            onAction = when {
+                                nextPower != null -> { { model.requestLightPower(key) } }
+                                state?.busy == true -> null
+                                else -> { { model.openLight(key) } }
+                            },
+                            onBack = { model.clearLight(); openedDevice = null },
+                            onNavigate = navigate,
+                        )
                         state?.pending?.let { approval ->
                             AlertDialog(
                                 onDismissRequest = model::cancelLightPower,
@@ -1154,15 +1155,16 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                     }
-                    selectedDevice?.second?.kind == V3HomeDeviceKind.Curtain -> V3CurtainPanel(
-                        background = backdrop, onBack = { openedDevice = null }, onNavigate = navigate,
-                        state = V3CurtainState(name = selectedDevice.second.name),
-                    )
                     else -> V3HomeScreen(
                         uiState = screen.home, toggleThumb = thumb,
                         onSelectRoom = model::selectRoom, onToggleDevice = { _, _ -> },
                         onSelectDestination = navigate,
-                        onOpenScenes = { model.clearLight(); openedDevice = null; openedScenes = true },
+                        onOpenScenes = {
+                            model.clearLight()
+                            openedDevice = null
+                            openedScenes = true
+                            model.loadScenes()
+                        },
                         onOpenDevice = { key ->
                             openedDevice = key
                             if (screen.home.home?.rooms?.flatMap { it.devices }?.singleOrNull { it.id == key }

@@ -89,6 +89,24 @@ class AqaraHomeCatalogTest {
         assertEquals(listOf(HOMES), fixture.calls)
     }
 
+    @Test fun sceneCatalogReadsNamesAndDistinguishesEmptyFromInvalidResponses() = runTest {
+        val tool = "scene_base_inquiry"
+        val replies = mutableMapOf(tool to structured(
+            """[["scene name","scene id"],["Fixture Scene","scene-1"]]""",
+        ))
+        val fixture = Fixture(replies)
+        val catalog = fixture.catalog()
+        assertEquals(listOf("Fixture Scene"), assertIs<AqaraSceneCatalogResult.Ready>(catalog.readScenes()).names)
+        replies[tool] = structured("[]")
+        assertTrue(assertIs<AqaraSceneCatalogResult.Ready>(catalog.readScenes()).names.isEmpty())
+        replies[tool] = structured("""[["room name","room id"],["Fixture Room","room-1"]]""")
+        assertEquals(
+            AqaraCatalogProblem.UNRECOGNIZED_REPLY,
+            assertIs<AqaraSceneCatalogResult.Unavailable>(catalog.readScenes()).problem,
+        )
+        assertEquals(List(3) { tool }, fixture.calls)
+    }
+
     @Test fun multiHomeCatalogDoesNotInventCurrentHome() = runTest {
         val fixtures = standard()
         fixtures[HOMES] = structured("""[["home name","home id"],["Fixture A","a"],["Fixture B","b"]]""")

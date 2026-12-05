@@ -390,15 +390,15 @@ def main():
         if options.check_scenes:
             home = reveal_home_label("生活场景")
             tap_label(home, "生活场景")
-            scene = wait_for("暂无已核验的场景数据", exact=True)
+            scene = wait_for("场景尚未加载", exact=True)
             if any(matching(scene, title, exact=True) for title in ("回家模式", "睡眠模式", "夜间关灯", "离家提醒")):
                 raise SystemExit("The unconnected scene screen shows fake example rows.")
-            require_disabled(scene, "检查场景返回格式（只读）")
-            tap_label(scene, "检查场景返回格式（只读）")
-            scene = wait_for("暂无已核验的场景数据", exact=True)
-            if matching(scene, "正在检查返回格式") or matching(scene, "格式检查 · 不是场景列表"):
+            require_disabled(scene, "加载场景")
+            tap_label(scene, "加载场景")
+            scene = wait_for("场景尚未加载", exact=True)
+            if matching(scene, "正在加载场景") or matching(scene, "加载场景失败"):
                 raise SystemExit("Scene shape check started without a verified connection.")
-            print("Verified scene shape checking is disabled without a configured household.")
+            print("Verified scene loading is disabled without a configured household.")
             Path(os.environ["RUNNER_TEMP"], "aqara-v3-scenes-390x860.png").write_bytes(capture_png((390, 860)))
             shell("input", "keyevent", "4")
             wait_for("未连接家庭", exact=True)

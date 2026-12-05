@@ -86,6 +86,7 @@ enum class V3HomeDeviceKind(val label: String) {
     Light("灯光"),
     Curtain("窗帘"),
     Outlet("插座"),
+    Other("设备"),
 }
 
 /** Null power means unknown/unsupported. A known value is only interactive if explicitly enabled. */
@@ -97,6 +98,7 @@ data class V3HomeDevice(
     val status: String? = null,
     val power: Boolean? = null,
     val canTogglePower: Boolean = false,
+    val canOpenControls: Boolean = false,
 )
 
 private val SecondaryText = Color(0xFFDCE4E8)
@@ -123,6 +125,7 @@ fun V3HomeScreen(
 ) {
     val home = uiState.home
     val room = home?.rooms?.firstOrNull { it.id == home.selectedRoomId }
+    val devices = room?.devices ?: home?.rooms.orEmpty().flatMap { it.devices }
 
     Box(
         modifier = modifier.fillMaxSize().background(V3Glass.ContrastFill),
@@ -169,13 +172,25 @@ fun V3HomeScreen(
                     }
                     V3Text(subtitle, 13, 18, color = Color(0xFFD9E2E7))
                     Spacer(Modifier.height(18.dp))
-                    RoomSelector(home?.rooms.orEmpty(), room?.id, onSelectRoom, highContrast)
-                    Spacer(Modifier.height(13.dp))
-                    EnvironmentCard(room?.environment, highContrast)
+                    RoomSelector(
+                        if (home == null) emptyList() else listOf(V3HomeRoom("", "全部设备")) + home.rooms,
+                        room?.id ?: "", onSelectRoom, highContrast,
+                    )
+                    room?.environment?.let { readings ->
+                        Spacer(Modifier.height(13.dp))
+                        EnvironmentCard(readings, highContrast)
+                    }
                     Spacer(Modifier.height(23.dp))
-                    V3Text("常用设备", 20, 28)
+                    V3Text("设备", 20, 28)
                     Spacer(Modifier.height(13.dp))
-                    DeviceGrid(room?.devices.orEmpty(), toggleThumb, onToggleDevice, onOpenDevice, highContrast)
+                    if (devices.isEmpty()) {
+                        val label = when {
+                            home == null -> "连接 Aqara 后显示设备"
+                            room == null -> "当前家庭暂无设备"
+                            else -> "这个房间暂无设备"
+                        }
+                        V3Text(label, 13, 18, color = SecondaryText)
+                    } else DeviceGrid(devices, toggleThumb, onToggleDevice, onOpenDevice, highContrast)
                     Spacer(Modifier.height(18.dp))
                     HomeEntry("✦   和家聊聊", highContrast) { onSelectDestination(V3Destination.Assistant) }
                     onOpenScenes?.let {
@@ -277,15 +292,15 @@ private fun DeviceGrid(
     onOpenDevice: (String) -> Unit,
     highContrast: Boolean,
 ) {
-    // Reserve the four slots from Figma; a category without a device never presents a live switch.
-    val slots = V3HomeDeviceKind.entries.map { kind -> kind to devices.firstOrNull { it.kind == kind } }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        slots.chunked(2).forEach { pair ->
-            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                pair.forEach { (kind, device) ->
-                    DeviceCard(kind, device, thumb, onToggleDevice, highContrast,
-                        Modifier.weight(1f).then(if (device == null) Modifier else Modifier.clickable { onOpenDevice(device.id) }))
+        devices.chunked(2).forEach { pair ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                pair.forEach { device ->
+                    DeviceCard(device, thumb, onToggleDevice, highContrast,
+                        Modifier.weight(1f).then(if (device.canOpenControls)
+                            Modifier.clickable(role = Role.Button) { onOpenDevice(device.id) } else Modifier))
                 }
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
             }
         }
     }
@@ -293,34 +308,24 @@ private fun DeviceGrid(
 
 @Composable
 private fun DeviceCard(
-    kind: V3HomeDeviceKind,
-    device: V3HomeDevice?,
+    device: V3HomeDevice,
     thumb: Painter,
     onToggleDevice: (String, Boolean) -> Unit,
     highContrast: Boolean,
     modifier: Modifier,
 ) {
     Column(
-        modifier.heightIn(min = 132.dp).homeGlass(V3Glass.Corner, highContrast)
-            .padding(start = 14.dp, top = 11.dp, end = 8.dp, bottom = 3.dp),
+        modifier.heightIn(min = 104.dp).homeGlass(V3Glass.Corner, highContrast)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
-        V3Text(device?.name ?: kind.label, 15, 21, maxLines = 1)
+        V3Text(device.name, 15, 21, maxLines = 2)
         Spacer(Modifier.height(7.dp))
-        V3Text(device?.value ?: MissingReading, 31, 41, maxLines = 1)
-        val power = device?.power
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            val status = device?.status ?: when (power) {
-                true -> "已开启"
-                false -> "已关闭"
-                null -> if (device == null) "未配置" else "状态未知"
-            }
-            V3Text(status, 12, 17, Modifier.weight(1f), SecondaryText, maxLines = 2)
-            if (device != null && power != null) {
-                DeviceSwitch(device.name, power, device.canTogglePower, thumb) {
-                    onToggleDevice(device.id, it)
-                }
-            } else {
-                Spacer(Modifier.height(44.dp))
+        V3Text(device.kind.label, 12, 17, color = SecondaryText)
+        V3Text(device.status ?: "未读取实时状态", 12, 17, color = SecondaryText, maxLines = 2)
+        val power = device.power
+        if (power != null) {
+            DeviceSwitch(device.name, power, device.canTogglePower, thumb) {
+                onToggleDevice(device.id, it)
             }
         }
     }

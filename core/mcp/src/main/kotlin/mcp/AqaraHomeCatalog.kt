@@ -100,6 +100,11 @@ sealed interface AqaraCatalogResult {
     }
 }
 
+sealed interface AqaraSceneCatalogResult {
+    class Ready(val names: List<String>) : AqaraSceneCatalogResult
+    data class Unavailable(val problem: AqaraCatalogProblem) : AqaraSceneCatalogResult
+}
+
 /**
  * Dedicated read-only runtime, not exposed to the agent. Constructing the catalog does not connect.
  * Call [refresh] only from an explicit local action and [close] when dropping session credentials.
@@ -157,6 +162,24 @@ class AqaraHomeCatalog(
         }
     }
 
+    suspend fun readScenes(): AqaraSceneCatalogResult = mutex.withLock {
+        if (closed) return@withLock AqaraSceneCatalogResult.Unavailable(AqaraCatalogProblem.UNAVAILABLE)
+        val sceneTool = ToolId(AqaraMcp.serverId, "scene_base_inquiry")
+        val runtime = McpRuntime(factory, credentials, McpAuthorization { id, arguments ->
+            id == sceneTool && arguments.isEmpty()
+        }, timeoutMillis = timeoutMillis).apply { register(AqaraMcp.config()) }
+        try {
+            val scenes = runtime.catalogRows(sceneTool, setOf("sceneid", "scenename"), allowEmptyMatrix = true) { table, row ->
+                table.id(row, "sceneid") to table.label(row, "scenename")
+            }
+            AqaraSceneCatalogResult.Ready(scenes.values.catalogList())
+        } catch (failure: CatalogFailure) {
+            AqaraSceneCatalogResult.Unavailable(failure.problem)
+        } finally {
+            runtime.unregister(AqaraMcp.serverId)
+        }
+    }
+
     /** Called after the user confirms a specific household. Never retries a switch. */
     suspend fun selectHome(home: AqaraCatalogHome): Boolean = mutex.withLock {
         if (closed) return@withLock false
@@ -207,6 +230,7 @@ private fun catalogFail(problem: AqaraCatalogProblem = AqaraCatalogProblem.UNREC
 private suspend fun <R> McpRuntime.catalogRows(
     id: ToolId,
     columns: Set<String>,
+    allowEmptyMatrix: Boolean = false,
     project: (CatalogTable, JsonArray) -> Pair<AqaraCatalogId, R>,
 ): Map<AqaraCatalogId, R> {
     val source = when (val result = invoke(id, "{}")) {
@@ -217,6 +241,7 @@ private suspend fun <R> McpRuntime.catalogRows(
     }
     val tables = catalogTables(source)
     val projected = tables.map { matrix ->
+        if (allowEmptyMatrix && matrix.isEmpty()) return@map emptyMap()
         val table = CatalogTable(matrix, columns)
         val records = linkedMapOf<AqaraCatalogId, R>()
         for (row in table.rows) {

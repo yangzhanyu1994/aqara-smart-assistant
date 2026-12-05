@@ -240,6 +240,30 @@ fun V3ThermostatPanel(
 }
 
 @Composable
+internal fun V3LightPowerPanel(
+    background: Painter,
+    name: String,
+    room: String,
+    reading: String,
+    hint: String?,
+    action: String,
+    onAction: (() -> Unit)?,
+    onBack: () -> Unit,
+    onNavigate: (V3Destination) -> Unit,
+) {
+    PanelFrame(background, 0.33f, false, onNavigate, Modifier) {
+        PanelBack(room, onBack)
+        Spacer(Modifier.height(20.dp))
+        PanelText(name, 24, 33)
+        Spacer(Modifier.height(16.dp))
+        PanelText(reading, 16, 22)
+        hint?.let { PanelText(it, 14, 20) }
+        Spacer(Modifier.height(16.dp))
+        PanelAction(action, enabled = onAction != null, textSize = 16, onClick = { onAction?.invoke() })
+    }
+}
+
+@Composable
 fun V3LightPanel(
     assets: V3LightAssets,
     onBack: () -> Unit,
