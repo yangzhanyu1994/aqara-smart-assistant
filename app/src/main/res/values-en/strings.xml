@@ -105,11 +105,15 @@
     <string name="action_open_home">Open home</string>
     <string name="action_continue_speak">Continue speaking</string>
 
-    <string name="assist_title">Aqara Smart Assistant</string>
-    <string name="assist_status_idle">I\'m here — what do you need?</string>
-    <string name="assist_status_listening">Listening…</string>
-    <string name="assist_status_thinking">Thinking…</string>
-    <string name="assist_status_speaking">Speaking reply…</string>
+    <string name="assist_title">Aqara Digital Assistant</string>
+    <string name="assist_status_idle">Ready</string>
+    <string name="assist_status_listening">Listening</string>
+    <string name="assist_status_thinking">Thinking</string>
+    <string name="assist_status_speaking">Speaking</string>
+    <string name="assist_mode_auto">Auto</string>
+    <string name="assist_action_hang_up">Hang up</string>
+    <string name="assist_action_close">Close</string>
+    <string name="assist_message_placeholder">Message</string>
     <string name="action_stop_speak">Stop</string>
     <string name="assist_configure_hint">Configure models, speech, and microphone in Me first</string>
     <string name="readiness_missing_intro">Complete in Me first: %1$s</string>
