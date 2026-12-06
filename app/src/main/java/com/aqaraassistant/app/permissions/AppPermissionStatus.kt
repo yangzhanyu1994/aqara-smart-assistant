@@ -24,6 +24,7 @@ enum class AppPermissionKind {
     InstallPackages,
     ExactAlarm,
     BatteryOptimization,
+    ReadCalendar,
     AutostartGuide,
 }
 
@@ -140,6 +141,10 @@ object AppPermissionStatus {
         return pm.isIgnoringBatteryOptimizations(context.packageName)
     }
 
+    fun hasReadCalendar(context: Context): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) ==
+            PackageManager.PERMISSION_GRANTED
+
     fun autostartAssumedConfigured(): Boolean = false
 
     fun allRows(context: Context): List<AppPermissionRow> = listOf(
@@ -154,6 +159,7 @@ object AppPermissionStatus {
         AppPermissionRow(AppPermissionKind.InstallPackages, canRequestPackageInstalls(context)),
         AppPermissionRow(AppPermissionKind.ExactAlarm, canScheduleExactAlarms(context)),
         AppPermissionRow(AppPermissionKind.BatteryOptimization, isIgnoringBatteryOptimizations(context)),
+        AppPermissionRow(AppPermissionKind.ReadCalendar, hasReadCalendar(context)),
     )
 
     fun settingsIntent(context: Context, kind: AppPermissionKind): Intent = when (kind) {
@@ -165,6 +171,7 @@ object AppPermissionStatus {
         AppPermissionKind.BackgroundLocation,
         AppPermissionKind.Bluetooth,
         AppPermissionKind.NearbyWifi,
+        AppPermissionKind.ReadCalendar,
         -> appDetails(context)
         AppPermissionKind.Overlay -> Intent(
             Settings.ACTION_MANAGE_OVERLAY_PERMISSION,

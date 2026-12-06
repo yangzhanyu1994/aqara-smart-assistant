@@ -13,6 +13,18 @@
 - 未配置 Key 时默认选中 DeepSeek，并提示「未填写 API Key」；内置 DeepSeek 不可删除，可编辑模型名或清除 Key。
 - 自定义 OpenAI 兼容 / Anthropic / Gemini 配置、切换与测试连接行为不变。
 
+### 第三方 MCP 配置修复
+
+- 编辑弹窗可选择 **传输**（自动 / Streamable HTTP / SSE）与 **鉴权**（无 / Bearer / 自定义 Header）；SSE 使用 `SseClientTransport`，GET 拦截仅用于 Streamable HTTP。
+- URL/Header 即时校验（中文错误），无效时禁用保存；删除带确认；凭据支持「已保存，留空保持不变」、显示/隐藏与清除。
+- 保存后自动 **测试连接 + tools/list**，在弹窗内展示结果与工具开关；列表行显示 **已启用/已停用** 与最近测试结果。
+
+### 系统时间与日历（只读）
+
+- 本地工具 **`get_current_time`**：返回时区、24 小时制时间、中文星期、Unix 毫秒、工作日/周末；每轮对话 system prompt 注入当前本地时间，便于解析「明天、下周三、半小时后」。
+- 本地只读工具 **`read_calendar_events`** / **`list_calendars`**：通过 `CalendarContract.Instances` 查询日程（默认今天起 7 天），支持关键词与日历 ID 过滤；描述截断，不写日历。
+- 新增 **`READ_CALENDAR`** 权限声明；「我的 → 权限与授权」展示状态、可请求授权，永久拒绝时跳转系统设置；未授权时工具返回明确提示。
+
 ### Aqara 官方 MCP 全量暴露给 LLM
 
 - 对话与语音助手在已配置 Aqara Token 时，通过 `tools/list` 动态发现官方 MCP 工具，以 `aqara__<工具名>` 注入模型（含设备/场景/自动化日志与历史类只读工具）。

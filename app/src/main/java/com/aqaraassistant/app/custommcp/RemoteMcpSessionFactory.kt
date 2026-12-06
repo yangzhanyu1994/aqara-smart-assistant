@@ -1,11 +1,13 @@
 package com.aqaraassistant.app.custommcp
 
+import com.aqaraassistant.app.BuildConfig
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.sse.SSE
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.header
 import io.modelcontextprotocol.kotlin.sdk.client.Client
+import io.modelcontextprotocol.kotlin.sdk.client.SseClientTransport
 import io.modelcontextprotocol.kotlin.sdk.client.StreamableHttpClientTransport
 import io.modelcontextprotocol.kotlin.sdk.types.CallToolRequest
 import io.modelcontextprotocol.kotlin.sdk.types.CallToolRequestParams
@@ -28,9 +30,10 @@ import mcp.McpTool
 import mcp.McpToolPage
 import mcp.McpToolReply
 
-/** Streamable HTTP MCP with bearer or custom header auth (mobile — no stdio). */
+/** Remote HTTPS MCP with bearer or custom header auth (mobile — no stdio). */
 class RemoteMcpSessionFactory(
     private val auth: RemoteMcpHttpAuth = RemoteMcpHttpAuth.None,
+    private val transport: CustomMcpTransport = CustomMcpTransport.AUTO,
 ) : McpSessionFactory {
 
     override suspend fun connect(config: McpServerConfig, bearerToken: String?): McpSession {
@@ -39,6 +42,29 @@ class RemoteMcpSessionFactory(
             else -> auth
         }
         require(effective.valid()) { "Invalid MCP authorization credential" }
+        val modes = when (transport) {
+            CustomMcpTransport.STREAMABLE_HTTP -> listOf(ConnectMode.STREAMABLE)
+            CustomMcpTransport.SSE -> listOf(ConnectMode.SSE)
+            CustomMcpTransport.AUTO -> listOf(ConnectMode.STREAMABLE, ConnectMode.SSE)
+        }
+        var lastFailure: Exception? = null
+        for (mode in modes) {
+            try {
+                return openSession(config, effective, mode)
+            } catch (failure: Exception) {
+                lastFailure = failure
+                if (modes.size == 1) throw failure
+            }
+        }
+        throw lastFailure ?: IllegalStateException("MCP connect failed")
+    }
+
+    private suspend fun openSession(
+        config: McpServerConfig,
+        effective: RemoteMcpHttpAuth,
+        mode: ConnectMode,
+    ): McpSession {
+        val blockGetStream = mode == ConnectMode.STREAMABLE
         val http = HttpClient(OkHttp) {
             followRedirects = false
             install(SSE)
@@ -47,30 +73,50 @@ class RemoteMcpSessionFactory(
                     followRedirects(false)
                     followSslRedirects(false)
                     retryOnConnectionFailure(false)
-                    addInterceptor(OptionalMcpStreamGuard)
+                    if (blockGetStream) {
+                        addInterceptor(StreamableHttpOptionalStreamGuard)
+                    }
                 }
             }
         }
-        val client = Client(Implementation(name = "aqara-smart-assistant", version = "1.0.2"))
+        val client = Client(
+            Implementation(name = "aqara-smart-assistant", version = BuildConfig.VERSION_NAME),
+        )
+        val url = config.endpoint.toASCIIString()
+        val authBuilder: io.ktor.client.request.HttpRequestBuilder.() -> Unit = {
+            when (effective) {
+                RemoteMcpHttpAuth.None -> Unit
+                is RemoteMcpHttpAuth.Bearer -> bearerAuth(effective.token)
+                is RemoteMcpHttpAuth.Header -> header(effective.name, effective.value)
+            }
+        }
         try {
-            val transport = StreamableHttpClientTransport(
-                client = http,
-                url = config.endpoint.toASCIIString(),
-                requestBuilder = {
-                    when (effective) {
-                        RemoteMcpHttpAuth.None -> Unit
-                        is RemoteMcpHttpAuth.Bearer -> bearerAuth(effective.token)
-                        is RemoteMcpHttpAuth.Header -> header(effective.name, effective.value)
-                    }
-                },
-            )
-            client.connect(transport)
+            when (mode) {
+                ConnectMode.STREAMABLE -> {
+                    val transport = StreamableHttpClientTransport(
+                        client = http,
+                        url = url,
+                        requestBuilder = authBuilder,
+                    )
+                    client.connect(transport)
+                }
+                ConnectMode.SSE -> {
+                    val transport = SseClientTransport(
+                        client = http,
+                        urlString = url,
+                        requestBuilder = authBuilder,
+                    )
+                    client.connect(transport)
+                }
+            }
             return RemoteSdkMcpSession(client, http)
         } catch (failure: Exception) {
             closeSdk(client, http)
             throw failure
         }
     }
+
+    private enum class ConnectMode { STREAMABLE, SSE }
 
     private class RemoteSdkMcpSession(
         private val client: Client,
@@ -111,7 +157,8 @@ sealed class RemoteMcpHttpAuth {
     }
 }
 
-private object OptionalMcpStreamGuard : okhttp3.Interceptor {
+/** Blocks optional standalone MCP GET stream only for Streamable HTTP probes (not SSE). */
+internal object StreamableHttpOptionalStreamGuard : okhttp3.Interceptor {
     override fun intercept(chain: okhttp3.Interceptor.Chain): Response {
         val request = chain.request()
         if (request.method != "GET") return chain.proceed(request)

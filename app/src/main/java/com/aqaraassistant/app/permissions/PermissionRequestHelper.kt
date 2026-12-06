@@ -49,6 +49,7 @@ object PermissionRequestHelper {
         } else {
             emptyArray()
         }
+        AppPermissionKind.ReadCalendar -> arrayOf(Manifest.permission.READ_CALENDAR)
         else -> emptyArray()
     }
 

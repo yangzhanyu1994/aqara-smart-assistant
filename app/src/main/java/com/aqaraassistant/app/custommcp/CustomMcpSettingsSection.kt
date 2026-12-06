@@ -49,10 +49,13 @@ internal fun CustomMcpSettingsBlock(
         }
         for (server in uiState.customMcpServers) {
             Spacer(Modifier.height(6.dp))
+            val statusSubtitle = buildString {
+                append(if (server.enabled) "已启用" else "已停用")
+                uiState.customMcpMessages[server.id]?.let { append(" · ").append(it.take(72)) }
+            }
             SettingRow(
                 server.displayName,
-                if (server.enabled) stringResource(R.string.settings_status_configured)
-                else stringResource(R.string.settings_status_not_configured),
+                statusSubtitle,
                 ready = server.enabled,
                 onClick = { onEditServer(server) },
             )

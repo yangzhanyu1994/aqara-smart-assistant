@@ -92,6 +92,9 @@ import com.aqaraassistant.app.home.action
 import com.aqaraassistant.app.home.opposite
 import com.aqaraassistant.app.home.reading
 import com.aqaraassistant.app.model.TextModelProfile
+import com.aqaraassistant.app.calendar.CalendarLlmTools
+import com.aqaraassistant.app.calendar.DeviceCalendarReader
+import com.aqaraassistant.app.time.LlmCurrentTime
 import com.aqaraassistant.app.aqaramcp.AqaraMcpChatRuntime
 import com.aqaraassistant.app.aqaramcp.AqaraMcpToolNaming
 import com.aqaraassistant.app.aqaramcp.LocalOperationLogTool
@@ -246,6 +249,7 @@ data class V3LocalHomeState(
     val customMcpBusyId: String? = null,
     val customMcpMessages: Map<String, String> = emptyMap(),
     val customMcpDiscovered: Map<String, List<com.aqaraassistant.app.custommcp.CustomMcpDiscoveredTool>> = emptyMap(),
+    val customMcpSecretConfigured: Set<String> = emptySet(),
     val updateBannerDismissed: Boolean = false,
     val updateFlow: AppUpdateFlowUiState = AppUpdateFlowUiState.Idle,
 ) {
@@ -269,6 +273,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private val localAutomationsMutable = MutableStateFlow(localAutomationStore.rules())
     internal val localAutomations = localAutomationsMutable.asStateFlow()
     private val operationLogStore = com.aqaraassistant.app.proactive.OperationLogStore(application)
+    private val deviceCalendarReader = DeviceCalendarReader(application)
     private val proactiveStateStore = com.aqaraassistant.app.proactive.ProactiveStateStore(application)
     private val proactiveCardsMutable = MutableStateFlow<List<com.aqaraassistant.app.proactive.ProactiveRecommendationCard>>(emptyList())
     internal val proactiveCards = proactiveCardsMutable.asStateFlow()
@@ -965,6 +970,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         val automations = aiAutomationsMutable.value.joinToString("、") { "「${it.name}@${it.timeHHmm}」" }
         val memorySummary = memoryGraph.promptSummary()
         return buildString {
+            append(LlmCurrentTime.systemPromptSnippet())
+            append(" ")
             append("你是用户的私人智能家居语音与对话助手，可以自由聊天交流，也可以控制 Aqara 设备、一句话创建场景与定时自动化，并持续记住用户的偏好知识图谱。")
             if (devicesSummary.isNotBlank()) append("当前家庭设备：$devicesSummary。")
             if (mcpScenes.isNotBlank()) append("Aqara 家庭场景：$mcpScenes。")
@@ -972,7 +979,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             if (automations.isNotBlank()) append("AI 定时自动化：$automations。")
             if (memorySummary.isNotBlank()) append("用户个人偏好知识图谱：$memorySummary。")
             append("支持口语化模糊理解：用户无需说出完整的设备或场景全称（例如说“客厅灯”、“床下那个灯带”、“H1”、“把灯调暖一点/暗一点/亮一点”），请根据上方设备列表主动推断最匹配的设备或房间直接调用工具，不要反问或拒绝；若说“暖一点→3000K，冷一点→5500K，暗一点→30%，亮一点→90%”。当用户说“设置XX模式/场景”时请调用 create_ai_scene；当用户说定时/闹钟/延迟任务时请调用 create_automation；当用户提到生活习惯或灯光偏好时请调用 save_memory_fact 记住。")
-            append("地理围栏、蓝牙/WiFi 到场、传感器与时间等手机端自动化请在本 App 内通过 propose_local_automation 或「记忆偏好/场景/自动化」手动创建与试跑，不要引导用户去 Aqara App 配置地理围栏。需要当前城市或区域时请调用 get_current_location。")
+            append("地理围栏、蓝牙/WiFi 到场、传感器与时间等手机端自动化请在本 App 内通过 propose_local_automation 或「记忆偏好/场景/自动化」手动创建与试跑，不要引导用户去 Aqara App 配置地理围栏。需要精确时间请调用 get_current_time；需要日程请调用 read_calendar_events（需日历权限）；需要当前城市或区域时请调用 get_current_location。")
             append("控灯时拿到真实核实结果后再告知用户，如未成功必须如实说明。")
         }
     }
@@ -987,6 +994,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     putJsonObject("properties") {}
                 },
             ),
+            LlmCurrentTime.toolDefinition(),
+            CalendarLlmTools.readEventsDefinition(),
+            CalendarLlmTools.listCalendarsDefinition(),
             LlmToolDefinition(
                 name = "create_ai_scene",
                 description = "一句话创建并保存 AI 自定义智能场景（如会客模式：客厅所有灯光色温4500K、亮度80），后续可在场景页一键执行或语音触发",
@@ -1208,6 +1218,26 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         return when (proposal.name) {
             "list_home_devices" -> buildHomeContextPrompt()
             "get_current_location" -> formatCurrentLocationForLlm(force = true)
+            LlmCurrentTime.TOOL_NAME -> LlmCurrentTime.executeTool()
+            CalendarLlmTools.LIST_CALENDARS_TOOL -> withContext(Dispatchers.IO) {
+                if (!deviceCalendarReader.hasReadPermission()) {
+                    return@withContext deviceCalendarReader.permissionDeniedMessage()
+                }
+                val items = deviceCalendarReader.listCalendars()
+                if (items.isEmpty()) "未找到可见的系统日历。"
+                else items.joinToString("\n") { CalendarLlmTools.formatCalendarLine(it) }
+            }
+            CalendarLlmTools.READ_EVENTS_TOOL -> withContext(Dispatchers.IO) {
+                if (!deviceCalendarReader.hasReadPermission()) {
+                    return@withContext deviceCalendarReader.permissionDeniedMessage()
+                }
+                val query = CalendarLlmTools.parseEventsQuery(args, java.time.ZoneId.systemDefault())
+                val events = deviceCalendarReader.queryEvents(query)
+                if (events.isEmpty()) "指定时间范围内没有匹配的日历日程。"
+                else events.joinToString("\n") {
+                    CalendarLlmTools.formatEventLine(it, java.time.ZoneId.systemDefault())
+                }
+            }
             "save_memory_fact" -> {
                 val s = (args["subject"] as? JsonPrimitive)?.content?.trim().orEmpty().ifBlank { "用户" }
                 val r = (args["relation"] as? JsonPrimitive)?.content?.trim().orEmpty().ifBlank { "偏好" }
@@ -2641,14 +2671,30 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun reloadCustomMcpServers() {
-        mutable.update { it.copy(customMcpServers = prefs.loadCustomMcpServers()) }
+        val servers = prefs.loadCustomMcpServers()
+        mutable.update { it.copy(customMcpServers = servers) }
+        viewModelScope.launch { refreshCustomMcpSecretFlags(servers) }
+    }
+
+    private suspend fun refreshCustomMcpSecretFlags(servers: List<com.aqaraassistant.app.custommcp.CustomMcpServerProfile>) {
+        val configured = withContext(Dispatchers.IO) {
+            servers.mapNotNull { profile ->
+                val stored = secrets.load(profile.secretStorageKey())
+                if (stored is ProviderSecretStore.ReadResult.Available) profile.id else null
+            }.toSet()
+        }
+        mutable.update { it.copy(customMcpSecretConfigured = configured) }
     }
 
     fun addCustomMcpExaPreset() {
         saveCustomMcpServer(com.aqaraassistant.app.custommcp.CustomMcpServerProfile.exaSearchPreset(), null)
     }
 
-    fun saveCustomMcpServer(profile: com.aqaraassistant.app.custommcp.CustomMcpServerProfile, secret: String?) {
+    fun saveCustomMcpServer(
+        profile: com.aqaraassistant.app.custommcp.CustomMcpServerProfile,
+        secret: String?,
+        clearSecret: Boolean = false,
+    ) {
         if (customMcpJob?.isActive == true) return
         customMcpJob = viewModelScope.launch {
             val normalized = com.aqaraassistant.app.custommcp.CustomMcpServerProfile.create(
@@ -2661,13 +2707,17 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 enabled = profile.enabled,
                 tools = profile.tools,
             ) ?: return@launch
+            if (clearSecret) {
+                withContext(Dispatchers.IO) { secrets.remove(normalized.secretStorageKey()) }
+            }
             val secretTrim = secret?.trim().orEmpty()
-            if (normalized.authType != com.aqaraassistant.app.custommcp.CustomMcpAuthType.NONE && secretTrim.isNotEmpty()) {
+            if (secretTrim.isNotEmpty()) {
                 withContext(Dispatchers.IO) { secrets.save(normalized.secretStorageKey(), secretTrim) }
             }
             val list = prefs.loadCustomMcpServers().filterNot { it.id == normalized.id } + normalized
             prefs.saveCustomMcpServers(list)
             reloadCustomMcpServers()
+            applyCustomMcpTest(normalized.id)
         }
     }
 
@@ -2699,42 +2749,46 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     fun testCustomMcpServer(id: String) {
         if (customMcpJob?.isActive == true) return
-        val profile = state.value.customMcpServers.firstOrNull { it.id == id } ?: return
+        customMcpJob = viewModelScope.launch { applyCustomMcpTest(id) }
+    }
+
+    private suspend fun applyCustomMcpTest(id: String) {
+        val profile = state.value.customMcpServers.firstOrNull { it.id == id }
+            ?: prefs.loadCustomMcpServers().firstOrNull { it.id == id }
+            ?: return
         mutable.update { it.copy(customMcpBusyId = id) }
-        customMcpJob = viewModelScope.launch {
-            try {
-                val result = com.aqaraassistant.app.custommcp.CustomMcpRuntime.testConnection(profile, secrets)
-                if (result.success) {
-                    val mergedTools = result.tools.associate { tool ->
-                        tool.name to (profile.tools[tool.name] ?: true)
-                    }
-                    val mcpTools = com.aqaraassistant.app.custommcp.CustomMcpRuntime.listToolSchemas(
-                        profile.copy(tools = mergedTools.mapValues { true }),
-                        secrets,
-                    )
-                    customMcpSchemaMap.putAll(
-                        com.aqaraassistant.app.custommcp.CustomMcpLlmBridge.mergeToolSchemasFromDiscovery(
-                            customMcpSchemaMap,
-                            profile,
-                            mcpTools,
-                        ),
-                    )
-                    updateCustomMcpProfile(id) { it.copy(tools = mergedTools) }
+        try {
+            val result = com.aqaraassistant.app.custommcp.CustomMcpRuntime.testConnection(profile, secrets)
+            if (result.success) {
+                val mergedTools = result.tools.associate { tool ->
+                    tool.name to (profile.tools[tool.name] ?: true)
                 }
-                mutable.update {
-                    it.copy(
-                        customMcpBusyId = null,
-                        customMcpMessages = it.customMcpMessages + (id to result.message),
-                        customMcpDiscovered = if (result.success) {
-                            it.customMcpDiscovered + (id to result.tools)
-                        } else {
-                            it.customMcpDiscovered
-                        },
-                    )
-                }
-            } finally {
-                mutable.update { state -> state.copy(customMcpBusyId = null) }
+                val mcpTools = com.aqaraassistant.app.custommcp.CustomMcpRuntime.listToolSchemas(
+                    profile.copy(tools = mergedTools.mapValues { true }),
+                    secrets,
+                )
+                customMcpSchemaMap.putAll(
+                    com.aqaraassistant.app.custommcp.CustomMcpLlmBridge.mergeToolSchemasFromDiscovery(
+                        customMcpSchemaMap,
+                        profile,
+                        mcpTools,
+                    ),
+                )
+                updateCustomMcpProfile(id) { it.copy(tools = mergedTools) }
             }
+            mutable.update {
+                it.copy(
+                    customMcpMessages = it.customMcpMessages + (id to result.message),
+                    customMcpDiscovered = if (result.success) {
+                        it.customMcpDiscovered + (id to result.tools)
+                    } else {
+                        it.customMcpDiscovered
+                    },
+                )
+            }
+            refreshCustomMcpSecretFlags(prefs.loadCustomMcpServers())
+        } finally {
+            mutable.update { state -> state.copy(customMcpBusyId = null) }
         }
     }
 
@@ -4031,6 +4085,7 @@ class MainActivity : ComponentActivity() {
                             customMcpBusyId = screen.customMcpBusyId,
                             customMcpMessages = screen.customMcpMessages,
                             customMcpDiscovered = screen.customMcpDiscovered,
+                            customMcpSecretConfigured = screen.customMcpSecretConfigured,
                             pendingUpdate = screen.pendingUpdate,
                         ),
                         onSelectDestination = navigate,

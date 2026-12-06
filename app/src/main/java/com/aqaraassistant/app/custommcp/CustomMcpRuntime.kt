@@ -37,8 +37,8 @@ object CustomMcpRuntime {
                 message = "已连接，发现 ${list.size} 个工具。",
                 tools = list,
             )
-        } catch (_: Exception) {
-            return CustomMcpTestResult(false, "连接或 tools/list 失败，请检查 URL、鉴权与网络。")
+        } catch (failure: Exception) {
+            return CustomMcpTestResult(false, CustomMcpConnectErrors.format(failure))
         } finally {
             runtime.unregister(profile.mcpServerId())
         }
@@ -89,7 +89,7 @@ object CustomMcpRuntime {
     }
 
     private fun buildRuntime(profile: CustomMcpServerProfile, auth: RemoteMcpHttpAuth): McpRuntime {
-        val factory = RemoteMcpSessionFactory(auth)
+        val factory = RemoteMcpSessionFactory(auth, profile.transport)
         val credentials = McpCredentialProvider { _ -> null }
         val authorization = McpAuthorization { id, _ ->
             id.serverId == profile.mcpServerId() && profile.tools[id.name] == true

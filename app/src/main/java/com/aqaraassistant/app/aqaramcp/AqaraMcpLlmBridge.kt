@@ -60,6 +60,9 @@ object LlmToolAggregate {
 object AqaraMcpLlmBridge {
     private val localToolNames = setOf(
         "get_current_location",
+        "get_current_time",
+        "read_calendar_events",
+        "list_calendars",
         "create_ai_scene",
         "propose_local_automation",
         "create_automation",
