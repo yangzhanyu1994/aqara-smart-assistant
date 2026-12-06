@@ -315,6 +315,8 @@
     <string name="settings_page_about">About &amp; updates</string>
     <string name="settings_group_assistant">Assistant</string>
     <string name="settings_group_home">Home &amp; connections</string>
+    <string name="settings_open_automation_hub">Scenes and automations</string>
+    <string name="settings_open_automation_hub_summary">Manage scenes, phone and sensor automations</string>
     <string name="settings_group_system">System &amp; security</string>
     <string name="settings_back">Back to Me</string>
     <string name="settings_no_work_model">No active model</string>

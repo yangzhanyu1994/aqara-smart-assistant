@@ -3941,7 +3941,10 @@ class MainActivity : ComponentActivity() {
                     model.dismissAutomationEditor()
                 }
                 BackHandler(enabled = automationEditorDraft == null && (openedScenes || openedDevice != null || destination != V3Destination.Home)) {
-                    if (voiceCallMode && destination == V3Destination.Assistant) {
+                    if (openedScenes && destination == V3Destination.Profile) {
+                        model.closeSceneShape()
+                        openedScenes = false
+                    } else if (voiceCallMode && destination == V3Destination.Assistant) {
                         model.exitVoiceCall()
                     } else {
                         navigate(V3Destination.Home)
@@ -3997,6 +4000,11 @@ class MainActivity : ComponentActivity() {
                         onEditLocalAutomation = model::editLocalAutomation,
                     )
                     destination == V3Destination.Profile -> V3SettingsScreen(
+                        onOpenAutomationHub = {
+                            model.clearLight()
+                            openedDevice = null
+                            openedScenes = true
+                        },
                         uiState = V3SettingsUiState(
                             homeLabel = screen.home.home?.name,
                             aqara = screen.aqara,

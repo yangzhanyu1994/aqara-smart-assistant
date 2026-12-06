@@ -201,6 +201,7 @@ fun V3SettingsScreen(
     onToggleCustomMcpServer: (String, Boolean) -> Unit = { _, _ -> },
     onToggleCustomMcpTool: (String, String, Boolean) -> Unit = { _, _, _ -> },
     onAddCustomMcpExaPreset: () -> Unit = {},
+    onOpenAutomationHub: (() -> Unit)? = null,
 ) {
     val palette = LocalV3Glass.current
     var selectedTab by rememberSaveable(initialOpenHomeConnection) {
@@ -367,6 +368,13 @@ fun V3SettingsScreen(
                                 Column(Modifier.fillMaxWidth().settingsGlass(18.dp)) {
                                     for ((page, summary) in entries) {
                                         SettingsOverviewRow(stringResource(page.title), summary) { selectedTab = page }
+                                    }
+                                    if (heading == R.string.settings_group_home && onOpenAutomationHub != null) {
+                                        SettingsOverviewRow(
+                                            stringResource(R.string.settings_open_automation_hub),
+                                            stringResource(R.string.settings_open_automation_hub_summary),
+                                            onOpenAutomationHub,
+                                        )
                                     }
                                 }
                             }

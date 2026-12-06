@@ -160,6 +160,19 @@ def check_settings_destinations():
     shell("input", "swipe", "200", "200", "200", "700", "350")
 
 
+def check_settings_automation_shortcut():
+    label = "场景与自动化"
+    for system_back in (False, True):
+        tap_label(reveal_label(label), label)
+        hub = wait_for("记忆偏好/场景/自动化", exact=True)
+        if system_back:
+            shell("input", "keyevent", "4")
+        else:
+            tap_label(hub, "‹  返回")
+        reveal_label(label)
+    print("Verified Settings opens the real scene and automation hub and returns to Settings.", flush=True)
+
+
 def expand_section(title, content):
     pane = wait_for(title, exact=True)
     if not matching(pane, content, exact=True):
@@ -489,6 +502,7 @@ def main():
         tap_label(wait_for("未连接家庭", exact=True), "我的")
         if options.check_settings:
             check_settings_destinations()
+            check_settings_automation_shortcut()
             check_credential_editor()
             check_empty_execution_history()
             check_custom_model_editor()

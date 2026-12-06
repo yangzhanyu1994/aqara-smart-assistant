@@ -315,6 +315,8 @@
     <string name="settings_page_about">关于与更新</string>
     <string name="settings_group_assistant">智能助手</string>
     <string name="settings_group_home">家庭与连接</string>
+    <string name="settings_open_automation_hub">场景与自动化</string>
+    <string name="settings_open_automation_hub_summary">管理场景及手机、传感器自动化</string>
     <string name="settings_group_system">系统与安全</string>
     <string name="settings_back">返回我的</string>
     <string name="settings_no_work_model">未选择工作模型</string>
