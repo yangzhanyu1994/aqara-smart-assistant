@@ -325,11 +325,9 @@ def open_custom_mcp_section():
             tap_label(pane, "家庭 MCP", exact=True)
         else:
             tap_label(pane, "家庭连接 · MCP", exact=False)
-        time.sleep(0.7)
-        pane = wait_for("Aqara MCP")
+        time.sleep(0.8)
+        pane = scroll_to_label("自定义 MCP 服务")
         if not matching(pane, "添加 MCP 服务", exact=True):
-            scroll_to_label("自定义 MCP 服务")
-            pane = wait_for("自定义 MCP 服务")
             tap_label(pane, "自定义 MCP 服务", exact=False)
             time.sleep(0.6)
     for attempt in range(10):
