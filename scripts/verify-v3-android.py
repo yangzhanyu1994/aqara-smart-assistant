@@ -355,14 +355,57 @@ def check_custom_mcp_single_card():
     print("Verified custom MCP editor save renders a single server card.")
 
 
-def check_voice_call_screen():
-    shell("input", "keyevent", "4")
+def navigate_to_profile():
     home = wait_for("未连接家庭", exact=True)
-    home = reveal_home_label("和家聊聊")
-    tap_label(home, "和家聊聊")
-    screen = wait_for("语音通话", exact=True)
+    tap_label(home, "我的", exact=True)
+    return wait_for("AI 模型与 API")
+
+
+def navigate_to_home():
+    root = snapshot()
+    if matching(root, "未连接家庭", exact=True):
+        return root
+    tap_label(root, "家", exact=True)
+    return wait_for("未连接家庭", exact=True)
+
+
+def check_voice_call_screen():
+    navigate_to_home()
+    shell("input", "tap", "195", "775")
+    time.sleep(1)
+    wait_for("语音通话", exact=True)
     Path(os.environ["RUNNER_TEMP"], "aqara-v107-voice-call-screen.png").write_bytes(capture_png((390, 860)))
     print("Captured voice call surface screenshot.")
+
+
+def check_hold_to_talk_listening():
+    shell("pm", "grant", PACKAGE, "android.permission.RECORD_AUDIO")
+    navigate_to_home()
+    shell("input", "swipe", "195", "775", "195", "775", "1500")
+    time.sleep(2)
+    during = snapshot()
+    shell("input", "tap", "195", "600")
+    if not (
+        matching(during, "正在听")
+        or matching(during, "正在聆听")
+        or matching(during, "配置模型")
+        or matching(during, "配置豆包")
+    ):
+        raise SystemExit("Long press on the home voice bar did not enter hold-to-talk UI.")
+    print("Verified press-and-hold on the home voice bar enters listening or credential hint.")
+
+
+def run_v107_emulator_smoke():
+    """Minimal emulator gate for v1.0.7: MCP card, voice call UI, hold-to-talk. Skips legacy home-hub scroll checks."""
+    wait_for("未连接家庭", exact=True)
+    navigate_to_profile()
+    check_custom_mcp_single_card()
+    check_voice_call_screen()
+    check_hold_to_talk_listening()
+    pid = shell("pidof", PACKAGE)
+    if not pid.isdigit() or b"FATAL EXCEPTION" in adb("logcat", "--pid=" + pid, "-d", "-v", "brief"):
+        raise SystemExit("The app crashed during v1.0.7 emulator smoke.")
+    print("Verified v1.0.7 emulator smoke (MCP, voice call, hold-to-talk).")
 
 
 def verify_unconfigured_voice():
@@ -395,9 +438,17 @@ def main():
     parser.add_argument("--import-skill-fixture", action="store_true")
     parser.add_argument("--check-custom-mcp-ui", action="store_true")
     parser.add_argument("--check-voice-call-screen", action="store_true")
+    parser.add_argument(
+        "--v107-emulator-smoke",
+        action="store_true",
+        help="v1.0.7 minimal emulator: MCP UI, voice call screen, hold-to-talk (skips home-hub scene scroll).",
+    )
     options = parser.parse_args()
     if shell("getprop", "ro.kernel.qemu") != "1":
         raise SystemExit("This check must run on the isolated Android emulator.")
+    if options.v107_emulator_smoke:
+        run_v107_emulator_smoke()
+        return
     if options.cold_start_only:
         path = Path(os.environ["RUNNER_TEMP"], "aqara-v3-empty-home.png")
         try:
