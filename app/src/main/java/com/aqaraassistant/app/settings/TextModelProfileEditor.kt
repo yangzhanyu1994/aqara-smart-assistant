@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.aqaraassistant.app.R
+import com.aqaraassistant.app.model.TextModelBuiltinProfiles
 import com.aqaraassistant.app.model.TextModelProfile
 import com.aqaraassistant.app.model.TextModelProtocol
 import java.util.UUID
@@ -35,6 +36,7 @@ internal fun TextModelProfileEditorDialog(
 ) {
     if (request == null) return
     val existing = request.existing
+    val builtinDeepSeek = existing?.id == TextModelBuiltinProfiles.DEEPSEEK_ID
     var name by remember(existing) { mutableStateOf(existing?.name.orEmpty()) }
     var protocol by remember(existing) { mutableStateOf(existing?.protocol ?: TextModelProtocol.OPENAI_COMPATIBLE) }
     var endpoint by remember(existing) {
@@ -65,15 +67,17 @@ internal fun TextModelProfileEditorDialog(
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                 )
-                Text(stringResource(R.string.section_custom_models))
-                TextButton(onClick = { protocol = TextModelProtocol.OPENAI_COMPATIBLE }) {
-                    Text(stringResource(R.string.protocol_openai))
-                }
-                TextButton(onClick = { protocol = TextModelProtocol.ANTHROPIC }) {
-                    Text(stringResource(R.string.protocol_anthropic))
-                }
-                TextButton(onClick = { protocol = TextModelProtocol.GEMINI_NATIVE }) {
-                    Text(stringResource(R.string.protocol_gemini))
+                if (!builtinDeepSeek) {
+                    Text(stringResource(R.string.section_custom_models))
+                    TextButton(onClick = { protocol = TextModelProtocol.OPENAI_COMPATIBLE }) {
+                        Text(stringResource(R.string.protocol_openai))
+                    }
+                    TextButton(onClick = { protocol = TextModelProtocol.ANTHROPIC }) {
+                        Text(stringResource(R.string.protocol_anthropic))
+                    }
+                    TextButton(onClick = { protocol = TextModelProtocol.GEMINI_NATIVE }) {
+                        Text(stringResource(R.string.protocol_gemini))
+                    }
                 }
                 if (protocol != TextModelProtocol.GEMINI_NATIVE) {
                     OutlinedTextField(
@@ -103,7 +107,8 @@ internal fun TextModelProfileEditorDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = name.isNotBlank() && model.isNotBlank() && apiKey.isNotBlank(),
+                enabled = name.isNotBlank() && model.isNotBlank() &&
+                    (apiKey.isNotBlank() || existing != null),
                 onClick = {
                     val id = existing?.id ?: "p${UUID.randomUUID().toString().replace("-", "").take(12)}"
                     val profile = TextModelProfile.create(id, name.trim(), protocol, model.trim(), endpoint.trim())

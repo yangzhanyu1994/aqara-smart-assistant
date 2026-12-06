@@ -182,7 +182,20 @@ class VoiceHostTest {
     }
 
     @Test
-    fun emptySynthesisCannotReportPlaybackSuccess() = runTest {
+    fun synthesisFailureAfterReplyStillCompletesTurn() = runTest {
+        val host = VoiceHost(
+            this, recognized, VoiceResolver { VoiceResolution.Reply("你好。") },
+            DeviceExecutor { error("must not execute") },
+            StreamingTts { throw DoubaoTtsException(DoubaoTtsFailure.TRANSPORT) },
+            Output(),
+        )
+        host.start(emptyFlow())
+        runCurrent()
+        assertEquals(VoiceState.Completed(1, null), host.state.value)
+    }
+
+    @Test
+    fun emptySynthesisStillCompletesAfterReplyText() = runTest {
         val host = VoiceHost(
             this, recognized, VoiceResolver { VoiceResolution.Reply("你好。") },
             DeviceExecutor { error("ordinary conversation must not execute a tool") },
@@ -190,9 +203,7 @@ class VoiceHostTest {
         )
         host.start(emptyFlow())
         runCurrent()
-        val failed = assertIs<VoiceState.Failed>(host.state.value)
-        assertEquals(VoiceState.Phase.PLAYBACK, failed.phase)
-        assertEquals(DoubaoTtsFailure.PROTOCOL, failed.synthesisFailure)
+        assertEquals(VoiceState.Completed(1, null), host.state.value)
     }
 
     @Test

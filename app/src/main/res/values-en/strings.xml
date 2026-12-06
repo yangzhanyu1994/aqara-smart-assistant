@@ -304,4 +304,5 @@
     <string name="perm_exact_alarm">Exact alarms</string>
     <string name="perm_battery_opt">Battery optimization exemption</string>
     <string name="perm_autostart">Manufacturer autostart (manual)</string>
+    <string name="perm_read_calendar">Read calendar</string>
 </resources>

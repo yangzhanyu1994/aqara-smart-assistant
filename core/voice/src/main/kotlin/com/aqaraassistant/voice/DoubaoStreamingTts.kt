@@ -150,14 +150,7 @@ private class NonReplayableJson(private val payload: ByteArray) : RequestBody() 
 private const val MAX_EVENT_CHARS = 512 * 1024
 
 private class OkHttpDoubaoSseTransport : DoubaoSseTransport {
-    private val client = OkHttpClient.Builder()
-        .retryOnConnectionFailure(false)
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
-        .writeTimeout(8, TimeUnit.SECONDS)
-        .build()
+    private val client = DoubaoVoiceHttpClient.sseClient()
 
     override suspend fun post(
         request: Request,

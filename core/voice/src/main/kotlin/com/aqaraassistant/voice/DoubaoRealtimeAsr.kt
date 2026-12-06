@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -39,6 +40,7 @@ class DoubaoRealtimeAsr internal constructor(
     private val keys: DoubaoAsrApiKeyProvider,
     private val transport: DoubaoAsrTransport,
     private val timeoutMs: Long,
+    private val retryPolicy: VoiceTransportRetryPolicy = VoiceTransportRetryPolicy.DEFAULT,
 ) : StreamingStt {
     init { require(timeoutMs > 0) }
 
@@ -75,13 +77,7 @@ class DoubaoRealtimeAsr internal constructor(
             failAsr(DoubaoAsrFailure.MISSING_KEY)
         }
         val completed = withTimeoutOrNull(timeoutMs) {
-            val session = try {
-                transport.connect(key)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                failAsr(DoubaoAsrFailure.TRANSPORT)
-            }
+            val session = connectWithRetry(key)
             try {
                 session.ready()
                 session.write(DoubaoAsrWire.configuration())
@@ -142,6 +138,27 @@ class DoubaoRealtimeAsr internal constructor(
         if (completed != true) failAsr(DoubaoAsrFailure.TIMEOUT)
     }
 
+    private suspend fun connectWithRetry(key: String): DoubaoAsrSession {
+        var attempt = 0
+        while (true) {
+            try {
+                return transport.connect(key)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: DoubaoAsrException) {
+                if (!retryPolicy.shouldRetryAsr(e.reason, attempt)) throw e
+                delay(retryPolicy.backoffMs(attempt))
+                attempt++
+            } catch (_: Exception) {
+                if (!retryPolicy.shouldRetryAsr(DoubaoAsrFailure.TRANSPORT, attempt)) {
+                    failAsr(DoubaoAsrFailure.TRANSPORT)
+                }
+                delay(retryPolicy.backoffMs(attempt))
+                attempt++
+            }
+        }
+    }
+
     private fun decodeAsr(packet: ByteArray): DoubaoAsrEvent = when (
         val event = try {
             DoubaoAsrWire.response(packet)
@@ -168,13 +185,7 @@ internal fun interface DoubaoAsrTransport {
 }
 
 private class OfficialAsrTransport : DoubaoAsrTransport {
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .pingInterval(15, TimeUnit.SECONDS)
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .retryOnConnectionFailure(false)
-        .build()
+    private val client = DoubaoVoiceHttpClient.instance
 
     override fun connect(key: String): DoubaoAsrSession {
         val request = Request.Builder()
@@ -187,6 +198,22 @@ private class OfficialAsrTransport : DoubaoAsrTransport {
         val received = Channel<ByteArray>(capacity = 32)
         val socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                val code = response.code
+                if (code == 401 || code == 403) {
+                    opened.completeExceptionally(DoubaoAsrException(DoubaoAsrFailure.MISSING_KEY))
+                    webSocket.cancel()
+                    return
+                }
+                if (code == 429 || code in 500..599) {
+                    opened.completeExceptionally(DoubaoAsrException(DoubaoAsrFailure.SERVICE))
+                    webSocket.cancel()
+                    return
+                }
+                if (code !in 200..299) {
+                    opened.completeExceptionally(DoubaoAsrException(DoubaoAsrFailure.TRANSPORT))
+                    webSocket.cancel()
+                    return
+                }
                 opened.complete(Unit)
             }
 

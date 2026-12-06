@@ -6,6 +6,7 @@ object ProactiveCopyTemplates {
         val actionLine = when (pattern.kind) {
             ProactiveOperationKind.DEVICE_CONTROL -> pattern.deviceAction?.summary() ?: "调整设备"
             ProactiveOperationKind.RUN_SCENE -> "执行场景「${pattern.sceneName.orEmpty()}」"
+            ProactiveOperationKind.VOICE_DIAGNOSTIC -> "语音通话诊断"
         }
         val whenLine = when (trigger) {
             ProactiveTriggerKind.HABIT_TIME ->

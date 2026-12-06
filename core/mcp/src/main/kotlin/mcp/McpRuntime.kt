@@ -43,10 +43,18 @@ fun interface McpSessionFactory {
 interface McpSession {
     suspend fun listTools(cursor: String?): McpToolPage
     suspend fun callTool(name: String, arguments: JsonObject): McpToolReply
+    suspend fun listResources(cursor: String?): McpResourcePage = McpResourcePage(emptyList(), null)
+    suspend fun readResource(uri: String): McpResourceReply? = null
+    suspend fun listPrompts(cursor: String?): McpPromptPage = McpPromptPage(emptyList(), null)
     suspend fun close()
 }
 
 data class McpTool(val name: String, val description: String, val inputSchema: JsonObject)
+data class McpResource(val uri: String, val name: String, val description: String, val mimeType: String?)
+data class McpResourcePage(val resources: List<McpResource>, val nextCursor: String? = null)
+data class McpResourceReply(val uri: String, val text: String)
+data class McpPrompt(val name: String, val description: String)
+data class McpPromptPage(val prompts: List<McpPrompt>, val nextCursor: String? = null)
 data class McpToolPage(val tools: List<McpTool>, val nextCursor: String? = null)
 data class McpToolReply(val content: JsonElement, val isError: Boolean = false)
 

@@ -11,6 +11,8 @@ import java.util.UUID
 
 @Serializable
 enum class CustomMcpTransport {
+    /** Try Streamable HTTP first, then SSE. */
+    AUTO,
     STREAMABLE_HTTP,
     SSE,
 }

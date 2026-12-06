@@ -73,6 +73,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import com.aqaraassistant.app.R
 import com.aqaraassistant.app.security.AqaraCredentialPaste
+import com.aqaraassistant.app.model.TextModelBuiltinProfiles
 import com.aqaraassistant.app.model.TextModelProfile
 import com.aqaraassistant.app.model.TextModelProtocol
 import com.aqaraassistant.app.permissions.AppPermissionKind
@@ -134,6 +135,7 @@ data class V3SettingsUiState(
     val customMcpBusyId: String? = null,
     val customMcpMessages: Map<String, String> = emptyMap(),
     val customMcpDiscovered: Map<String, List<com.aqaraassistant.app.custommcp.CustomMcpDiscoveredTool>> = emptyMap(),
+    val customMcpSecretConfigured: Set<String> = emptySet(),
     val pendingUpdate: com.aqaraassistant.app.update.AppUpdateManifest? = null,
 )
 
@@ -166,6 +168,7 @@ fun V3SettingsScreen(
     onRemoveAqara: () -> Unit,
     onSaveTextModelProfile: (TextModelProfile, apiKey: String) -> Unit,
     onRemoveTextModelProfile: (String) -> Unit,
+    onClearTextModelApiKey: (String) -> Unit = {},
     onSetActiveTextModel: (String) -> Unit,
     onTestTextModel: (String) -> Unit,
     onCheckForUpdate: () -> Unit,
@@ -199,7 +202,8 @@ fun V3SettingsScreen(
     onTestVoicePlayback: (() -> Unit)? = null,
     initialOpenHomeConnection: Boolean = false,
     permissionRefreshSeed: Int = 0,
-    onSaveCustomMcpServer: (com.aqaraassistant.app.custommcp.CustomMcpServerProfile, String?) -> Unit = { _, _ -> },
+    onSaveCustomMcpServer: (com.aqaraassistant.app.custommcp.CustomMcpServerProfile, String?, Boolean) -> Unit =
+        { _, _, _ -> },
     onRemoveCustomMcpServer: (String) -> Unit = {},
     onTestCustomMcpServer: (String) -> Unit = {},
     onToggleCustomMcpServer: (String, Boolean) -> Unit = { _, _ -> },
@@ -287,6 +291,10 @@ fun V3SettingsScreen(
     var customMcpEditorOpen by remember { mutableStateOf(false) }
     var customMcpEditor by remember {
         mutableStateOf<com.aqaraassistant.app.custommcp.CustomMcpServerProfile?>(null)
+    }
+    androidx.compose.runtime.LaunchedEffect(uiState.customMcpServers, customMcpEditor?.id) {
+        val id = customMcpEditor?.id ?: return@LaunchedEffect
+        uiState.customMcpServers.firstOrNull { it.id == id }?.let { customMcpEditor = it }
     }
     val allReady = missingItems.isEmpty()
 
@@ -396,29 +404,57 @@ fun V3SettingsScreen(
                                     }
                                 }
                                 for (profile in uiState.textModelProfiles) {
-                                    val ready = uiState.textModelStatusById[profile.id] in UsableStatuses
+                                    val status = uiState.textModelStatusById[profile.id]
+                                        ?: V3CredentialStatus.NotConfigured
+                                    val ready = status in UsableStatuses
+                                    val builtin = TextModelBuiltinProfiles.isBuiltinProfileId(profile.id)
+                                    val subtitle = buildString {
+                                        append(
+                                            when (profile.protocol) {
+                                                TextModelProtocol.OPENAI_COMPATIBLE -> stringResource(R.string.protocol_openai)
+                                                TextModelProtocol.ANTHROPIC -> stringResource(R.string.protocol_anthropic)
+                                                TextModelProtocol.GEMINI_NATIVE -> stringResource(R.string.protocol_gemini)
+                                            },
+                                        )
+                                        append(" · ")
+                                        append(
+                                            when {
+                                                builtin && status == V3CredentialStatus.NotConfigured -> "未填写 API Key"
+                                                status == V3CredentialStatus.NotConfigured -> status.label
+                                                status == V3CredentialStatus.SavedLocally -> "已配置"
+                                                else -> status.label
+                                            },
+                                        )
+                                        if (builtin) append(" · 内置")
+                                    }
                                     SettingRow(
                                         profile.name,
-                                        when (profile.protocol) {
-                                            TextModelProtocol.OPENAI_COMPATIBLE -> stringResource(R.string.protocol_openai)
-                                            TextModelProtocol.ANTHROPIC -> stringResource(R.string.protocol_anthropic)
-                                            TextModelProtocol.GEMINI_NATIVE -> stringResource(R.string.protocol_gemini)
-                                        },
+                                        subtitle,
                                         ready = ready,
                                         onClick = { textModelEditor = TextModelEditorRequest(profile) },
                                     )
-                                    if (ready) {
+                                    if (uiState.activeTextModelId != profile.id) {
                                         SettingAction(
                                             stringResource(R.string.custom_models_set_active),
                                             "",
-                                            { onSetActiveTextModel(profile.id) }
-                                                .takeIf { uiState.activeTextModelId != profile.id },
+                                            { onSetActiveTextModel(profile.id) },
                                         )
+                                    }
+                                    if (ready) {
                                         SettingAction(
                                             stringResource(R.string.custom_models_test),
                                             "",
                                             { onTestTextModel(profile.id) },
                                         )
+                                    }
+                                    if (status != V3CredentialStatus.NotConfigured) {
+                                        SettingAction(
+                                            "清除 API Key",
+                                            "",
+                                            { onClearTextModelApiKey(profile.id) },
+                                        )
+                                    }
+                                    if (!builtin && ready) {
                                         SettingAction(
                                             stringResource(R.string.action_remove),
                                             "",
@@ -511,6 +547,7 @@ fun V3SettingsScreen(
                                         AppPermissionKind.BackgroundLocation -> stringResource(R.string.perm_background_location)
                                         AppPermissionKind.ExactAlarm -> stringResource(R.string.perm_exact_alarm)
                                         AppPermissionKind.BatteryOptimization -> stringResource(R.string.perm_battery_opt)
+                                        AppPermissionKind.ReadCalendar -> stringResource(R.string.perm_read_calendar)
                                         AppPermissionKind.AutostartGuide -> stringResource(R.string.perm_autostart)
                                     }
                                     SettingRow(
@@ -824,18 +861,29 @@ fun V3SettingsScreen(
     )
 
     if (customMcpEditorOpen) {
+        val editingId = customMcpEditor?.id
         com.aqaraassistant.app.custommcp.CustomMcpEditorDialog(
             initial = customMcpEditor,
+            editingHasStoredSecret = editingId != null && editingId in uiState.customMcpSecretConfigured,
+            busy = editingId != null && uiState.customMcpBusyId == editingId,
+            testMessage = editingId?.let { uiState.customMcpMessages[it] },
+            discoveredTools = editingId?.let { uiState.customMcpDiscovered[it] }.orEmpty(),
+            toolEnables = customMcpEditor?.tools.orEmpty(),
+            onToggleDiscoveredTool = { tool, enabled ->
+                editingId?.let { onToggleCustomMcpTool(it, tool, enabled) }
+                customMcpEditor = customMcpEditor?.copy(
+                    tools = customMcpEditor?.tools.orEmpty() + (tool to enabled),
+                )
+            },
             onDismiss = {
                 customMcpEditorOpen = false
                 customMcpEditor = null
             },
-            onSave = { profile, secret ->
-                customMcpEditorOpen = false
-                customMcpEditor = null
-                onSaveCustomMcpServer(profile, secret)
+            onSave = { profile, secret, clearSecret ->
+                customMcpEditor = profile
+                onSaveCustomMcpServer(profile, secret, clearSecret)
             },
-            onRemove = customMcpEditor?.id?.let { id ->
+            onRemove = editingId?.let { id ->
                 {
                     customMcpEditorOpen = false
                     customMcpEditor = null

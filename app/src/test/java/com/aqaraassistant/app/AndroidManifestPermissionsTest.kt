@@ -35,6 +35,7 @@ class AndroidManifestPermissionsTest {
             "android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE",
             "android.permission.FOREGROUND_SERVICE_LOCATION",
             "android.permission.RECEIVE_BOOT_COMPLETED",
+            "android.permission.READ_CALENDAR",
         )
         val missing = required.filterNot { xml.contains(it) }
         assertTrue("Missing manifest permissions: $missing", missing.isEmpty())

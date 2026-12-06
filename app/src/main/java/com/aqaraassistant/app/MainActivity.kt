@@ -92,7 +92,15 @@ import com.aqaraassistant.app.home.action
 import com.aqaraassistant.app.home.opposite
 import com.aqaraassistant.app.home.reading
 import com.aqaraassistant.app.model.TextModelProfile
-import com.aqaraassistant.app.model.migrateLegacyCredentials
+import com.aqaraassistant.app.calendar.CalendarLlmTools
+import com.aqaraassistant.app.calendar.DeviceCalendarReader
+import com.aqaraassistant.app.time.LlmCurrentTime
+import com.aqaraassistant.app.aqaramcp.AqaraMcpChatRuntime
+import com.aqaraassistant.app.aqaramcp.AqaraMcpToolNaming
+import com.aqaraassistant.app.aqaramcp.LocalOperationLogTool
+import com.aqaraassistant.app.aqaramcp.LlmToolAggregate
+import com.aqaraassistant.app.model.TextModelBuiltinProfiles
+import com.aqaraassistant.app.model.hydrateTextModelProfiles
 import com.aqaraassistant.app.model.openTextModelGateway
 import com.aqaraassistant.app.model.textModelSupportsTools
 import com.aqaraassistant.app.location.HomeLocationChip
@@ -153,14 +161,19 @@ import com.aqaraassistant.voice.DeviceExecutor
 import com.aqaraassistant.voice.DeviceOutcome
 import com.aqaraassistant.voice.DoubaoRealtimeAsr
 import com.aqaraassistant.voice.DoubaoStreamingTts
+import com.aqaraassistant.voice.RetryingStreamingTts
+import com.aqaraassistant.voice.VoiceResolutionException
+import com.aqaraassistant.voice.VoiceResolutionFailure
 import com.aqaraassistant.voice.StreamingTts
 import com.aqaraassistant.voice.Transcript
 import com.aqaraassistant.voice.VoiceHost
 import com.aqaraassistant.voice.VoiceResolution
 import com.aqaraassistant.voice.VoiceResolver
 import com.aqaraassistant.voice.VoiceState
+import com.aqaraassistant.app.voice.VoiceDiagnosticLogger
 import com.aqaraassistant.app.voice.VoiceDismissMatcher
 import com.aqaraassistant.app.voice.VoiceSpeechActivity
+import com.aqaraassistant.app.voice.voiceCallPresentation
 import com.aqaraassistant.app.proactive.toCard
 import com.aqaraassistant.app.proactive.runtime.ProactiveRuntimeHooks
 import host.LocalExecutionAttempt
@@ -241,6 +254,7 @@ data class V3LocalHomeState(
     val customMcpBusyId: String? = null,
     val customMcpMessages: Map<String, String> = emptyMap(),
     val customMcpDiscovered: Map<String, List<com.aqaraassistant.app.custommcp.CustomMcpDiscoveredTool>> = emptyMap(),
+    val customMcpSecretConfigured: Set<String> = emptySet(),
     val updateBannerDismissed: Boolean = false,
     val updateFlow: AppUpdateFlowUiState = AppUpdateFlowUiState.Idle,
 ) {
@@ -264,6 +278,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private val localAutomationsMutable = MutableStateFlow(localAutomationStore.rules())
     internal val localAutomations = localAutomationsMutable.asStateFlow()
     private val operationLogStore = com.aqaraassistant.app.proactive.OperationLogStore(application)
+    private val deviceCalendarReader = DeviceCalendarReader(application)
     private val proactiveStateStore = com.aqaraassistant.app.proactive.ProactiveStateStore(application)
     private val proactiveCardsMutable = MutableStateFlow<List<com.aqaraassistant.app.proactive.ProactiveRecommendationCard>>(emptyList())
     internal val proactiveCards = proactiveCardsMutable.asStateFlow()
@@ -372,15 +387,18 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     @Volatile private var foreground = false
     private val azMicrophone = AndroidPcmMicrophone(application) { foreground }
     private val azPlayback = AndroidPcmPlayback()
+    private val realtimeAsr = DoubaoRealtimeAsr { localSpeechKey(VOICE_STT) }
     private val dynamicTts = StreamingTts { text ->
-        DoubaoStreamingTts(
-            endpoint = DoubaoStreamingTts.OFFICIAL_ENDPOINT,
-            speaker = state.value.voicePrefs.speakerId,
-        ) { localSpeechKey(VOICE_TTS) }.synthesize(text)
+        RetryingStreamingTts(
+            DoubaoStreamingTts(
+                endpoint = DoubaoStreamingTts.OFFICIAL_ENDPOINT,
+                speaker = state.value.voicePrefs.speakerId,
+            ) { localSpeechKey(VOICE_TTS) },
+        ).synthesize(text)
     }
     private val azVoice = VoiceHost(
         scope = viewModelScope,
-        stt = DoubaoRealtimeAsr { localSpeechKey(VOICE_STT) },
+        stt = realtimeAsr,
         tts = dynamicTts,
         resolver = VoiceResolver { heard -> resolveVoiceTurn(heard) },
         executor = DeviceExecutor { DeviceOutcome.REJECTED },
@@ -400,6 +418,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private var lightJob: Job? = null
     private var writeJob: Job? = null
     private val customMcpSchemaMap = mutableMapOf<String, kotlinx.serialization.json.JsonObject>()
+    private val aqaraMcpChatRuntime = AqaraMcpChatRuntime()
     private var customMcpJob: Job? = null
 
     private data class DeviceBinding(
@@ -893,6 +912,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onCleared() {
+        kotlinx.coroutines.runBlocking { aqaraMcpChatRuntime.shutdown() }
         stopHomeVoiceBar()
         azVoice.interrupt()
         azPlayback.close()
@@ -958,6 +978,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         val automations = aiAutomationsMutable.value.joinToString("、") { "「${it.name}@${it.timeHHmm}」" }
         val memorySummary = memoryGraph.promptSummary()
         return buildString {
+            append(LlmCurrentTime.systemPromptSnippet())
+            append(" ")
             append("你是用户的私人智能家居语音与对话助手，可以自由聊天交流，也可以控制 Aqara 设备、一句话创建场景与定时自动化，并持续记住用户的偏好知识图谱。")
             if (devicesSummary.isNotBlank()) append("当前家庭设备：$devicesSummary。")
             if (mcpScenes.isNotBlank()) append("Aqara 家庭场景：$mcpScenes。")
@@ -965,7 +987,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             if (automations.isNotBlank()) append("AI 定时自动化：$automations。")
             if (memorySummary.isNotBlank()) append("用户个人偏好知识图谱：$memorySummary。")
             append("支持口语化模糊理解：用户无需说出完整的设备或场景全称（例如说“客厅灯”、“床下那个灯带”、“H1”、“把灯调暖一点/暗一点/亮一点”），请根据上方设备列表主动推断最匹配的设备或房间直接调用工具，不要反问或拒绝；若说“暖一点→3000K，冷一点→5500K，暗一点→30%，亮一点→90%”。当用户说“设置XX模式/场景”时请调用 create_ai_scene；当用户说定时/闹钟/延迟任务时请调用 create_automation；当用户提到生活习惯或灯光偏好时请调用 save_memory_fact 记住。")
-            append("地理围栏、蓝牙/WiFi 到场、传感器与时间等手机端自动化请在本 App 内通过 propose_local_automation 或「记忆偏好/场景/自动化」手动创建与试跑，不要引导用户去 Aqara App 配置地理围栏。需要当前城市或区域时请调用 get_current_location。")
+            append("地理围栏、蓝牙/WiFi 到场、传感器与时间等手机端自动化请在本 App 内通过 propose_local_automation 或「记忆偏好/场景/自动化」手动创建与试跑，不要引导用户去 Aqara App 配置地理围栏。需要精确时间请调用 get_current_time；需要日程请调用 read_calendar_events（需日历权限）；需要当前城市或区域时请调用 get_current_location。")
             append("控灯时拿到真实核实结果后再告知用户，如未成功必须如实说明。")
         }
     }
@@ -980,6 +1002,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     putJsonObject("properties") {}
                 },
             ),
+            LlmCurrentTime.toolDefinition(),
+            CalendarLlmTools.readEventsDefinition(),
+            CalendarLlmTools.listCalendarsDefinition(),
             LlmToolDefinition(
                 name = "create_ai_scene",
                 description = "一句话创建并保存 AI 自定义智能场景（如会客模式：客厅所有灯光色温4500K、亮度80），后续可在场景页一键执行或语音触发",
@@ -1079,6 +1104,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     }
                 },
             ),
+            LocalOperationLogTool.definition(),
         )
         if (state.value.aqara != V3CredentialStatus.Verified) return commonTools
         return listOf(
@@ -1200,6 +1226,26 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         return when (proposal.name) {
             "list_home_devices" -> buildHomeContextPrompt()
             "get_current_location" -> formatCurrentLocationForLlm(force = true)
+            LlmCurrentTime.TOOL_NAME -> LlmCurrentTime.executeTool()
+            CalendarLlmTools.LIST_CALENDARS_TOOL -> withContext(Dispatchers.IO) {
+                if (!deviceCalendarReader.hasReadPermission()) {
+                    return@withContext deviceCalendarReader.permissionDeniedMessage()
+                }
+                val items = deviceCalendarReader.listCalendars()
+                if (items.isEmpty()) "未找到可见的系统日历。"
+                else items.joinToString("\n") { CalendarLlmTools.formatCalendarLine(it) }
+            }
+            CalendarLlmTools.READ_EVENTS_TOOL -> withContext(Dispatchers.IO) {
+                if (!deviceCalendarReader.hasReadPermission()) {
+                    return@withContext deviceCalendarReader.permissionDeniedMessage()
+                }
+                val query = CalendarLlmTools.parseEventsQuery(args, java.time.ZoneId.systemDefault())
+                val events = deviceCalendarReader.queryEvents(query)
+                if (events.isEmpty()) "指定时间范围内没有匹配的日历日程。"
+                else events.joinToString("\n") {
+                    CalendarLlmTools.formatEventLine(it, java.time.ZoneId.systemDefault())
+                }
+            }
             "save_memory_fact" -> {
                 val s = (args["subject"] as? JsonPrimitive)?.content?.trim().orEmpty().ifBlank { "用户" }
                 val r = (args["relation"] as? JsonPrimitive)?.content?.trim().orEmpty().ifBlank { "偏好" }
@@ -1277,6 +1323,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 }
                 appendChat(V3ChatRole.Tool, if (ok) "✓ 已执行场景「${target.name}」" else "✕ 执行场景「${target.name}」失败")
                 if (ok) "已成功执行场景「${target.name}」。" else "执行场景「${target.name}」失败。"
+            }
+            LocalOperationLogTool.TOOL_NAME -> {
+                LocalOperationLogTool.execute(operationLogStore, args)
             }
             "control_light" -> {
                 val query = (args["device_name"] as? JsonPrimitive)?.content?.trim().orEmpty()
@@ -1378,15 +1427,28 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private suspend fun executeLlmWithHomeTools(prompt: String, forVoice: Boolean): String {
         val profile = activeTextProfile()
         if (profile == null) {
-            return "请先到「我的」添加并选择文字模型配置。"
+            return "请先到「我的」→「模型配置」填写 DeepSeek API Key（内置 DeepSeek 已就绪，仅需粘贴 Key）。"
         }
         val stored = withContext(Dispatchers.IO) { secrets.load(profile.secretStorageKey()) }
         coroutineContext.ensureActive()
         val secret = (stored as? ProviderSecretStore.ReadResult.Available)?.value
         if (secret == null) {
-            return "请先到「我的」配置 ${profile.name} 的 API Key。"
+            return if (profile.id == TextModelBuiltinProfiles.DEEPSEEK_ID) {
+                "请在「我的」→「模型配置」→ DeepSeek 中填写 API Key。"
+            } else {
+                "请先到「我的」配置 ${profile.name} 的 API Key。"
+            }
         }
         val homeTools = smartHomeToolDefinitions()
+        val aqaraTools = if (textModelSupportsTools(profile) &&
+            com.aqaraassistant.app.readiness.AppSessionReadiness.credentialUsable(state.value.aqara)
+        ) {
+            withContext(Dispatchers.IO) {
+                aqaraMcpChatRuntime.loadLlmToolDefinitions(secrets, profile.protocol)
+            }
+        } else {
+            emptyList()
+        }
         val customTools = if (textModelSupportsTools(profile)) {
             com.aqaraassistant.app.custommcp.CustomMcpLlmBridge.toLlmDefinitions(
                 state.value.customMcpServers,
@@ -1396,7 +1458,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             emptyList()
         }
         val (tools, toolsLimitNote) = if (textModelSupportsTools(profile)) {
-            com.aqaraassistant.app.custommcp.CustomMcpLlmBridge.truncateForModel(homeTools, customTools)
+            LlmToolAggregate.truncateForModel(homeTools, aqaraTools, customTools)
         } else {
             emptyList<LlmToolDefinition>() to null
         }
@@ -1495,6 +1557,13 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         } catch (e: CancellationException) {
             throw e
         } catch (e: LlmException) {
+            if (forVoice) {
+                throw when (e.httpStatus) {
+                    401, 403 -> VoiceResolutionException(VoiceResolutionFailure.LLM_AUTH, cause = e)
+                    429 -> VoiceResolutionException(VoiceResolutionFailure.LLM_RATE_LIMIT, cause = e)
+                    else -> VoiceResolutionException(VoiceResolutionFailure.LLM_ERROR, cause = e)
+                }
+            }
             return when (e.httpStatus) {
                 401, 403 -> "${profile.name} 未接受这枚 Key，请检查本机配置。"
                 402 -> "${profile.name} 提示额度不足。"
@@ -1502,6 +1571,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 else -> "模型回复未完成，请检查连接和模型名称后重试。"
             }
         } catch (_: Exception) {
+            if (forVoice) throw VoiceResolutionException(VoiceResolutionFailure.LLM_ERROR)
             return "模型回复未完成，请检查网络后重试。"
         } finally {
             owned?.close()
@@ -2303,6 +2373,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     }
                     if (scene != null) runSceneInternal(scene)
                 }
+                com.aqaraassistant.app.proactive.ProactiveOperationKind.VOICE_DIAGNOSTIC -> return@launch
             }
             ignoreProactiveRecommendation(recId)
         }
@@ -2339,6 +2410,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     sceneName = rec.action.sceneName,
                 ),
             )
+            com.aqaraassistant.app.proactive.ProactiveOperationKind.VOICE_DIAGNOSTIC -> return
         }
         val rule = LocalAutomationRule(
             name = "主动智能：${rec.title.take(24)}",
@@ -2484,7 +2556,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                         credentialStatus(secrets.load(VOICE_STT)) to credentialStatus(secrets.load(VOICE_TTS))
                     }
                     val coreDeferred = async(Dispatchers.IO) {
-                        migrateLegacyCredentials(secrets, prefs)
+                        hydrateTextModelProfiles(secrets, prefs)
                         credentialStatus(secrets.load("aqara"))
                     }
                     val (stt, tts) = voiceDeferred.await()
@@ -2574,6 +2646,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                         listenIdleTurnId = null
                         silenceAutoSubmitJob?.cancel()
                         silenceAutoSubmitJob = null
+                        if (st is VoiceState.NoSpeech) {
+                            VoiceDiagnosticLogger.logState(operationLogStore, st)
+                        }
                         if (voiceEndAfterDismiss) {
                             voiceEndAfterDismiss = false
                             exitVoiceCall()
@@ -2589,13 +2664,22 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     is VoiceState.Failed -> {
                         silenceAutoSubmitJob?.cancel()
                         silenceAutoSubmitJob = null
-                        if (st.phase == VoiceState.Phase.RECOGNITION && voiceCallActiveMutable.value && foreground) {
-                            mutable.update { it.copy(assistantHint = "网络波动，正在自动重连…") }
+                        VoiceDiagnosticLogger.logState(operationLogStore, st)
+                        val presentation = voiceCallPresentation(st)
+                        if (presentation.autoContinueCall && voiceCallActiveMutable.value && foreground) {
+                            mutable.update { it.copy(assistantHint = presentation.statusLine) }
                             delay(700)
                             if (voiceCallActiveMutable.value && foreground && !voiceState.value.isVoiceRunning()) {
                                 startVoice(confirmed = true)
                             }
                         }
+                    }
+                    is VoiceState.Interrupted -> {
+                        cancelListenIdleTimeout()
+                        listenIdleTurnId = null
+                        silenceAutoSubmitJob?.cancel()
+                        silenceAutoSubmitJob = null
+                        VoiceDiagnosticLogger.logState(operationLogStore, st)
                     }
                     else -> {
                         cancelListenIdleTimeout()
@@ -2617,14 +2701,30 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun reloadCustomMcpServers() {
-        mutable.update { it.copy(customMcpServers = prefs.loadCustomMcpServers()) }
+        val servers = prefs.loadCustomMcpServers()
+        mutable.update { it.copy(customMcpServers = servers) }
+        viewModelScope.launch { refreshCustomMcpSecretFlags(servers) }
+    }
+
+    private suspend fun refreshCustomMcpSecretFlags(servers: List<com.aqaraassistant.app.custommcp.CustomMcpServerProfile>) {
+        val configured = withContext(Dispatchers.IO) {
+            servers.mapNotNull { profile ->
+                val stored = secrets.load(profile.secretStorageKey())
+                if (stored is ProviderSecretStore.ReadResult.Available) profile.id else null
+            }.toSet()
+        }
+        mutable.update { it.copy(customMcpSecretConfigured = configured) }
     }
 
     fun addCustomMcpExaPreset() {
         saveCustomMcpServer(com.aqaraassistant.app.custommcp.CustomMcpServerProfile.exaSearchPreset(), null)
     }
 
-    fun saveCustomMcpServer(profile: com.aqaraassistant.app.custommcp.CustomMcpServerProfile, secret: String?) {
+    fun saveCustomMcpServer(
+        profile: com.aqaraassistant.app.custommcp.CustomMcpServerProfile,
+        secret: String?,
+        clearSecret: Boolean = false,
+    ) {
         if (customMcpJob?.isActive == true) return
         customMcpJob = viewModelScope.launch {
             val normalized = com.aqaraassistant.app.custommcp.CustomMcpServerProfile.create(
@@ -2637,13 +2737,17 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 enabled = profile.enabled,
                 tools = profile.tools,
             ) ?: return@launch
+            if (clearSecret) {
+                withContext(Dispatchers.IO) { secrets.remove(normalized.secretStorageKey()) }
+            }
             val secretTrim = secret?.trim().orEmpty()
-            if (normalized.authType != com.aqaraassistant.app.custommcp.CustomMcpAuthType.NONE && secretTrim.isNotEmpty()) {
+            if (secretTrim.isNotEmpty()) {
                 withContext(Dispatchers.IO) { secrets.save(normalized.secretStorageKey(), secretTrim) }
             }
             val list = prefs.loadCustomMcpServers().filterNot { it.id == normalized.id } + normalized
             prefs.saveCustomMcpServers(list)
             reloadCustomMcpServers()
+            applyCustomMcpTest(normalized.id)
         }
     }
 
@@ -2675,42 +2779,46 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     fun testCustomMcpServer(id: String) {
         if (customMcpJob?.isActive == true) return
-        val profile = state.value.customMcpServers.firstOrNull { it.id == id } ?: return
+        customMcpJob = viewModelScope.launch { applyCustomMcpTest(id) }
+    }
+
+    private suspend fun applyCustomMcpTest(id: String) {
+        val profile = state.value.customMcpServers.firstOrNull { it.id == id }
+            ?: prefs.loadCustomMcpServers().firstOrNull { it.id == id }
+            ?: return
         mutable.update { it.copy(customMcpBusyId = id) }
-        customMcpJob = viewModelScope.launch {
-            try {
-                val result = com.aqaraassistant.app.custommcp.CustomMcpRuntime.testConnection(profile, secrets)
-                if (result.success) {
-                    val mergedTools = result.tools.associate { tool ->
-                        tool.name to (profile.tools[tool.name] ?: true)
-                    }
-                    val mcpTools = com.aqaraassistant.app.custommcp.CustomMcpRuntime.listToolSchemas(
-                        profile.copy(tools = mergedTools.mapValues { true }),
-                        secrets,
-                    )
-                    customMcpSchemaMap.putAll(
-                        com.aqaraassistant.app.custommcp.CustomMcpLlmBridge.mergeToolSchemasFromDiscovery(
-                            customMcpSchemaMap,
-                            profile,
-                            mcpTools,
-                        ),
-                    )
-                    updateCustomMcpProfile(id) { it.copy(tools = mergedTools) }
+        try {
+            val result = com.aqaraassistant.app.custommcp.CustomMcpRuntime.testConnection(profile, secrets)
+            if (result.success) {
+                val mergedTools = result.tools.associate { tool ->
+                    tool.name to (profile.tools[tool.name] ?: true)
                 }
-                mutable.update {
-                    it.copy(
-                        customMcpBusyId = null,
-                        customMcpMessages = it.customMcpMessages + (id to result.message),
-                        customMcpDiscovered = if (result.success) {
-                            it.customMcpDiscovered + (id to result.tools)
-                        } else {
-                            it.customMcpDiscovered
-                        },
-                    )
-                }
-            } finally {
-                mutable.update { state -> state.copy(customMcpBusyId = null) }
+                val mcpTools = com.aqaraassistant.app.custommcp.CustomMcpRuntime.listToolSchemas(
+                    profile.copy(tools = mergedTools.mapValues { true }),
+                    secrets,
+                )
+                customMcpSchemaMap.putAll(
+                    com.aqaraassistant.app.custommcp.CustomMcpLlmBridge.mergeToolSchemasFromDiscovery(
+                        customMcpSchemaMap,
+                        profile,
+                        mcpTools,
+                    ),
+                )
+                updateCustomMcpProfile(id) { it.copy(tools = mergedTools) }
             }
+            mutable.update {
+                it.copy(
+                    customMcpMessages = it.customMcpMessages + (id to result.message),
+                    customMcpDiscovered = if (result.success) {
+                        it.customMcpDiscovered + (id to result.tools)
+                    } else {
+                        it.customMcpDiscovered
+                    },
+                )
+            }
+            refreshCustomMcpSecretFlags(prefs.loadCustomMcpServers())
+        } finally {
+            mutable.update { state -> state.copy(customMcpBusyId = null) }
         }
     }
 
@@ -2726,6 +2834,28 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             .firstOrNull { it.llmToolName == llmToolName }
 
     private suspend fun executeChatTool(proposal: LlmToolProposal): String {
+        when (proposal.name) {
+            AqaraMcpToolNaming.LIST_RESOURCES_TOOL -> {
+                val result = aqaraMcpChatRuntime.listResourcesForLlm(secrets)
+                appendChat(V3ChatRole.Tool, "📎 $result".take(120))
+                return result
+            }
+            AqaraMcpToolNaming.READ_RESOURCE_TOOL -> {
+                val uri = (proposal.arguments["uri"] as? JsonPrimitive)?.content?.trim().orEmpty()
+                if (uri.isEmpty()) return "请提供 resource uri。"
+                val result = aqaraMcpChatRuntime.readResourceForLlm(secrets, uri)
+                appendChat(V3ChatRole.Tool, "📎 已读取 MCP resource")
+                return result
+            }
+        }
+        AqaraMcpToolNaming.parseRemoteToolName(proposal.name)?.let { remote ->
+            val result = aqaraMcpChatRuntime.invokeTool(secrets, remote, proposal.arguments)
+            appendChat(V3ChatRole.Tool, "🏠 Aqara MCP · $remote：${result.take(96)}")
+            if (remote.contains("control", true) || remote.contains("scene_run", true)) {
+                homeNeedsStatusRefresh = true
+            }
+            return result
+        }
         resolveCustomMcpBinding(proposal.name)?.let { binding ->
             val result = com.aqaraassistant.app.custommcp.CustomMcpRuntime.invokeTool(
                 binding.profile,
@@ -2741,7 +2871,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     private suspend fun reloadTextModelState() {
-        val profiles = prefs.loadTextModelProfiles()
+        val profiles = withContext(Dispatchers.IO) { hydrateTextModelProfiles(secrets, prefs) }
         val statuses = withContext(Dispatchers.IO) {
             profiles.associate { profile ->
                 profile.id to credentialStatus(secrets.load(profile.secretStorageKey()))
@@ -2763,24 +2893,36 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         if (textModelChange?.isActive == true) return
         cancelAssistant()
         textModelChange = viewModelScope.launch {
-            val profiles = prefs.loadTextModelProfiles().filterNot { it.id == profile.id } + profile
-            val write = withContext(Dispatchers.IO) { secrets.save(profile.secretStorageKey(), apiKey.trim()) }
-            if (write != ProviderSecretStore.WriteResult.Saved) return@launch
+            val ensured = withContext(Dispatchers.IO) { hydrateTextModelProfiles(secrets, prefs) }
+            val profiles = ensured.filterNot { it.id == profile.id } + profile
+            val keyTrim = apiKey.trim()
+            if (keyTrim.isNotEmpty()) {
+                val write = withContext(Dispatchers.IO) { secrets.save(profile.secretStorageKey(), keyTrim) }
+                if (write != ProviderSecretStore.WriteResult.Saved) return@launch
+            }
             prefs.saveTextModelProfiles(profiles)
             if (prefs.activeTextModelId() == null) prefs.setActiveTextModelId(profile.id)
             reloadTextModelState()
         }
     }
 
+    fun clearTextModelApiKey(id: String) {
+        if (id.isBlank()) return
+        if (textModelChange?.isActive == true) return
+        textModelChange = viewModelScope.launch {
+            withContext(Dispatchers.IO) { secrets.remove(TextModelProfile.secretStorageKey(id)) }
+            reloadTextModelState()
+        }
+    }
+
     fun removeTextModelProfile(id: String) {
+        if (TextModelBuiltinProfiles.isBuiltinProfileId(id)) return
         if (textModelChange?.isActive == true) return
         textModelChange = viewModelScope.launch {
             val profiles = prefs.loadTextModelProfiles().filterNot { it.id == id }
             withContext(Dispatchers.IO) { secrets.remove(TextModelProfile.secretStorageKey(id)) }
             prefs.saveTextModelProfiles(profiles)
-            if (prefs.activeTextModelId() == id) {
-                prefs.setActiveTextModelId(profiles.firstOrNull()?.id)
-            }
+            withContext(Dispatchers.IO) { hydrateTextModelProfiles(secrets, prefs) }
             reloadTextModelState()
         }
     }
@@ -3973,6 +4115,7 @@ class MainActivity : ComponentActivity() {
                             customMcpBusyId = screen.customMcpBusyId,
                             customMcpMessages = screen.customMcpMessages,
                             customMcpDiscovered = screen.customMcpDiscovered,
+                            customMcpSecretConfigured = screen.customMcpSecretConfigured,
                             pendingUpdate = screen.pendingUpdate,
                         ),
                         onSelectDestination = navigate,
@@ -3980,6 +4123,7 @@ class MainActivity : ComponentActivity() {
                         onRemoveAqara = model::removeAqara,
                         onSaveTextModelProfile = model::saveTextModelProfile,
                         onRemoveTextModelProfile = model::removeTextModelProfile,
+                        onClearTextModelApiKey = model::clearTextModelApiKey,
                         onSetActiveTextModel = model::setActiveTextModel,
                         onTestTextModel = model::testTextModelConnection,
                         onCheckForUpdate = model::checkForUpdate,
@@ -4021,13 +4165,31 @@ class MainActivity : ComponentActivity() {
                         onToggleCustomMcpTool = model::setCustomMcpToolEnabled,
                         onAddCustomMcpExaPreset = model::addCustomMcpExaPreset,
                     )
-                    destination == V3Destination.Assistant -> V3AssistantScreen(
+                    destination == V3Destination.Assistant -> {
+                        val voicePresentation = if (voiceCallMode && voiceVisible) {
+                            voiceCallPresentation(voice)
+                        } else {
+                            null
+                        }
+                        V3AssistantScreen(
                         state = V3AssistantUiState(
                             mode = if (!voiceVisible) screen.assistantMode else when (voice) {
                                 is VoiceState.Listening -> if (inputFinished) V3AssistantMode.Processing else V3AssistantMode.Listening
                                 is VoiceState.Resolving, is VoiceState.AwaitingDeviceResult -> V3AssistantMode.Processing
                                 is VoiceState.Speaking -> V3AssistantMode.Speaking
-                                is VoiceState.Failed -> V3AssistantMode.Error
+                                is VoiceState.Failed -> {
+                                    val failedVoice = voice as VoiceState.Failed
+                                    val useError = voicePresentation?.useErrorOrb == true
+                                    if (useError) {
+                                        V3AssistantMode.Error
+                                    } else {
+                                        when (failedVoice.phase) {
+                                            VoiceState.Phase.RECOGNITION -> V3AssistantMode.Listening
+                                            VoiceState.Phase.RESOLUTION -> V3AssistantMode.Processing
+                                            VoiceState.Phase.PLAYBACK -> V3AssistantMode.Speaking
+                                        }
+                                    }
+                                }
                                 else -> V3AssistantMode.Idle
                             },
                             connectionLabel = run {
@@ -4067,6 +4229,11 @@ class MainActivity : ComponentActivity() {
                             holdToTalkActive = holdActive,
                             holdToTalkTranscript = holdTranscript,
                             messages = chatMessages,
+                            voiceCallStatusLine = voicePresentation?.statusLine,
+                            voiceShowReconnect = voicePresentation?.showReconnectChip == true,
+                            voiceMcpOnline = screen.aqara == V3CredentialStatus.Verified,
+                            voiceModelChip = screen.textModelProfiles
+                                .firstOrNull { it.id == screen.activeTextModelId }?.name ?: "文字模型",
                         ),
                         roomBackdrop = backdrop,
                         orb = painterResource(R.drawable.v3_orb),
@@ -4080,7 +4247,12 @@ class MainActivity : ComponentActivity() {
                         onReleaseHoldToTalk = model::releaseHoldToTalk,
                         onClearChat = model::clearChat,
                         onSelectDestination = navigate,
+                        onExitVoiceCall = model::exitVoiceCall,
+                        onOpenTextEntry = {
+                            model.exitVoiceCall()
+                        },
                     )
+                    }
                     selectedDevice?.second?.kind == V3HomeDeviceKind.Light -> {
                         val device = selectedDevice.second
                         val key = device.id

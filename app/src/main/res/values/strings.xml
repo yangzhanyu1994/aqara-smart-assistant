@@ -304,4 +304,5 @@
     <string name="perm_exact_alarm">精确闹钟</string>
     <string name="perm_battery_opt">电池优化白名单</string>
     <string name="perm_autostart">厂商自启动（需手动检查）</string>
+    <string name="perm_read_calendar">日历读取</string>
 </resources>
