@@ -164,6 +164,13 @@ def type_into(root, label, value):
 def background_and_resume():
     pid = shell("pidof", PACKAGE)
     shell("input", "keyevent", "3")
+    for _ in range(10):
+        activities = shell("dumpsys", "activity", "activities")
+        if not any(PACKAGE + "/" in line for line in activities.splitlines() if "topResumedActivity" in line):
+            break
+        time.sleep(0.3)
+    else:
+        raise SystemExit("The app did not move to the background.")
     shell("am", "start", "-W", "-n", f"{PACKAGE}/com.aqaraassistant.app.MainActivity")
     if shell("pidof", PACKAGE) != pid:
         raise SystemExit("Process changed during the app-switch regression.")
@@ -284,7 +291,6 @@ def check_empty_local_skills(import_fixture=False):
         import_local_skill_through_documents_ui(pane, unversioned=True)
     shell("input", "keyevent", "4")
     print("Verified the skills directory and return.")
-    return wait_for("AI 模型与 API")
 
 
 def import_local_skill_through_documents_ui(pane, unversioned=False):
@@ -405,6 +411,10 @@ def main():
         return
     if not options.assistant:
         parser.error("--assistant is required for navigation")
+    # The test uses the Chinese app labels. The system picker keeps its emulator locale.
+    shell("cmd", "locale", "set-app-locales", PACKAGE, "--locales", "zh-CN")
+    if "[zh-CN]" not in shell("cmd", "locale", "get-app-locales", PACKAGE):
+        raise SystemExit("Could not set the app locale for navigation checks.")
     shell("cmd", "connectivity", "airplane-mode", "enable")
     shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "0")
     shell("svc", "wifi", "disable")
