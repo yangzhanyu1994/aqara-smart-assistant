@@ -15,24 +15,25 @@
 
 ## 当前状态
 
-Android 优先的智能家居 AI Host v1.0.5。Kotlin + Jetpack Compose，minSdk 33。
+Android 优先的智能家居 AI Host v1.0.6。Kotlin + Jetpack Compose，minSdk 33。
 
 - [架构](docs/ARCHITECTURE.md)
 - [构建](docs/BUILD.md)
+- [v1.0.6 发行说明](RELEASE_NOTES_v1.0.6.md)
 - [v1.0.5 发行说明](RELEASE_NOTES_v1.0.5.md)
 - [v1.0.4 发行说明](RELEASE_NOTES_v1.0.4.md)
 - [v1.0.3 发行说明](RELEASE_NOTES_v1.0.3.md)
 - [v1.0.2 发行说明](RELEASE_NOTES_v1.0.2.md)
 
-## 必读（v1.0.5 验证记录）
+## 必读（v1.0.6 验证记录）
 
 | 项 | 内容 |
 | --- | --- |
-| 日期（UTC+8） | 2026-12-05 |
+| 日期（UTC+8） | 2026-12-06 |
 | 更新人 | Grok Build 云端代理 |
-| 测试结果 | 本地/云端：`:app:assembleDebug`、`:app:lintRelease`、`:app:testDebugUnitTest` |
-| 来源 | 老板反馈应用内更新点不了；关于页升级入口；统一更新状态机与 GitHub 重定向 |
-| 真机 | **未真机验证**（代理环境无真机/无模拟器截图 artifact） |
+| 测试结果 | 云端：`:app:testDebugUnitTest`、`:app:lintRelease`（见 PR CI） |
+| 来源 | v1.0.6：内置 DeepSeek 默认模型 + Aqara 官方 MCP 全量 LLM 工具暴露（含日志读取） |
+| 真机 | **代码已写完，未真机验证** |
 
 ## 应用内更新清单（公开 HTTPS）
 

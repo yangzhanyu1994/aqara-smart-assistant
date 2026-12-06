@@ -73,6 +73,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import com.aqaraassistant.app.R
 import com.aqaraassistant.app.security.AqaraCredentialPaste
+import com.aqaraassistant.app.model.TextModelBuiltinProfiles
 import com.aqaraassistant.app.model.TextModelProfile
 import com.aqaraassistant.app.model.TextModelProtocol
 import com.aqaraassistant.app.permissions.AppPermissionKind
@@ -166,6 +167,7 @@ fun V3SettingsScreen(
     onRemoveAqara: () -> Unit,
     onSaveTextModelProfile: (TextModelProfile, apiKey: String) -> Unit,
     onRemoveTextModelProfile: (String) -> Unit,
+    onClearTextModelApiKey: (String) -> Unit = {},
     onSetActiveTextModel: (String) -> Unit,
     onTestTextModel: (String) -> Unit,
     onCheckForUpdate: () -> Unit,
@@ -396,29 +398,57 @@ fun V3SettingsScreen(
                                     }
                                 }
                                 for (profile in uiState.textModelProfiles) {
-                                    val ready = uiState.textModelStatusById[profile.id] in UsableStatuses
+                                    val status = uiState.textModelStatusById[profile.id]
+                                        ?: V3CredentialStatus.NotConfigured
+                                    val ready = status in UsableStatuses
+                                    val builtin = TextModelBuiltinProfiles.isBuiltinProfileId(profile.id)
+                                    val subtitle = buildString {
+                                        append(
+                                            when (profile.protocol) {
+                                                TextModelProtocol.OPENAI_COMPATIBLE -> stringResource(R.string.protocol_openai)
+                                                TextModelProtocol.ANTHROPIC -> stringResource(R.string.protocol_anthropic)
+                                                TextModelProtocol.GEMINI_NATIVE -> stringResource(R.string.protocol_gemini)
+                                            },
+                                        )
+                                        append(" · ")
+                                        append(
+                                            when {
+                                                builtin && status == V3CredentialStatus.NotConfigured -> "未填写 API Key"
+                                                status == V3CredentialStatus.NotConfigured -> status.label
+                                                status == V3CredentialStatus.SavedLocally -> "已配置"
+                                                else -> status.label
+                                            },
+                                        )
+                                        if (builtin) append(" · 内置")
+                                    }
                                     SettingRow(
                                         profile.name,
-                                        when (profile.protocol) {
-                                            TextModelProtocol.OPENAI_COMPATIBLE -> stringResource(R.string.protocol_openai)
-                                            TextModelProtocol.ANTHROPIC -> stringResource(R.string.protocol_anthropic)
-                                            TextModelProtocol.GEMINI_NATIVE -> stringResource(R.string.protocol_gemini)
-                                        },
+                                        subtitle,
                                         ready = ready,
                                         onClick = { textModelEditor = TextModelEditorRequest(profile) },
                                     )
-                                    if (ready) {
+                                    if (uiState.activeTextModelId != profile.id) {
                                         SettingAction(
                                             stringResource(R.string.custom_models_set_active),
                                             "",
-                                            { onSetActiveTextModel(profile.id) }
-                                                .takeIf { uiState.activeTextModelId != profile.id },
+                                            { onSetActiveTextModel(profile.id) },
                                         )
+                                    }
+                                    if (ready) {
                                         SettingAction(
                                             stringResource(R.string.custom_models_test),
                                             "",
                                             { onTestTextModel(profile.id) },
                                         )
+                                    }
+                                    if (status != V3CredentialStatus.NotConfigured) {
+                                        SettingAction(
+                                            "清除 API Key",
+                                            "",
+                                            { onClearTextModelApiKey(profile.id) },
+                                        )
+                                    }
+                                    if (!builtin && ready) {
                                         SettingAction(
                                             stringResource(R.string.action_remove),
                                             "",

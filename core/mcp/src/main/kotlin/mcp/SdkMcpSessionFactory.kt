@@ -10,8 +10,14 @@ import io.modelcontextprotocol.kotlin.sdk.types.CallToolRequest
 import io.modelcontextprotocol.kotlin.sdk.types.CallToolRequestParams
 import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import io.modelcontextprotocol.kotlin.sdk.types.Implementation
+import io.modelcontextprotocol.kotlin.sdk.types.ListPromptsRequest
+import io.modelcontextprotocol.kotlin.sdk.types.ListResourcesRequest
 import io.modelcontextprotocol.kotlin.sdk.types.ListToolsRequest
 import io.modelcontextprotocol.kotlin.sdk.types.PaginatedRequestParams
+import io.modelcontextprotocol.kotlin.sdk.types.ReadResourceRequest
+import io.modelcontextprotocol.kotlin.sdk.types.ReadResourceRequestParams
+import io.modelcontextprotocol.kotlin.sdk.types.ReadResourceResult
+import io.modelcontextprotocol.kotlin.sdk.types.TextResourceContents
 import io.modelcontextprotocol.kotlin.sdk.types.ToolSchema
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -87,6 +93,43 @@ class SdkMcpSessionFactory internal constructor(
             return McpToolReply(
                 content = Json.encodeToJsonElement(CallToolResult.serializer(), result),
                 isError = result.isError == true,
+            )
+        }
+
+        override suspend fun listResources(cursor: String?): McpResourcePage {
+            val result = client.listResources(ListResourcesRequest(cursor?.let { PaginatedRequestParams(cursor = it) }))
+            return McpResourcePage(
+                resources = result.resources.map { resource ->
+                    McpResource(
+                        uri = resource.uri,
+                        name = resource.name,
+                        description = resource.description.orEmpty(),
+                        mimeType = resource.mimeType,
+                    )
+                },
+                nextCursor = result.nextCursor,
+            )
+        }
+
+        override suspend fun readResource(uri: String): McpResourceReply? {
+            if (uri.isBlank() || uri.length > 2_048) return null
+            val result = client.readResource(ReadResourceRequest(ReadResourceRequestParams(uri)))
+            val texts = result.contents.mapNotNull { block ->
+                (block as? TextResourceContents)?.text?.takeIf { it.isNotBlank() }
+            }
+            val text = texts.joinToString("\n").ifBlank {
+                Json.encodeToJsonElement(ReadResourceResult.serializer(), result).toString()
+            }
+            return McpResourceReply(uri, text.take(12_000))
+        }
+
+        override suspend fun listPrompts(cursor: String?): McpPromptPage {
+            val result = client.listPrompts(ListPromptsRequest(cursor?.let { PaginatedRequestParams(cursor = it) }))
+            return McpPromptPage(
+                prompts = result.prompts.map { prompt ->
+                    McpPrompt(name = prompt.name, description = prompt.description.orEmpty())
+                },
+                nextCursor = result.nextCursor,
             )
         }
 
