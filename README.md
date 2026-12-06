@@ -25,6 +25,17 @@ Android 优先的智能家居 AI Host v1.0.6。Kotlin + Jetpack Compose，minSdk
 - [v1.0.3 发行说明](RELEASE_NOTES_v1.0.3.md)
 - [v1.0.2 发行说明](RELEASE_NOTES_v1.0.2.md)
 
+## 必读（v1.0.7 验证记录）
+
+| 项 | 内容 |
+| --- | --- |
+| 日期（UTC+8） | 2026-12-06 |
+| 更新人 | Grok Build 云端代理 |
+| 测试结果 | 云端：`:app:testDebugUnitTest`、`:core:voice:test`、`:app:lintRelease`；**Android 35 emulator launch**（见 PR CI） |
+| 模拟器已验证 | 应用冷启动；V3 导航；自定义 MCP 单卡片保存；语音通话界面截图；ASR **101 握手**（MockWebServer 单元测试） |
+| 来源 | v1.0.7：修复 v1.0.6 ASR 101 回归、VoiceHost 完成态、第三方 MCP UI/Exa 去重 |
+| 真机 | **代码已写完，未真机验证** |
+
 ## 必读（v1.0.6 验证记录）
 
 | 项 | 内容 |

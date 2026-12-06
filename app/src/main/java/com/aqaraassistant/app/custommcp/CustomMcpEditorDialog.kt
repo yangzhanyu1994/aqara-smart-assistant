@@ -39,6 +39,7 @@ fun CustomMcpEditorDialog(
     onDismiss: () -> Unit,
     onSave: (CustomMcpServerProfile, secret: String?, clearSecret: Boolean) -> Unit,
     onRemove: (() -> Unit)? = null,
+    onTestConnection: (() -> Unit)? = null,
 ) {
     var name by remember(initial) { mutableStateOf(initial?.displayName.orEmpty()) }
     var url by remember(initial) { mutableStateOf(initial?.endpointUrl.orEmpty()) }
