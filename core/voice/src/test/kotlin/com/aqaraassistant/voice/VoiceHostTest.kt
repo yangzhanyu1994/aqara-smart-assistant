@@ -31,11 +31,14 @@ class VoiceHostTest {
         class Sink : PlaybackOutput.Session {
             var enqueued = 0
             var aborted = false
+            var drained = false
             override fun enqueue(frame: AudioFrame) {
                 check(!aborted)
                 enqueued++
             }
-            override suspend fun drain() {}
+            override suspend fun drain() {
+                drained = true
+            }
             override fun abort() { aborted = true }
         }
     }
@@ -179,6 +182,30 @@ class VoiceHostTest {
         assertTrue(cancelled)
         assertTrue(output.sinks.single().aborted)
         assertEquals(VoiceState.Interrupted(id), host.state.value)
+    }
+
+    @Test
+    fun synthesisFailureAfterPartialAudioDrainsBeforeAbort() = runTest {
+        val output = Output()
+        val host = VoiceHost(
+            this, recognized, VoiceResolver { VoiceResolution.Reply("较长的回复文本。") },
+            DeviceExecutor { error("must not execute") },
+            StreamingTts {
+                flow {
+                    emit(frame)
+                    emit(frame)
+                    throw DoubaoTtsException(DoubaoTtsFailure.PROTOCOL)
+                }
+            },
+            output,
+        )
+        host.start(emptyFlow())
+        runCurrent()
+        val sink = output.sinks.single()
+        assertEquals(2, sink.enqueued)
+        assertTrue(sink.drained)
+        assertTrue(sink.aborted)
+        assertEquals(VoiceState.Completed(1, null), host.state.value)
     }
 
     @Test

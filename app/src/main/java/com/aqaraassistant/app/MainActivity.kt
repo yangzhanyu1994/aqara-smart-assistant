@@ -623,6 +623,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             session?.abort()
             throw c
         } catch (_: Exception) {
+            runCatching { session?.drain() }
             session?.abort()
         }
     }
@@ -2474,6 +2475,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 session?.abort()
                 throw c
             } catch (_: Exception) {
+                runCatching { session?.drain() }
                 session?.abort()
             }
         }
@@ -2495,6 +2497,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 session?.abort()
                 throw c
             } catch (_: Exception) {
+                runCatching { session?.drain() }
                 session?.abort()
                 mutable.update { it.copy(voiceTestHint = "豆包播报测试失败，请检查 TTS Key 或网络。") }
             }

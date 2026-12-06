@@ -25,6 +25,16 @@ Android 优先的智能家居 AI Host v1.0.6。Kotlin + Jetpack Compose，minSdk
 - [v1.0.3 发行说明](RELEASE_NOTES_v1.0.3.md)
 - [v1.0.2 发行说明](RELEASE_NOTES_v1.0.2.md)
 
+## 必读（TTS 播半截修复验证记录）
+
+| 项 | 内容 |
+| --- | --- |
+| 日期（UTC+8） | 2026-12-06 |
+| 更新人 | Grok Build 云端代理 |
+| 测试结果 | 云端：`:core:voice:test`、`:app:testDebugUnitTest`（含 `VoiceHostTest.synthesisFailureAfterPartialAudioDrainsBeforeAbort`、`AndroidPcmPlaybackTest.multiChunkStreamDrainsCompletelyBeforeSessionEnds`）；PR CI 全量 build + 单测 |
+| 来源 | 老板反馈 v1.0.7 真机 TTS 读几字就停：豆包 SSE 中流失败时 VoiceHost/`speakBlocking` 未 drain 即 `detach().abort()` |
+| 真机 | **未真机验证** |
+
 ## 必读（v1.0.7 验证记录）
 
 | 项 | 内容 |
