@@ -58,7 +58,14 @@ class AqaraMcpChatRuntime {
         val payload = Json.encodeToString(JsonObject.serializer(), arguments)
         return when (val result = runtime.invoke(id, payload)) {
             is ToolResult.Success -> formatMcpSuccess(remoteToolName, result.contentJson)
-            is ToolResult.Failure -> "Aqara · $remoteToolName：${result.message}"
+            is ToolResult.Failure -> {
+                val base = "Aqara · $remoteToolName：${result.message}"
+                if (LlmDeviceControlPolicy.isDeviceWriteTool(AqaraMcpToolNaming.llmToolName(remoteToolName))) {
+                    "【设备控制未确认成功】$base"
+                } else {
+                    base
+                }
+            }
         }
     }
 
@@ -168,11 +175,8 @@ class AqaraMcpChatRuntime {
     }
 
     private fun formatMcpSuccess(toolName: String, rawJson: String): String {
-        val element = runCatching { Json.parseToJsonElement(rawJson) }.getOrNull()
-        if (element != null) {
-            return CustomMcpRuntime.formatToolResult("Aqara", toolName, element, isError = false)
-        }
-        return truncateWithNote(rawJson)
+        val (_, message) = LlmDeviceControlPolicy.classifyMcpJson(rawJson, "Aqara", toolName)
+        return truncateWithNote(message)
     }
 
     private fun truncateWithNote(text: String): String {

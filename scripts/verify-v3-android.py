@@ -318,8 +318,21 @@ def scroll_to_label(label):
 
 
 def open_custom_mcp_section():
-    wait_for("AI 模型与 API")
-    for attempt in range(12):
+    """Custom MCP lives on the 家庭 MCP settings tab (collapsible section, collapsed by default)."""
+    pane = wait_for("AI 模型与 API")
+    if not matching(pane, "添加 MCP 服务", exact=True):
+        if matching(pane, "家庭 MCP", exact=True):
+            tap_label(pane, "家庭 MCP", exact=True)
+        else:
+            tap_label(pane, "家庭连接 · MCP", exact=False)
+        time.sleep(0.7)
+        pane = wait_for("Aqara MCP")
+        if not matching(pane, "添加 MCP 服务", exact=True):
+            scroll_to_label("自定义 MCP 服务")
+            pane = wait_for("自定义 MCP 服务")
+            tap_label(pane, "自定义 MCP 服务", exact=False)
+            time.sleep(0.6)
+    for attempt in range(10):
         root = snapshot()
         if matching(root, "添加 MCP 服务", exact=True):
             return root

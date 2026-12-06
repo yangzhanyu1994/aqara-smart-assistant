@@ -136,9 +136,11 @@ class VoiceHost(
             active = next
             mutableState.value = VoiceState.Listening(next.id)
             next.job.invokeOnCompletion { cause ->
+                synchronized(lock) {
+                    if (next.terminal != null) return@invokeOnCompletion
+                }
                 val fallback = when (cause) {
-                    null -> VoiceState.Interrupted(next.id)
-                    is CancellationException -> VoiceState.Interrupted(next.id)
+                    null, is CancellationException -> VoiceState.Interrupted(next.id)
                     else -> VoiceState.Failed(next.id, VoiceState.Phase.RECOGNITION, null)
                 }
                 finish(next, fallback)
@@ -182,6 +184,18 @@ class VoiceHost(
         if (active === turn) {
             detach()
             mutableState.value = newState
+        }
+    }
+
+    /** Plays already-enqueued PCM before teardown when synthesis fails mid-stream. */
+    private suspend fun drainPlaybackBestEffort(turn: Turn) {
+        val sink = synchronized(lock) { turn.playback } ?: return
+        try {
+            sink.drain()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Synthesis already failed; still release the turn after best-effort playback.
         }
     }
 
@@ -275,6 +289,7 @@ class VoiceHost(
             )
         } catch (tts: DoubaoTtsException) {
             if (phase == VoiceState.Phase.PLAYBACK) {
+                drainPlaybackBestEffort(turn)
                 finish(turn, VoiceState.Completed(turn.id, outcome))
             } else {
                 finish(
