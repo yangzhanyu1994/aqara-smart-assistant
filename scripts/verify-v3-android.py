@@ -164,13 +164,18 @@ def type_into(root, label, value):
 def background_and_resume():
     pid = shell("pidof", PACKAGE)
     shell("input", "keyevent", "3")
-    for _ in range(10):
+    for _ in range(15):
         activities = shell("dumpsys", "activity", "activities")
-        if not any(PACKAGE + "/" in line for line in activities.splitlines() if "topResumedActivity" in line):
+        records = re.split(r"(?=\* Hist\s+#)", activities)
+        if any(
+            re.match(r"\* Hist[^\n]+ " + re.escape(PACKAGE) + r"/", record)
+            and re.search(r"\bstate=STOPPED\b", record.split("windows=", 1)[0])
+            for record in records
+        ):
             break
         time.sleep(0.3)
     else:
-        raise SystemExit("The app did not move to the background.")
+        raise SystemExit("The app did not reach the stopped state after switching away.")
     shell("am", "start", "-W", "-n", f"{PACKAGE}/com.aqaraassistant.app.MainActivity")
     if shell("pidof", PACKAGE) != pid:
         raise SystemExit("Process changed during the app-switch regression.")

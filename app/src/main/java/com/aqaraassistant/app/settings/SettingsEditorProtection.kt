@@ -23,7 +23,7 @@ internal fun ClearEditorSecretOnBackground(clear: () -> Unit) {
     val currentClear by rememberUpdatedState(clear)
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) currentClear()
+            if (event == Lifecycle.Event.ON_PAUSE) currentClear()
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
