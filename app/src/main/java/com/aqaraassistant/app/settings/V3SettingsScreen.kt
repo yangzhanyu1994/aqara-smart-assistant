@@ -42,6 +42,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -138,9 +139,16 @@ data class V3SettingsUiState(
 )
 
 private enum class SettingsTab(val label: String, val semanticsLabel: String) {
-    Models("模型配置", "AI 模型与 API"),
-    HomeMcp("家庭 MCP", "家庭连接 · MCP"),
-    Other("其他设置", "执行记录"),
+    Overview("我的", "我的"),
+    Models("AI 模型", "AI 模型与 API"),
+    Voice("语音与对话", "语音与对话"),
+    Proactive("主动智能", "主动智能"),
+    Skills("技能中心", "技能中心"),
+    HomeMcp("服务连接", "家庭连接 · MCP"),
+    History("执行记录", "执行记录"),
+    Permissions("隐私与权限", "隐私与权限"),
+    Preferences("应用设置", "应用设置"),
+    About("关于与更新", "关于与更新"),
 }
 
 private enum class Provider(val label: String) {
@@ -207,10 +215,9 @@ fun V3SettingsScreen(
     onAddCustomMcpExaPreset: () -> Unit = {},
 ) {
     val palette = LocalV3Glass.current
-    var selectedTab by remember(initialOpenHomeConnection) {
-        mutableStateOf(if (initialOpenHomeConnection) SettingsTab.HomeMcp else SettingsTab.Models)
+    var selectedTab by rememberSaveable(initialOpenHomeConnection) {
+        mutableStateOf(if (initialOpenHomeConnection) SettingsTab.HomeMcp else SettingsTab.Overview)
     }
-    var tabBackConsumed by remember { mutableStateOf(false) }
     var pendingHome by remember { mutableStateOf<AqaraCatalogHome?>(null) }
     var editor by remember { mutableStateOf<Provider?>(null) }
     var skills by remember { mutableStateOf(LocalSkillCatalog()) }
@@ -256,9 +263,8 @@ fun V3SettingsScreen(
     val onBack: () -> Unit = {
         editor = null
         skillInspectionConfirm = false
-        if (selectedTab != SettingsTab.Models || tabBackConsumed) {
-            selectedTab = SettingsTab.Models
-            tabBackConsumed = false
+        if (selectedTab != SettingsTab.Overview) {
+            selectedTab = SettingsTab.Overview
         } else {
             onSelectDestination(V3Destination.Home)
         }
@@ -309,7 +315,7 @@ fun V3SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column {
-                        SettingText(stringResource(R.string.settings_title), 28, 36)
+                        SettingText(if (selectedTab == SettingsTab.Overview) stringResource(R.string.settings_title) else selectedTab.label, 28, 36)
                         SettingText(
                             uiState.homeLabel ?: stringResource(R.string.settings_home_disconnected),
                             13, 18, color = palette.secondaryText,
@@ -347,38 +353,43 @@ fun V3SettingsScreen(
 
                 Spacer(Modifier.height(14.dp))
 
-                // 3-Tab Switcher: 模型配置 | 家庭 MCP | 其他设置
-                Row(
-                    Modifier.fillMaxWidth().settingsGlass(18.dp).padding(4.dp).selectableGroup(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    SettingsTab.entries.forEach { tab ->
-                        val active = tab == selectedTab
-                        Box(
-                            Modifier.weight(1f).heightIn(min = 42.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(if (active) palette.chipSelectedFill else Color.Transparent)
-                                .semantics { contentDescription = tab.semanticsLabel }
-                                .selectable(active, role = Role.Tab, onClick = {
-                                    selectedTab = tab
-                                    tabBackConsumed = true
-                                }),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                tab.label,
-                                color = if (active) palette.chipSelectedText else palette.onGlass,
-                                fontSize = 14.sp,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                            )
-                        }
-                    }
+                if (selectedTab != SettingsTab.Overview) {
+                    SettingRow("返回我的", "") { selectedTab = SettingsTab.Overview }
+                    Spacer(Modifier.height(16.dp))
                 }
-
-                Spacer(Modifier.height(16.dp))
 
                 Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
                     when (selectedTab) {
+                        SettingsTab.Overview -> {
+                            val groups = listOf(
+                                "智能助手" to listOf(
+                                    SettingsTab.Models to (uiState.textModelProfiles.firstOrNull { it.id == uiState.activeTextModelId }?.name ?: "未选择工作模型"),
+                                    SettingsTab.Voice to "识别、播报与通话",
+                                    SettingsTab.Proactive to (if (uiState.proactivePrefs.enabled) "已开启" else "已关闭"),
+                                    SettingsTab.Skills to "本机技能目录",
+                                ),
+                                "家庭与连接" to listOf(
+                                    SettingsTab.HomeMcp to (uiState.homeLabel ?: uiState.aqara.label),
+                                    SettingsTab.History to "设备操作反馈",
+                                ),
+                                "系统与安全" to listOf(
+                                    SettingsTab.Permissions to "系统授权与数字助手",
+                                    SettingsTab.Preferences to "外观与语言",
+                                    SettingsTab.About to uiState.versionName,
+                                ),
+                            )
+                            for ((heading, entries) in groups) {
+                                SettingText(heading, 13, 18, color = palette.secondaryText)
+                                Column(Modifier.fillMaxWidth().settingsGlass(18.dp).padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    for ((page, summary) in entries) {
+                                        Box(Modifier.fillMaxWidth().semantics { contentDescription = page.semanticsLabel }) {
+                                            SettingRow(page.label, summary) { selectedTab = page }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         SettingsTab.Models -> {
                             CollapsibleSettingsSection(
                                 sectionKey = "custom_models",
@@ -430,6 +441,8 @@ fun V3SettingsScreen(
                                     textModelEditor = TextModelEditorRequest()
                                 }
                             }
+                        }
+                        SettingsTab.Voice -> {
                             CollapsibleSettingsSection(
                                 sectionKey = "stt",
                                 title = stringResource(R.string.section_stt),
@@ -489,6 +502,8 @@ fun V3SettingsScreen(
                                     onTestVoicePlayback.takeIf { ttsReady },
                                 )
                             }
+                        }
+                        SettingsTab.Permissions -> {
                             val permRows = permSnapshot.let { AppPermissionStatus.allRows(skillContext) }
                             val permReady = permRows.all { it.granted }
                             CollapsibleSettingsSection(
@@ -519,6 +534,28 @@ fun V3SettingsScreen(
                                         else stringResource(R.string.perm_denied),
                                         ready = row.granted,
                                     ) { onPermissionAction(row.kind) }
+                                }
+                            }
+                            CollapsibleSettingsSection(
+                                sectionKey = "digital_assistant",
+                                title = stringResource(R.string.section_digital_assistant),
+                                summary = stringResource(R.string.section_digital_assistant_summary),
+                                ready = true,
+                                state = fold,
+                            ) {
+                                SettingRow("设为手机默认数字助手", "长按电源键或手势唤醒 Aqara 智慧助手（点击前往系统设置）") {
+                                    try {
+                                        val intent = Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).apply {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        skillContext.startActivity(intent)
+                                    } catch (_: Exception) {
+                                        try {
+                                            skillContext.startActivity(Intent(Settings.ACTION_SETTINGS).apply {
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            })
+                                        } catch (_: Exception) {}
+                                    }
                                 }
                             }
                         }
@@ -576,7 +613,7 @@ fun V3SettingsScreen(
                             }
                         }
 
-                        SettingsTab.Other -> {
+                        SettingsTab.Proactive -> {
                             CollapsibleSettingsSection(
                                 sectionKey = "proactive",
                                 title = stringResource(R.string.section_proactive),
@@ -613,6 +650,23 @@ fun V3SettingsScreen(
                                 ) { onClearProactiveHistory() }
                             }
                             CollapsibleSettingsSection(
+                                sectionKey = "memory_graph",
+                                title = stringResource(R.string.section_memory_graph, uiState.memoryTriples.size),
+                                summary = stringResource(R.string.hub_section_memory_summary, uiState.memoryTriples.size),
+                                ready = uiState.memoryTriples.isNotEmpty(),
+                                state = fold,
+                            ) {
+                                MemoryGraphSection(
+                                    triples = uiState.memoryTriples,
+                                    onAddTriple = onAddMemoryTriple,
+                                    onUpdateTriple = onUpdateMemoryTriple,
+                                    onDeleteTriple = onDeleteMemoryTriple,
+                                    onClearAll = onClearMemoryGraph,
+                                )
+                            }
+                        }
+                        SettingsTab.Preferences -> {
+                            CollapsibleSettingsSection(
                                 sectionKey = "theme",
                                 title = stringResource(R.string.section_theme),
                                 summary = uiState.voicePrefs.themeMode.label,
@@ -635,6 +689,8 @@ fun V3SettingsScreen(
                                     onSelectAppLanguage(next)
                                 }
                             }
+                        }
+                        SettingsTab.History -> {
                             CollapsibleSettingsSection(
                                 sectionKey = "execution_history",
                                 title = stringResource(R.string.section_execution_history),
@@ -656,43 +712,8 @@ fun V3SettingsScreen(
                                     }
                                 }
                             }
-                            CollapsibleSettingsSection(
-                                sectionKey = "digital_assistant",
-                                title = stringResource(R.string.section_digital_assistant),
-                                summary = stringResource(R.string.section_digital_assistant_summary),
-                                ready = true,
-                                state = fold,
-                            ) {
-                                SettingRow("设为手机默认数字助手", "长按电源键或手势唤醒 Aqara 智慧助手（点击前往系统设置）") {
-                                    try {
-                                        val intent = Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).apply {
-                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        }
-                                        skillContext.startActivity(intent)
-                                    } catch (_: Exception) {
-                                        try {
-                                            skillContext.startActivity(Intent(Settings.ACTION_SETTINGS).apply {
-                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                            })
-                                        } catch (_: Exception) {}
-                                    }
-                                }
-                            }
-                            CollapsibleSettingsSection(
-                                sectionKey = "memory_graph",
-                                title = stringResource(R.string.section_memory_graph, uiState.memoryTriples.size),
-                                summary = stringResource(R.string.hub_section_memory_summary, uiState.memoryTriples.size),
-                                ready = uiState.memoryTriples.isNotEmpty(),
-                                state = fold,
-                            ) {
-                                MemoryGraphSection(
-                                    triples = uiState.memoryTriples,
-                                    onAddTriple = onAddMemoryTriple,
-                                    onUpdateTriple = onUpdateMemoryTriple,
-                                    onDeleteTriple = onDeleteMemoryTriple,
-                                    onClearAll = onClearMemoryGraph,
-                                )
-                            }
+                        }
+                        SettingsTab.Skills -> {
                             CollapsibleSettingsSection(
                                 sectionKey = "local_skills",
                                 title = stringResource(R.string.section_local_skills),
@@ -714,6 +735,8 @@ fun V3SettingsScreen(
                                     onInspect = { skillInspectionConfirm = true },
                                 )
                             }
+                        }
+                        SettingsTab.About -> {
                             CollapsibleSettingsSection(
                                 sectionKey = "about",
                                 title = stringResource(R.string.section_about),
@@ -778,7 +801,7 @@ fun V3SettingsScreen(
         }
     }
 
-    if (selectedTab == SettingsTab.Other && skillInspectionConfirm) {
+    if (selectedTab == SettingsTab.Skills && skillInspectionConfirm) {
         AlertDialog(
             onDismissRequest = { skillInspectionConfirm = false },
             title = { Text("检查本机目录？") },
