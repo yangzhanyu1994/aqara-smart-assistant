@@ -345,6 +345,9 @@ def check_custom_mcp_single_card():
         time.sleep(1.5)
     else:
         raise SystemExit("Custom MCP save did not show a server card.")
+    if matching(saved, "保存到本机", exact=True):
+        shell("input", "keyevent", "4")
+        saved = wait_for("CI 测试 MCP", exact=True)
     cards = matching(saved, "CI 测试 MCP", exact=True)
     if len(cards) != 1:
         raise SystemExit(f"Expected exactly one MCP card, found {len(cards)}.")
