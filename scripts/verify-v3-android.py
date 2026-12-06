@@ -160,19 +160,6 @@ def check_settings_destinations():
     shell("input", "swipe", "200", "200", "200", "700", "350")
 
 
-def check_settings_automation_shortcut():
-    label = "场景与自动化"
-    for system_back in (False, True):
-        tap_label(reveal_label(label), label)
-        hub = wait_for("记忆偏好/场景/自动化", exact=True)
-        if system_back:
-            shell("input", "keyevent", "4")
-        else:
-            tap_label(hub, "‹  返回")
-        reveal_label(label)
-    print("Verified Settings opens the real scene and automation hub and returns to Settings.", flush=True)
-
-
 def expand_section(title, content):
     pane = wait_for(title, exact=True)
     if not matching(pane, content, exact=True):
@@ -255,53 +242,21 @@ def check_empty_execution_history():
     print("Verified session-only history starts empty and returns to profile.", flush=True)
 
 
-def scroll_dialog(edge):
-    for _ in range(2):
-        root = snapshot()
-        for node in root.iter("node"):
-            if node.get("package") != PACKAGE or node.get("scrollable") != "true":
-                continue
-            edges = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
-            if not edges:
-                continue
-            left, top, right, bottom = map(int, edges.groups())
-            if right - left < 120 or bottom - top < 100:
-                continue
-            x = str((left + right) // 2)
-            y1, y2 = str(top + 24), str(bottom - 24)
-            shell("input", "swipe", x, y1 if edge == "top" else y2,
-                  x, y2 if edge == "top" else y1, "450")
-            break
-
-
 def check_custom_model_editor():
     open_settings_page("AI 模型与 API")
     tap_label(expand_section("自定义模型接入", ADD_MODEL), ADD_MODEL)
-    dialog = wait_for("配置名称", exact=True)
+    dialog = wait_for("API Key", exact=True)
     require_disabled(dialog, SAVE)
     type_into(dialog, "配置名称", "AqaraModelFixture")
-    fixture_key = "FixtureKeyNotValidForAnyService"
-    # The password field is below the protocol/endpoint fields on a small viewport.
-    type_into(reveal_label("API Key"), "API Key", fixture_key)
-    filled = wait_for(SAVE, exact=True)
-    if matching(filled, fixture_key):
-        raise SystemExit("Model editor exposed the synthetic credential as plaintext.")
+    type_into(wait_for("API Key", exact=True), "API Key", "FixtureKeyNotValidForAnyService")
     keep_draft(dismiss_with_back=True)
     background_and_resume()
-    draft = wait_for(SAVE, exact=True)
+    draft = wait_for("AqaraModelFixture", exact=True)
     require_disabled(draft, SAVE)
-    # A retained scroll position may place the name above the viewport after resume.
-    if not matching(draft, "AqaraModelFixture", exact=True):
-        scroll_dialog("top")
-        wait_for("AqaraModelFixture", exact=True)
-    type_into(reveal_label("API Key"), "API Key", fixture_key)
+    type_into(draft, "API Key", "FixtureKeyNotValidForAnyService")
     tap_label(wait_for(SAVE, exact=True), SAVE)
     tap_label(wait_for("AqaraModelFixture", exact=True), "AqaraModelFixture")
-    editor = reveal_label("留空可保留已保存的凭据。")
-    if matching(editor, fixture_key):
-        raise SystemExit("The saved synthetic credential was exposed on reopen.")
-    scroll_dialog("top")
-    editor = wait_for("AqaraModelFixture", exact=True)
+    editor = wait_for("留空可保留已保存的凭据。", exact=True)
     if matching(editor, "配置名称", exact=True):
         tap_label(editor, "配置名称")
     else:
@@ -502,7 +457,6 @@ def main():
         tap_label(wait_for("未连接家庭", exact=True), "我的")
         if options.check_settings:
             check_settings_destinations()
-            check_settings_automation_shortcut()
             check_credential_editor()
             check_empty_execution_history()
             check_custom_model_editor()

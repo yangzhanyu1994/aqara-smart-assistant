@@ -21,7 +21,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.SecureFlagPolicy
 import com.aqaraassistant.app.R
 import com.aqaraassistant.app.settings.ClearEditorSecretOnBackground
 import com.aqaraassistant.app.settings.ConfirmSettingsDraftDiscard
@@ -68,7 +67,7 @@ internal fun CustomMcpEditorDialog(
 
     AlertDialog(
         onDismissRequest = exit,
-        properties = DialogProperties(dismissOnClickOutside = false, securePolicy = SecureFlagPolicy.SecureOn),
+        properties = DialogProperties(dismissOnClickOutside = false),
         title = { Text(initial?.displayName ?: stringResource(R.string.custom_mcp_add_service)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
