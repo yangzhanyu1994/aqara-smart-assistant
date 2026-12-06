@@ -172,6 +172,9 @@ import com.aqaraassistant.voice.VoiceResolution
 import com.aqaraassistant.voice.VoiceResolver
 import com.aqaraassistant.voice.VoiceState
 import com.aqaraassistant.app.voice.VoiceDiagnosticLogger
+import com.aqaraassistant.app.assist.AssistPostSpeakIdleGate
+import com.aqaraassistant.app.assist.AssistVoiceLoopPolicy
+import com.aqaraassistant.app.assist.AssistVoicePhase
 import com.aqaraassistant.app.voice.VoiceDismissMatcher
 import com.aqaraassistant.app.voice.VoiceSpeechActivity
 import com.aqaraassistant.app.voice.voiceCallPresentation
@@ -385,6 +388,24 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private var homeSilenceJob: Job? = null
     private var homeTurn: AndroidPcmMicrophone.Turn? = null
 
+    // Floating AssistActivity overlay (dedicated voice loop + UI state)
+    @Volatile private var assistOverlayForeground = false
+    internal val assistOverlayActiveMutable = MutableStateFlow(false)
+    internal val assistOverlayActive = assistOverlayActiveMutable.asStateFlow()
+    private val assistPhaseMutable = MutableStateFlow(AssistVoicePhase.Idle)
+    internal val assistPhase = assistPhaseMutable.asStateFlow()
+    private val assistCaptionMutable = MutableStateFlow<String?>(null)
+    internal val assistCaption = assistCaptionMutable.asStateFlow()
+    private val assistReplyMutable = MutableStateFlow<String?>(null)
+    internal val assistReply = assistReplyMutable.asStateFlow()
+    private val assistShouldCloseMutable = MutableStateFlow(false)
+    internal val assistShouldClose = assistShouldCloseMutable.asStateFlow()
+    private var assistVoiceJob: Job? = null
+    private var assistSilenceJob: Job? = null
+    private var assistIdleExitJob: Job? = null
+    private var assistTurn: AndroidPcmMicrophone.Turn? = null
+    private val assistPostSpeakIdleGate = AssistPostSpeakIdleGate()
+
     @Volatile private var foreground = false
     private val azMicrophone = AndroidPcmMicrophone(application) { foreground }
     private val azPlayback = AndroidPcmPlayback()
@@ -439,11 +460,19 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     fun setForeground(active: Boolean) {
         foreground = active
-        if (!active) {
+        if (!active && !assistOverlayForeground) {
             closeSceneShape()
             clearLight()
             cancelHoldToTalk()
             cancelAssistant()
+        }
+    }
+
+    internal fun setAssistOverlayForeground(active: Boolean) {
+        assistOverlayForeground = active
+        assistOverlayActiveMutable.value = active
+        if (!active) {
+            stopAssistFloatingVoice()
         }
     }
 
@@ -644,8 +673,137 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         homeBarTranscriptMutable.value = null
     }
 
+    internal fun stopAssistFloatingVoice() {
+        assistSilenceJob?.cancel()
+        assistSilenceJob = null
+        assistIdleExitJob?.cancel()
+        assistIdleExitJob = null
+        assistTurn?.finishInput()
+        assistTurn = null
+        assistVoiceJob?.cancel()
+        assistVoiceJob = null
+        assistPostSpeakIdleGate.disarm()
+        stopAllPlaybackNow()
+        assistPhaseMutable.value = AssistVoicePhase.Idle
+        assistCaptionMutable.value = null
+        assistReplyMutable.value = null
+        assistShouldCloseMutable.value = false
+    }
+
+    internal fun startAssistFloatingVoice(greeting: String) {
+        if (assistVoiceJob?.isActive == true) {
+            stopAssistFloatingVoice()
+        }
+        stopHomeVoiceBar()
+        interruptVoice()
+        assistVoiceJob = viewModelScope.launch {
+            assistOverlayActiveMutable.value = true
+            try {
+                awaitSessionHydration()
+                val readiness = AppSessionReadiness.evaluateVoiceAssist(readinessInput())
+                if (!readiness.ready) {
+                    val app = getApplication<Application>()
+                    assistCaptionMutable.value = readiness.userMessage(app).ifBlank {
+                        app.getString(R.string.assist_configure_hint)
+                    }
+                    assistPhaseMutable.value = AssistVoicePhase.Idle
+                    return@launch
+                }
+                var playGreeting = true
+                while (coroutineContext.isActive && assistOverlayForeground) {
+                    if (playGreeting) {
+                        assistPhaseMutable.value = AssistVoicePhase.Speaking
+                        speakBlocking(greeting)
+                        delay(220L)
+                        playGreeting = false
+                    }
+                    val heard = runAssistListeningPass()
+                    if (heard == null) {
+                        assistShouldCloseMutable.value = true
+                        break
+                    }
+                    if (handleVoiceDismiss(heard, endAfterAck = false)) break
+                    assistPhaseMutable.value = AssistVoicePhase.Processing
+                    assistReplyMutable.value = null
+                    appendChat(V3ChatRole.User, heard)
+                    val reply = executeLlmWithHomeTools(heard, forVoice = true)
+                        .trim().ifBlank { "好的，已完成。" }
+                    appendChat(V3ChatRole.Assistant, reply)
+                    assistReplyMutable.value = reply.take(200)
+                    assistPhaseMutable.value = AssistVoicePhase.Speaking
+                    speakBlocking(reply)
+                    assistPostSpeakIdleGate.armForNextListen()
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                assistCaptionMutable.value = "语音处理未完成，请再试一次"
+                assistPhaseMutable.value = AssistVoicePhase.Idle
+            } finally {
+                assistOverlayActiveMutable.value = false
+                assistPhaseMutable.value = AssistVoicePhase.Idle
+            }
+        }
+    }
+
+    /** @return final transcript or null when idle timeout requests overlay exit. */
+    private suspend fun runAssistListeningPass(): String? {
+        assistPhaseMutable.value = AssistVoicePhase.Listening
+        assistCaptionMutable.value = null
+        val turn = azMicrophone.newTurn()
+        assistTurn = turn
+        var latestInterim = ""
+        var finalText = ""
+        val idleStart = System.currentTimeMillis()
+        assistIdleExitJob?.cancel()
+        assistIdleExitJob = viewModelScope.launch {
+            while (coroutineContext.isActive) {
+                delay(200L)
+                if (assistPostSpeakIdleGate.shouldExitAfterMs(System.currentTimeMillis() - idleStart)) {
+                    assistTurn?.finishInput()
+                    return@launch
+                }
+            }
+        }
+        val asr = DoubaoRealtimeAsr { localSpeechKey(VOICE_STT) }
+        try {
+            asr.recognize(turn.frames).collect { item ->
+                when (item) {
+                    is Transcript.Interim -> {
+                        latestInterim = item.text
+                        assistCaptionMutable.value = item.text
+                        if (VoiceDismissMatcher.isDismiss(item.text)) {
+                            assistTurn?.finishInput()
+                        } else if (VoiceSpeechActivity.isValidAsrSpeech(item.text)) {
+                            assistPostSpeakIdleGate.onValidSpeech()
+                            assistSilenceJob?.cancel()
+                            assistSilenceJob = viewModelScope.launch {
+                                delay(AssistVoiceLoopPolicy.TAIL_SILENCE_MS)
+                                assistTurn?.finishInput()
+                            }
+                        }
+                    }
+                    is Transcript.Final -> {
+                        finalText = item.text
+                        assistCaptionMutable.value = item.text
+                    }
+                }
+            }
+        } finally {
+            assistSilenceJob?.cancel()
+            assistSilenceJob = null
+            assistIdleExitJob?.cancel()
+            assistIdleExitJob = null
+            assistTurn = null
+            assistPostSpeakIdleGate.disarm()
+        }
+        val heard = finalText.trim().ifBlank { latestInterim.trim() }
+        if (heard.isBlank()) return null
+        return heard
+    }
+
     internal fun tapHomeGeminiBar(greeting: String = "怎么啦，需要我做什么？") {
-        if (!foreground) return
+        if (!foreground || assistOverlayForeground) return
         if (homeBarActiveMutable.value) {
             stopHomeVoiceBar()
             return
@@ -3935,6 +4093,7 @@ class MainActivity : ComponentActivity() {
                 val memoryTriples by model.memoryTriples.collectAsState()
                 val geofenceDefaults = remember { model.defaultGeofenceCoordinates() }
                 val proactiveRecs by model.proactiveCards.collectAsState()
+                val assistOverlayActive by model.assistOverlayActive.collectAsState()
                 val homeBarActive by model.homeBarActive.collectAsState()
                 val homeBarStatus by model.homeBarStatus.collectAsState()
                 val homeBarTranscript by model.homeBarTranscript.collectAsState()
@@ -4342,7 +4501,7 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onReleaseHomeHoldToTalk = model::releaseHomeHoldToTalk,
-                        homeVoiceActive = homeBarActive,
+                        homeVoiceActive = homeBarActive && !assistOverlayActive,
                         homeVoiceStatus = homeBarStatus,
                         homeVoiceTranscript = homeBarTranscript,
                         onOpenScenes = {

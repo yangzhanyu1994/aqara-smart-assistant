@@ -25,6 +25,16 @@ Android 优先的智能家居 AI Host v1.0.6。Kotlin + Jetpack Compose，minSdk
 - [v1.0.3 发行说明](RELEASE_NOTES_v1.0.3.md)
 - [v1.0.2 发行说明](RELEASE_NOTES_v1.0.2.md)
 
+## 必读（v1.0.9 悬浮助手浮层验证记录）
+
+| 项 | 内容 |
+| --- | --- |
+| 日期（UTC+8） | 2026-12-06 |
+| 更新人 | Grok Build 云端代理 |
+| 测试结果 | 云端：`:app:testDebugUnitTest`（含 `AssistVoiceLoopTest`）、`:app:assembleDebug`；PR CI build + 单测 |
+| 来源 | 老板反馈悬浮窗透底叠主页、布局重叠；独立 Assist 任务 + 不透明浮层 + 800ms 说完自动发送 + 播报后续听 3s 无语音退出 |
+| 真机 | **未真机验证** |
+
 ## 必读（TTS + 控灯假成功修复验证记录）
 
 | 项 | 内容 |

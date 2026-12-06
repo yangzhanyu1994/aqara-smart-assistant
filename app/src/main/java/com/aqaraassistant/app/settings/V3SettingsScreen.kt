@@ -366,11 +366,13 @@ fun V3SettingsScreen(
                             Modifier.weight(1f).heightIn(min = 42.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(if (active) palette.chipSelectedFill else Color.Transparent)
-                                .semantics { contentDescription = tab.semanticsLabel }
-                                .selectable(active, role = Role.Tab, onClick = {
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = tab.semanticsLabel
+                                }
+                                .clickable(role = Role.Tab) {
                                     selectedTab = tab
                                     tabBackConsumed = true
-                                }),
+                                },
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
