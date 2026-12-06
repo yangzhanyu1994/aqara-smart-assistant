@@ -326,10 +326,9 @@ def open_custom_mcp_section():
         else:
             tap_label(pane, "家庭连接 · MCP", exact=False)
         time.sleep(0.7)
-        pane = wait_for("Aqara MCP")
+        # Aqara MCP sits in collapsed "5. 家庭 MCP" below; custom MCP header is always on this tab.
+        pane = scroll_to_label("自定义 MCP 服务")
         if not matching(pane, "添加 MCP 服务", exact=True):
-            scroll_to_label("自定义 MCP 服务")
-            pane = wait_for("自定义 MCP 服务")
             tap_label(pane, "自定义 MCP 服务", exact=False)
             time.sleep(0.6)
     for attempt in range(10):
