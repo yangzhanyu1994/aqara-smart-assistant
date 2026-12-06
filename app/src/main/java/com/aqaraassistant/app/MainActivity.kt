@@ -98,6 +98,7 @@ import com.aqaraassistant.app.time.LlmCurrentTime
 import com.aqaraassistant.app.aqaramcp.AqaraMcpChatRuntime
 import com.aqaraassistant.app.aqaramcp.AqaraMcpToolNaming
 import com.aqaraassistant.app.aqaramcp.LocalOperationLogTool
+import com.aqaraassistant.app.aqaramcp.LlmDeviceControlPolicy
 import com.aqaraassistant.app.aqaramcp.LlmToolAggregate
 import com.aqaraassistant.app.model.TextModelBuiltinProfiles
 import com.aqaraassistant.app.model.hydrateTextModelProfiles
@@ -989,7 +990,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             if (memorySummary.isNotBlank()) append("用户个人偏好知识图谱：$memorySummary。")
             append("支持口语化模糊理解：用户无需说出完整的设备或场景全称（例如说“客厅灯”、“床下那个灯带”、“H1”、“把灯调暖一点/暗一点/亮一点”），请根据上方设备列表主动推断最匹配的设备或房间直接调用工具，不要反问或拒绝；若说“暖一点→3000K，冷一点→5500K，暗一点→30%，亮一点→90%”。当用户说“设置XX模式/场景”时请调用 create_ai_scene；当用户说定时/闹钟/延迟任务时请调用 create_automation；当用户提到生活习惯或灯光偏好时请调用 save_memory_fact 记住。")
             append("地理围栏、蓝牙/WiFi 到场、传感器与时间等手机端自动化请在本 App 内通过 propose_local_automation 或「记忆偏好/场景/自动化」手动创建与试跑，不要引导用户去 Aqara App 配置地理围栏。需要精确时间请调用 get_current_time；需要日程请调用 read_calendar_events（需日历权限）；需要当前城市或区域时请调用 get_current_location。")
-            append("控灯时拿到真实核实结果后再告知用户，如未成功必须如实说明。")
+            append(LlmDeviceControlPolicy.SYSTEM_TOOL_DISCIPLINE)
         }
     }
 
@@ -1107,7 +1108,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             ),
             LocalOperationLogTool.definition(),
         )
-        if (state.value.aqara != V3CredentialStatus.Verified) return commonTools
+        if (!com.aqaraassistant.app.readiness.AppSessionReadiness.credentialUsable(state.value.aqara)) {
+            return commonTools
+        }
         return listOf(
             LlmToolDefinition(
                 name = "control_light",
@@ -1357,9 +1360,14 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 }
                 if (notes.isEmpty()) return "未提供有效的设备控制参数（开关、亮度、色温或颜色）。"
                 homeNeedsStatusRefresh = true
+                syncAllDeviceStatusesInBackground()
                 val summary = "「$displayName」：" + notes.joinToString("，")
                 appendChat(V3ChatRole.Tool, "✦ $summary")
-                summary
+                if (LlmDeviceControlPolicy.toolResultLooksLikeFailure(summary)) {
+                    "【设备控制未确认成功】$summary"
+                } else {
+                    summary
+                }
             }
             else -> "不支持的工具：${proposal.name}"
         }
@@ -1481,7 +1489,11 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                             ""
                         },
                     )
-                    if (forVoice) append(" 请用自然口语化的简短中文回复，适合语音对话朗读。")
+                    if (forVoice) {
+                        append(" 请用自然口语化的简短中文回复，适合语音对话朗读。")
+                        append(" ")
+                        append(LlmDeviceControlPolicy.SYSTEM_TOOL_DISCIPLINE)
+                    }
                 },
             ),
         )

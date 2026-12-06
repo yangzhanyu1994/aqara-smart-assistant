@@ -52,6 +52,40 @@ class AqaraMcpLlmBridgeTest {
     }
 
     @Test
+    fun deviceControlRemoteNameIsNamespacedAndNotLocalCollision() {
+        val llmName = AqaraMcpLlmBridge.uniqueLlmName("device_status_control")
+        assertEquals("aqara__device_status_control", llmName)
+        assertTrue(llmName != "control_light")
+    }
+
+    @Test
+    fun sanitizedDeviceControlSchemaKeepsRequiredFields() {
+        val raw = buildJsonObject {
+            put("type", "object")
+            put("properties", buildJsonObject {
+                put("device_ids", buildJsonObject {
+                    put("type", "array")
+                    put("description", "endpoint ids")
+                })
+                put("attribute", buildJsonObject {
+                    put("type", "string")
+                })
+                put("action", buildJsonObject {
+                    put("type", "string")
+                })
+            })
+            put("required", kotlinx.serialization.json.buildJsonArray {
+                add(kotlinx.serialization.json.JsonPrimitive("device_ids"))
+                add(kotlinx.serialization.json.JsonPrimitive("attribute"))
+            })
+        }
+        val sanitized = LlmToolSchemaSanitizer.sanitize(TextModelProtocol.OPENAI_COMPATIBLE, raw)
+        assertEquals("object", sanitized["type"]?.toString()?.trim('"'))
+        assertTrue(sanitized["properties"]?.toString()?.contains("device_ids") == true)
+        assertTrue(sanitized["required"]?.toString()?.contains("device_ids") == true)
+    }
+
+    @Test
     fun bridgeMapsDiscoveredTools() {
         val tools = listOf(
             McpTool("device_log_inquiry", "读取设备日志", buildJsonObject { put("type", "object") }),
