@@ -12,6 +12,8 @@ class AssistFloatingOverlayPaparazziTest {
         theme = "android:Theme.Material.NoActionBar",
     )
 
+  private val wideDevice = DeviceConfig.PIXEL_5.copy(screenWidth = 860, screenHeight = 720)
+
     @Test
     fun listeningState() {
         paparazzi.snapshot {
@@ -44,12 +46,12 @@ class AssistFloatingOverlayPaparazziTest {
 
     @Test
     fun compareListening() {
+        paparazzi.unsafeUpdateConfig(deviceConfig = wideDevice)
         paparazzi.snapshot {
             AssistMikaComparisonScene(
                 phase = AssistVoicePhase.Listening,
-                mikaPhaseLabel = "正在听…",
-                mikaSubtitle = "胶囊卡片 322dp · 圆角 22dp",
-                caption = "帮我关掉客厅的灯",
+                aqaraCaption = "帮我关掉客厅的灯",
+                mikaStatus = "正在听…",
                 mikaBody = "帮我关掉客厅的灯",
             )
         }
@@ -57,12 +59,12 @@ class AssistFloatingOverlayPaparazziTest {
 
     @Test
     fun compareThinking() {
+        paparazzi.unsafeUpdateConfig(deviceConfig = wideDevice)
         paparazzi.snapshot {
             AssistMikaComparisonScene(
                 phase = AssistVoicePhase.Processing,
-                mikaPhaseLabel = "思考中…",
-                mikaSubtitle = "OrbMotion · 思考动效",
-                reply = "正在查询设备状态…",
+                aqaraReply = "正在查询设备状态…",
+                mikaStatus = "思考中…",
                 mikaBody = "正在查询设备状态…",
             )
         }
@@ -70,12 +72,12 @@ class AssistFloatingOverlayPaparazziTest {
 
     @Test
     fun compareSpeaking() {
+        paparazzi.unsafeUpdateConfig(deviceConfig = wideDevice)
         paparazzi.snapshot {
             AssistMikaComparisonScene(
                 phase = AssistVoicePhase.Speaking,
-                mikaPhaseLabel = "播报中…",
-                mikaSubtitle = "底部小卡片 · 非全屏 dim",
-                reply = "好的，我已经为你关闭客厅的灯。",
+                aqaraReply = "好的，我已经为你关闭客厅的灯。",
+                mikaStatus = "播报中…",
                 mikaBody = "好的，我已经为你关闭客厅的灯。",
             )
         }
