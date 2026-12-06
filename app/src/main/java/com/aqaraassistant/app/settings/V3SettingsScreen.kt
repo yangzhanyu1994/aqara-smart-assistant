@@ -369,10 +369,10 @@ fun V3SettingsScreen(
                                 .semantics(mergeDescendants = true) {
                                     contentDescription = tab.semanticsLabel
                                 }
-                                .selectable(active, role = Role.Tab, onClick = {
+                                .clickable(role = Role.Tab) {
                                     selectedTab = tab
                                     tabBackConsumed = true
-                                }),
+                                },
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(

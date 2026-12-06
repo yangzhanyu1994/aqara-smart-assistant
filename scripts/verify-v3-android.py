@@ -340,17 +340,40 @@ def on_home_mcp_settings_tab(root):
 
 
 def try_tap_label(root, label, *, exact=True):
-    centers = set()
+    candidates = []
     for node in matching(root, label, exact=exact):
         edges = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
         if not edges:
             continue
         left, top, right, bottom = map(int, edges.groups())
         if 0 <= left < right <= 390 and 0 <= top < bottom <= 860:
-            centers.add(((left + right) // 2, (top + bottom) // 2))
-    if len(centers) != 1:
+            area = (right - left) * (bottom - top)
+            candidates.append((area, (left + right) // 2, (top + bottom) // 2))
+    if not candidates:
         return False
-    tap_point(*centers.pop())
+    _, x, y = max(candidates, key=lambda item: item[0])
+    tap_point(x, y)
+    return True
+
+
+def try_tap_resource_id(root, fragment):
+    candidates = []
+    for node in root.iter("node"):
+        if node.get("package") != PACKAGE:
+            continue
+        if fragment not in node.get("resource-id", ""):
+            continue
+        edges = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
+        if not edges:
+            continue
+        left, top, right, bottom = map(int, edges.groups())
+        if 0 <= left < right <= 390 and 0 <= top < bottom <= 860:
+            area = (right - left) * (bottom - top)
+            candidates.append((area, (left + right) // 2, (top + bottom) // 2))
+    if not candidates:
+        return False
+    _, x, y = max(candidates, key=lambda item: item[0])
+    tap_point(x, y)
     return True
 
 
@@ -361,9 +384,11 @@ def tap_settings_home_mcp_tab():
         root = snapshot()
         if on_home_mcp_settings_tab(root):
             return root
-        tapped = try_tap_label(root, "家庭连接 · MCP", exact=True)
-        if not tapped:
-            tapped = try_tap_label(root, "家庭 MCP", exact=True)
+        tapped = (
+            try_tap_resource_id(root, "settings_tab_HomeMcp")
+            or try_tap_label(root, "家庭连接 · MCP", exact=True)
+            or try_tap_label(root, "家庭 MCP", exact=True)
+        )
         if not tapped:
             tap_point(195, 268)
         time.sleep(1.0)
