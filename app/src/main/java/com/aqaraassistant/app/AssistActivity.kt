@@ -1,15 +1,14 @@
 package com.aqaraassistant.app
 
 import android.Manifest
-import android.content.Intent
+import android.graphics.Color
 import android.os.Bundle
+import androidx.core.view.WindowCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -41,6 +40,9 @@ class AssistActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
         model = appHomeModel()
 
         setContent {
@@ -78,35 +80,25 @@ class AssistActivity : ComponentActivity() {
             }
             val palette = if (useDark) V3GlassPalette.Night else V3GlassPalette.Day
 
-            MaterialTheme(colorScheme = darkColorScheme()) {
-                CompositionLocalProvider(LocalV3Glass provides palette) {
-                    AssistFloatingOverlay(
-                        phase = phase,
-                        caption = caption,
-                        reply = reply,
-                        hintLine = if (phase == AssistVoicePhase.Idle) caption else null,
-                        onDismissOverlay = {
-                            model.stopAssistFloatingVoice()
-                            finish()
-                        },
-                        onClose = {
-                            model.stopAssistFloatingVoice()
-                            finish()
-                        },
-                        onStop = {
-                            model.stopAssistFloatingVoice()
-                        },
-                        onOpenHome = {
-                            model.stopAssistFloatingVoice()
-                            startActivity(
-                                Intent(this@AssistActivity, MainActivity::class.java).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                                },
-                            )
-                            finish()
-                        },
-                    )
-                }
+            CompositionLocalProvider(LocalV3Glass provides palette) {
+                AssistFloatingOverlay(
+                    phase = phase,
+                    caption = caption,
+                    reply = reply,
+                    hintLine = if (phase == AssistVoicePhase.Idle) caption else null,
+                    onDismissOverlay = {
+                        model.stopAssistFloatingVoice()
+                        finish()
+                    },
+                    onClose = {
+                        model.stopAssistFloatingVoice()
+                        finish()
+                    },
+                    onStop = {
+                        model.stopAssistFloatingVoice()
+                        finish()
+                    },
+                )
             }
         }
     }
