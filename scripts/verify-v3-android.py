@@ -323,17 +323,62 @@ def scroll_settings_to_top():
         time.sleep(0.35)
 
 
+def tap_point(x, y):
+    shell("input", "tap", str(x), str(y))
+
+
+HOME_MCP_TAB_BODY = (
+    "添加 MCP 服务",
+    "自定义 MCP 服务",
+    "5. 家庭 MCP",
+    "远程 Streamable HTTP",
+)
+
+
+def on_home_mcp_settings_tab(root):
+    return any(matching(root, label) for label in HOME_MCP_TAB_BODY)
+
+
+def tap_settings_home_mcp_tab():
+    """Home MCP tab content is composed only when selectedTab == HomeMcp."""
+    scroll_settings_to_top()
+    for _ in range(8):
+        root = snapshot()
+        if on_home_mcp_settings_tab(root):
+            return root
+        tab_coords = []
+        for node in matching(root, "家庭 MCP", exact=True):
+            edges = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
+            if not edges:
+                continue
+            left, top, right, bottom = map(int, edges.groups())
+            if 0 <= left < right <= 390 and 0 <= top < bottom <= 860:
+                tab_coords.append(((left + right) // 2, (top + bottom) // 2))
+        if tab_coords:
+            tab_coords.sort(key=lambda pair: pair[1])
+            x, y = tab_coords[0]
+            tap_point(x, y)
+            time.sleep(0.4)
+            tap_point(x, y)
+        else:
+            for label in ("家庭连接 · MCP", "家庭 MCP"):
+                nodes = matching(root, label, exact=(label == "家庭 MCP"))
+                if len(nodes) == 1:
+                    edges = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", nodes[0].get("bounds", ""))
+                    if edges:
+                        left, top, right, bottom = map(int, edges.groups())
+                        tap_point((left + right) // 2, (top + bottom) // 2)
+                        break
+            else:
+                tap_point(195, 268)
+        time.sleep(1.0)
+    raise SystemExit("Could not select Home MCP settings tab.")
+
+
 def open_custom_mcp_section():
     """Custom MCP lives on the 家庭 MCP settings tab (collapsible section, collapsed by default)."""
     wait_for("AI 模型与 API")
-    scroll_settings_to_top()
-    for _ in range(4):
-        root = snapshot()
-        if matching(root, "添加 MCP 服务", exact=True) or matching(root, "自定义 MCP 服务"):
-            break
-        # Hit the selectable tab via semantics on the clickable parent (not the Text leaf).
-        tap_label(root, "家庭连接 · MCP", exact=False)
-        time.sleep(1.0)
+    tap_settings_home_mcp_tab()
     for attempt in range(16):
         root = snapshot()
         if matching(root, "添加 MCP 服务", exact=True):
