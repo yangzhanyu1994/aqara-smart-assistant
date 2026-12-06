@@ -76,7 +76,7 @@ jobs:
 
   emulator-smoke:
     name: Android 35 emulator launch
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/m1/') || startsWith(github.head_ref, 'm1/') || startsWith(github.ref, 'refs/heads/m2/') || startsWith(github.head_ref, 'm2/') || github.ref == 'refs/heads/prep/m3-on-v3' || github.ref == 'refs/heads/prep/m4-voice-v3' || github.ref == 'refs/heads/integration/v3-voice-offline' || github.ref == 'refs/heads/integration/handset-acceptance' || github.ref == 'refs/heads/prep/gemini-text-selection' || github.ref == 'refs/heads/integration/handset-feature-batch'
+    if: github.ref == 'refs/heads/main' || github.head_ref == 'feature/v3.1-settings-navigation' || startsWith(github.ref, 'refs/heads/m1/') || startsWith(github.head_ref, 'm1/') || startsWith(github.ref, 'refs/heads/m2/') || startsWith(github.head_ref, 'm2/') || github.ref == 'refs/heads/prep/m3-on-v3' || github.ref == 'refs/heads/prep/m4-voice-v3' || github.ref == 'refs/heads/integration/v3-voice-offline' || github.ref == 'refs/heads/integration/handset-acceptance' || github.ref == 'refs/heads/prep/gemini-text-selection' || github.ref == 'refs/heads/integration/handset-feature-batch'
     needs: build
     env:
       AQARA_TEST_PACKAGE: ${{ (github.ref == 'refs/heads/integration/handset-feature-batch') && 'com.aqaraassistant.app.v3preview' || 'com.aqaraassistant.app.m1check' }}
@@ -201,13 +201,7 @@ jobs:
 
       - name: Verify offline V3 navigation at Figma viewport
         run: |
-          extra=()
-          if [[ "$GITHUB_REF" == "refs/heads/prep/gemini-text-selection" ]]; then
-            extra+=(--check-gemini-fixture)
-          elif [[ "$GITHUB_REF" == "refs/heads/integration/handset-feature-batch" ]]; then
-            extra+=(--check-gemini-fixture --check-skills --import-skill-fixture)
-          fi
-          python3 scripts/verify-v3-android.py --assistant deepseek --check-voice-deny --check-scenes --check-settings "${extra[@]}"
+          python3 -u scripts/verify-v3-android.py --assistant deepseek --check-voice-deny --check-scenes --check-settings --check-skills --import-skill-fixture
       - name: Upload reference-size V3 home screenshot
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4

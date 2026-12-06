@@ -40,8 +40,8 @@ import com.aqaraassistant.app.R
 import com.aqaraassistant.designsystem.LocalV3Glass
 import com.aqaraassistant.designsystem.V3Glass
 
-internal class CollapsibleSectionState {
-    private val expanded = mutableStateMapOf<String, Boolean>()
+internal class CollapsibleSectionState(openHome: Boolean) {
+    private val expanded = mutableStateMapOf("home_mcp" to openHome)
 
     fun isExpanded(key: String): Boolean = expanded[key] == true
 
@@ -51,7 +51,8 @@ internal class CollapsibleSectionState {
 }
 
 @Composable
-internal fun rememberCollapsibleSectionState(): CollapsibleSectionState = remember { CollapsibleSectionState() }
+internal fun rememberCollapsibleSectionState(openHome: Boolean = false): CollapsibleSectionState =
+    remember(openHome) { CollapsibleSectionState(openHome) }
 
 @Composable
 internal fun Modifier.settingsGlass(corner: Dp): Modifier {

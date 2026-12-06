@@ -1,5 +1,6 @@
 package com.aqaraassistant.app.settings
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
@@ -16,8 +17,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.window.DialogProperties
 import com.aqaraassistant.app.R
 import com.aqaraassistant.app.model.TextModelProfile
 import com.aqaraassistant.app.model.TextModelProtocol
@@ -31,27 +34,35 @@ data class TextModelEditorRequest(
 internal fun TextModelProfileEditorDialog(
     request: TextModelEditorRequest?,
     onDismiss: () -> Unit,
-    onSave: (TextModelProfile, apiKey: String) -> Unit,
+    hasSavedKey: Boolean,
+    onSave: (TextModelProfile, apiKey: String?, onResult: (Boolean) -> Unit) -> Unit,
 ) {
     if (request == null) return
     val existing = request.existing
-    var name by remember(existing) { mutableStateOf(existing?.name.orEmpty()) }
-    var protocol by remember(existing) { mutableStateOf(existing?.protocol ?: TextModelProtocol.OPENAI_COMPATIBLE) }
-    var endpoint by remember(existing) {
-        mutableStateOf(
-            existing?.endpoint.orEmpty().ifBlank {
-                when (existing?.protocol ?: TextModelProtocol.OPENAI_COMPATIBLE) {
-                    TextModelProtocol.OPENAI_COMPATIBLE -> "https://api.deepseek.com"
-                    TextModelProtocol.ANTHROPIC -> "https://api.anthropic.com"
-                    TextModelProtocol.GEMINI_NATIVE -> ""
-                }
-            },
-        )
-    }
-    var model by remember(existing) { mutableStateOf(existing?.model.orEmpty().ifBlank { "deepseek-chat" }) }
+    val initialName = existing?.name.orEmpty()
+    val initialProtocol = existing?.protocol ?: TextModelProtocol.OPENAI_COMPATIBLE
+    val initialEndpoint = existing?.endpoint ?: "https://api.deepseek.com"
+    val initialModel = existing?.model ?: "deepseek-chat"
+    val id = remember(existing) { existing?.id ?: "p" + UUID.randomUUID().toString().replace("-", "").take(12) }
+    var name by remember(existing) { mutableStateOf(initialName) }
+    var protocol by remember(existing) { mutableStateOf(initialProtocol) }
+    var endpoint by remember(existing) { mutableStateOf(initialEndpoint) }
+    var model by remember(existing) { mutableStateOf(initialModel) }
     var apiKey by remember(existing) { mutableStateOf("") }
-  AlertDialog(
-        onDismissRequest = onDismiss,
+    val protection = rememberEditorProtection()
+    ClearEditorSecretOnBackground { apiKey = "" }
+    val dirty = name != initialName || protocol != initialProtocol || endpoint != initialEndpoint ||
+        model != initialModel || apiKey.isNotEmpty()
+    val exit = { protection.requestExit(dirty, onDismiss) }
+    val effectiveEndpoint = if (protocol == TextModelProtocol.GEMINI_NATIVE) "" else endpoint.trim()
+    val profile = TextModelProfile.create(id, name.trim(), protocol, model.trim(), effectiveEndpoint)
+        ?.takeIf { protocol == TextModelProtocol.GEMINI_NATIVE || isSettingsHttpsEndpoint(effectiveEndpoint) }
+    val keepKey = hasSavedKey && existing != null && profile?.protocol == existing.protocol &&
+        profile.endpoint == existing.endpoint
+
+    AlertDialog(
+        onDismissRequest = exit,
+        properties = DialogProperties(dismissOnClickOutside = false),
         title = { Text(if (existing == null) stringResource(R.string.custom_models_add) else existing.name) },
         text = {
             Column(
@@ -60,25 +71,31 @@ internal fun TextModelProfileEditorDialog(
             ) {
                 OutlinedTextField(
                     value = name,
+                    enabled = !protection.saving,
                     onValueChange = { name = it },
                     label = { Text(stringResource(R.string.field_display_name)) },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                 )
-                Text(stringResource(R.string.section_custom_models))
-                TextButton(onClick = { protocol = TextModelProtocol.OPENAI_COMPATIBLE }) {
-                    Text(stringResource(R.string.protocol_openai))
-                }
-                TextButton(onClick = { protocol = TextModelProtocol.ANTHROPIC }) {
-                    Text(stringResource(R.string.protocol_anthropic))
-                }
-                TextButton(onClick = { protocol = TextModelProtocol.GEMINI_NATIVE }) {
-                    Text(stringResource(R.string.protocol_gemini))
+                TextModelProtocol.entries.forEach { option ->
+                    val label = stringResource(option.labelResource)
+                    TextButton(enabled = !protection.saving, onClick = {
+                        if (option != protocol) {
+                            protocol = option
+                            apiKey = ""
+                        }
+                    }) {
+                        Text(if (protocol == option) "✓ $label" else label)
+                    }
                 }
                 if (protocol != TextModelProtocol.GEMINI_NATIVE) {
                     OutlinedTextField(
                         value = endpoint,
-                        onValueChange = { endpoint = it },
+                        enabled = !protection.saving,
+                        onValueChange = {
+                            endpoint = it
+                            apiKey = ""
+                        },
                         label = { Text(stringResource(R.string.field_base_url)) },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
@@ -86,6 +103,7 @@ internal fun TextModelProfileEditorDialog(
                 }
                 OutlinedTextField(
                     value = model,
+                    enabled = !protection.saving,
                     onValueChange = { model = it },
                     label = { Text(stringResource(R.string.field_model_id)) },
                     modifier = Modifier.fillMaxWidth(),
@@ -93,25 +111,44 @@ internal fun TextModelProfileEditorDialog(
                 )
                 OutlinedTextField(
                     value = apiKey,
+                    enabled = !protection.saving,
                     onValueChange = { apiKey = it },
                     label = { Text(stringResource(R.string.field_api_key)) },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    supportingText = {
+                        if (keepKey) Text(stringResource(R.string.editor_keep_saved_secret))
+                    },
                 )
+                if (profile == null && name.isNotBlank() && model.isNotBlank()) {
+                    Text(stringResource(R.string.editor_invalid_model))
+                }
+                if (protection.saveFailed) Text(stringResource(R.string.editor_save_failed))
             }
         },
         confirmButton = {
             TextButton(
-                enabled = name.isNotBlank() && model.isNotBlank() && apiKey.isNotBlank(),
+                enabled = !protection.saving && profile != null && (keepKey || apiKey.isNotBlank()),
                 onClick = {
-                    val id = existing?.id ?: "p${UUID.randomUUID().toString().replace("-", "").take(12)}"
-                    val profile = TextModelProfile.create(id, name.trim(), protocol, model.trim(), endpoint.trim())
-                        ?: return@TextButton
-                    onSave(profile, apiKey.trim())
+                    val valid = profile ?: return@TextButton
+                    protection.save(onDismiss) { done ->
+                        onSave(valid, apiKey.trim().takeIf(String::isNotEmpty), done)
+                    }
                 },
-            ) { Text(stringResource(R.string.action_save_local)) }
+            ) { Text(stringResource(if (protection.saving) R.string.editor_saving else R.string.action_save_local)) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } },
+        dismissButton = {
+            TextButton(enabled = !protection.saving, onClick = exit) { Text(stringResource(R.string.action_cancel)) }
+        },
     )
+    ConfirmSettingsDraftDiscard(protection, onDismiss)
 }
+
+internal val TextModelProtocol.labelResource: Int
+    get() = when (this) {
+        TextModelProtocol.OPENAI_COMPATIBLE -> R.string.protocol_openai
+        TextModelProtocol.ANTHROPIC -> R.string.protocol_anthropic
+        TextModelProtocol.GEMINI_NATIVE -> R.string.protocol_gemini
+    }
