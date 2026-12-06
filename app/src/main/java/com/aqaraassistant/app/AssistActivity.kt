@@ -10,7 +10,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -20,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
 import com.aqaraassistant.app.assist.AssistFloatingOverlay
+import com.aqaraassistant.app.assist.AssistVoicePhase
 import com.aqaraassistant.app.storage.ThemePreference
 import com.aqaraassistant.designsystem.LocalV3Glass
 import com.aqaraassistant.designsystem.V3GlassPalette
@@ -29,11 +29,12 @@ class AssistActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        model.setAssistOverlayForeground(true)
         model.setForeground(true)
     }
 
     override fun onPause() {
-        model.stopHomeVoiceBar()
+        model.setAssistOverlayForeground(false)
         model.setForeground(false)
         super.onPause()
     }
@@ -41,28 +42,32 @@ class AssistActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         model = appHomeModel()
-        model.setForeground(true)
 
         setContent {
             val screen by model.state.collectAsState()
-            val active by model.homeBarActive.collectAsState()
-            val status by model.homeBarStatus.collectAsState()
-            val transcript by model.homeBarTranscript.collectAsState()
+            val phase by model.assistPhase.collectAsState()
+            val caption by model.assistCaption.collectAsState()
+            val reply by model.assistReply.collectAsState()
             var micGranted by remember { mutableStateOf(model.hasMicrophonePermission()) }
+            val shouldClose by model.assistShouldClose.collectAsState()
             val greeting = stringResource(R.string.voice_greeting)
             val permissionLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission(),
             ) { granted ->
                 micGranted = granted
-                if (granted) model.tapHomeGeminiBar(greeting = greeting)
+                if (granted) model.startAssistFloatingVoice(greeting)
             }
 
             LaunchedEffect(Unit) {
                 if (micGranted) {
-                    model.tapHomeGeminiBar(greeting = greeting)
+                    model.startAssistFloatingVoice(greeting)
                 } else {
                     permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 }
+            }
+
+            LaunchedEffect(shouldClose) {
+                if (shouldClose) finish()
             }
 
             val systemDark = isSystemInDarkTheme()
@@ -72,38 +77,27 @@ class AssistActivity : ComponentActivity() {
                 ThemePreference.Night -> true
             }
             val palette = if (useDark) V3GlassPalette.Night else V3GlassPalette.Day
-            val scheme = if (useDark) darkColorScheme() else lightColorScheme()
 
-            MaterialTheme(colorScheme = scheme) {
+            MaterialTheme(colorScheme = darkColorScheme()) {
                 CompositionLocalProvider(LocalV3Glass provides palette) {
                     AssistFloatingOverlay(
-                        voiceActive = active,
-                        statusLine = status,
-                        transcriptLine = transcript,
-                        primaryLabel = if (active) {
-                            stringResource(R.string.action_stop_speak)
-                        } else {
-                            stringResource(R.string.action_continue_speak)
-                        },
+                        phase = phase,
+                        caption = caption,
+                        reply = reply,
+                        hintLine = if (phase == AssistVoicePhase.Idle) caption else null,
                         onDismissOverlay = {
-                            model.stopHomeVoiceBar()
+                            model.stopAssistFloatingVoice()
                             finish()
                         },
                         onClose = {
-                            model.stopHomeVoiceBar()
+                            model.stopAssistFloatingVoice()
                             finish()
                         },
-                        onPrimaryAction = {
-                            if (active) {
-                                model.stopHomeVoiceBar()
-                            } else if (micGranted) {
-                                model.tapHomeGeminiBar(greeting = greeting)
-                            } else {
-                                permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                            }
+                        onStop = {
+                            model.stopAssistFloatingVoice()
                         },
                         onOpenHome = {
-                            model.stopHomeVoiceBar()
+                            model.stopAssistFloatingVoice()
                             startActivity(
                                 Intent(this@AssistActivity, MainActivity::class.java).apply {
                                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
