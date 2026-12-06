@@ -203,6 +203,11 @@ fun CustomMcpEditorDialog(
         },
         dismissButton = {
             Row {
+                if (onTestConnection != null && initial != null) {
+                    TextButton(enabled = !busy, onClick = onTestConnection) {
+                        Text(stringResource(R.string.custom_mcp_test_connection))
+                    }
+                }
                 if (onRemove != null) {
                     TextButton(onClick = { confirmDelete = true }) { Text("删除") }
                 }

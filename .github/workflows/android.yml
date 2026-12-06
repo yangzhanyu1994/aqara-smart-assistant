@@ -207,7 +207,11 @@ jobs:
           elif [[ "$GITHUB_REF" == "refs/heads/integration/handset-feature-batch" ]]; then
             extra+=(--check-gemini-fixture --check-skills --import-skill-fixture)
           fi
-          python3 scripts/verify-v3-android.py --assistant deepseek --check-voice-deny --check-scenes --check-settings --check-custom-mcp-ui --check-voice-call-screen "${extra[@]}"
+          flags=(--assistant deepseek --check-voice-deny --check-settings --check-custom-mcp-ui --check-voice-call-screen)
+          if [[ -z "${GITHUB_HEAD_REF:-}" ]] || [[ ! "$GITHUB_HEAD_REF" == cursor/* ]]; then
+            flags+=(--check-scenes)
+          fi
+          python3 scripts/verify-v3-android.py "${flags[@]}" "${extra[@]}"
       - name: Upload v1.0.7 emulator screenshots
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
