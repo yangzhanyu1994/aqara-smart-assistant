@@ -20,9 +20,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -78,7 +78,7 @@ private val AssistInk = Color(0xFF1C1C1E)
 private val AssistInk2 = Color(0xFF5F6068)
 private val AssistInk3 = Color(0xFF9A9BA3)
 private val AssistAnswer = Color(0xFF1C1C1E)
-private val AssistCardFill = Color(0xF7FFFFFF)
+private val AssistCardFill = Color.White
 private val AssistPillFill = Color(0xFFF0F0F2)
 private val AssistSendFill = Color(0xFFE4E4E8)
 
@@ -205,14 +205,14 @@ fun AssistFloatingCard(
                     }
                 }
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(8.dp))
             Text(
                 stringResource(R.string.assist_mode_auto),
                 color = AssistAccent,
                 fontSize = 14.sp,
-                modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 4.dp),
+                modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 2.dp),
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             if (answerAboveBar != null) {
                 Text(
                     answerAboveBar,
@@ -306,7 +306,7 @@ private fun AssistMessagePill() {
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp)
+            .padding(top = 4.dp, bottom = 6.dp)
             .height(AssistPillHeight)
             .clip(RoundedCornerShape(24.dp))
             .background(AssistPillFill)
@@ -315,7 +315,7 @@ private fun AssistMessagePill() {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Icon(Icons.Outlined.PhotoCamera, contentDescription = null, Modifier.size(22.dp), tint = AssistInk)
-        Icon(Icons.Outlined.CameraAlt, contentDescription = null, Modifier.size(22.dp), tint = AssistInk)
+        Icon(Icons.Outlined.Image, contentDescription = null, Modifier.size(22.dp), tint = AssistInk)
         Text(
             stringResource(R.string.assist_message_placeholder),
             modifier = Modifier.weight(1f),
