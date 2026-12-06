@@ -69,7 +69,7 @@ def tap_label(root, label, packages=(PACKAGE,)):
 def reveal_home_label(label="和家聊聊"):
     # Reacquire the accessibility tree after the viewport and after each scroll.
     # Some emulator runs already show this card without scrolling on a tall viewport.
-    for attempt in range(5):
+    for attempt in range(8):
         try:
             root = snapshot()
             if matching(root, label):
