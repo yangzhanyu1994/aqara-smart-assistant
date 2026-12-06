@@ -1,5 +1,6 @@
 package com.aqaraassistant.app.assist
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -11,61 +12,75 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aqaraassistant.app.R
-import com.aqaraassistant.designsystem.V3Orb
-import com.aqaraassistant.designsystem.V3OrbExpression
-import com.aqaraassistant.designsystem.V3OrbMode
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
+/** Side inset from [com.wangzan101.mika.assistant.AssistantOverlay] (16.dp). */
 internal val AssistCardSideMargin = 16.dp
+
+/**
+ * Gap from the card to the screen bottom when the nav inset is zero.
+ * On device, [navigationBarsPadding] sits this above the nav bar.
+ * The Mika Fork photo measures ~26dp from card to the physical bottom.
+ */
 internal val AssistCardBottomMargin = 24.dp
+
 private val AssistCardCorner = 28.dp
-internal val AssistCardMinHeight = 250.dp
-private val AssistOrbDiameter = 52.dp
+private val AssistOrbDiameter = 48.dp
 private val AssistPillHeight = 48.dp
 private val AssistSendDiameter = 36.dp
 
-private val AssistCardFill = Color(0xFFFAFAFA)
-private val AssistMikaBlue = Color(0xFF1677FF)
-private val AssistOrbBlue = Color(0xFF6BA8F0)
-private val AssistTitle = Color(0xFF262626)
-private val AssistAnswerText = Color(0xFF434343)
-private val AssistPillFill = Color(0xFFF0F0F0)
-private val AssistPillHint = Color(0xFFBFBFBF)
-private val AssistSendCircle = Color(0xFFE8E8E8)
-private val AssistIconMuted = Color(0xFF595959)
+private val AssistAccent = Color(0xFF0A7CFF)
+private val AssistInk = Color(0xFF1C1C1E)
+private val AssistInk2 = Color(0xFF5F6068)
+private val AssistInk3 = Color(0xFF9A9BA3)
+private val AssistAnswer = Color(0xFF1C1C1E)
+private val AssistCardFill = Color(0xF7FFFFFF)
+private val AssistPillFill = Color(0xFFF0F0F2)
+private val AssistSendFill = Color(0xFFE4E4E8)
 
 @Composable
 fun AssistFloatingOverlay(
@@ -98,12 +113,13 @@ fun AssistFloatingOverlay(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(bottom = AssistCardBottomMargin)
                     .padding(horizontal = AssistCardSideMargin)
+                    .padding(bottom = AssistCardBottomMargin)
+                    .widthIn(max = 540.dp)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                    ) { /* consume */ },
+                    ) { /* consume taps on the card */ },
             )
         }
     }
@@ -119,15 +135,6 @@ fun AssistFloatingCard(
     onHangUp: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val cardShape = RoundedCornerShape(AssistCardCorner)
-    val orbExpr = remember(phase) {
-        when (phase) {
-            AssistVoicePhase.Listening -> V3OrbExpression.Listening
-            AssistVoicePhase.Processing -> V3OrbExpression.Thinking
-            AssistVoicePhase.Speaking -> V3OrbExpression.Speaking
-            AssistVoicePhase.Idle -> V3OrbExpression.Idle
-        }
-    }
     val statusText = when (phase) {
         AssistVoicePhase.Listening -> stringResource(R.string.assist_status_listening)
         AssistVoicePhase.Processing -> stringResource(R.string.assist_status_thinking)
@@ -140,87 +147,154 @@ fun AssistFloatingCard(
         AssistVoicePhase.Processing, AssistVoicePhase.Speaking -> reply?.takeIf { it.isNotBlank() }
         AssistVoicePhase.Idle -> null
     }
-    val showCheckInPill = phase == AssistVoicePhase.Listening && !caption.isNullOrBlank()
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = AssistCardMinHeight)
-            .shadow(6.dp, cardShape, clip = false, ambientColor = Color.Black.copy(0.12f))
-            .clip(cardShape)
-            .background(AssistCardFill)
-            .padding(horizontal = 12.dp, vertical = 14.dp),
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(AssistCardCorner),
+        color = AssistCardFill,
+        contentColor = AssistInk,
+        shadowElevation = 10.dp,
     ) {
-        AssistTopControlsRow(onHangUp = onHangUp, onClose = onClose)
-        AssistOrbBand(expression = orbExpr)
-        Spacer(Modifier.height(8.dp))
-        Text(
-            stringResource(R.string.assist_title),
-            modifier = Modifier.fillMaxWidth(),
-            textAlign = TextAlign.Center,
-            color = AssistTitle,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            statusText,
-            modifier = Modifier.fillMaxWidth(),
-            textAlign = TextAlign.Center,
-            color = AssistMikaBlue,
-            fontSize = 13.sp,
-            maxLines = 1,
-        )
-        Spacer(Modifier.height(16.dp))
-        Text(
-            stringResource(R.string.assist_mode_auto),
-            color = AssistMikaBlue,
-            fontSize = 13.sp,
-            modifier = Modifier.padding(start = 2.dp),
-        )
-        Spacer(Modifier.height(20.dp))
-        answerAboveBar?.let { line ->
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Box(Modifier.fillMaxWidth()) {
+                Column(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(horizontal = 48.dp, vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    AssistDottedSphere(phase = phase, diameter = AssistOrbDiameter)
+                    Text(
+                        stringResource(R.string.assist_title),
+                        color = AssistInk,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        statusText,
+                        color = AssistAccent,
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Row(
+                    Modifier.align(Alignment.TopEnd),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        stringResource(R.string.assist_action_hang_up),
+                        color = AssistAccent,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clickable(role = Role.Button, onClick = onHangUp)
+                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                    )
+                    IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
+                        Icon(
+                            Icons.Outlined.Close,
+                            contentDescription = stringResource(R.string.assist_action_close),
+                            tint = AssistInk2,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
             Text(
-                line,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 2.dp),
-                color = AssistAnswerText,
+                stringResource(R.string.assist_mode_auto),
+                color = AssistAccent,
                 fontSize = 14.sp,
-                lineHeight = 20.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 4.dp),
             )
             Spacer(Modifier.height(10.dp))
+            if (answerAboveBar != null) {
+                Text(
+                    answerAboveBar,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    color = AssistAnswer,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(6.dp))
+            }
+            AssistMessagePill()
         }
-        AssistMessagePillRow(showCheck = showCheckInPill)
     }
 }
 
+/**
+ * Lat/lon dotted sphere. Scale and pulse are uniform, so listening / thinking /
+ * speaking change spin only and the outline stays a circle. Speaking used to
+ * map to the ribbon preset, which draws a flattened band.
+ */
 @Composable
-private fun AssistTopControlsRow(onHangUp: () -> Unit, onClose: () -> Unit) {
-    Box(Modifier.fillMaxWidth().height(36.dp)) {
-        Row(
-            Modifier.align(Alignment.CenterEnd),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text(
-                stringResource(R.string.assist_action_hang_up),
-                color = AssistMikaBlue,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier
-                    .clickable(role = Role.Button, onClick = onHangUp)
-                    .padding(horizontal = 6.dp, vertical = 8.dp),
-            )
-            IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
-                Icon(
-                    Icons.Outlined.Close,
-                    contentDescription = stringResource(R.string.assist_action_close),
-                    tint = AssistIconMuted,
+private fun AssistDottedSphere(phase: AssistVoicePhase, diameter: Dp) {
+    var seconds by remember { mutableFloatStateOf(0.85f) }
+    LaunchedEffect(Unit) {
+        var last = withFrameNanos { it }
+        while (true) {
+            val now = withFrameNanos { it }
+            seconds += (now - last) / 1_000_000_000f
+            last = now
+        }
+    }
+    val accent = AssistAccent
+    Canvas(Modifier.size(diameter)) {
+        val s = size.minDimension
+        val cx = s / 2f
+        val cy = s / 2f
+        val spin = when (phase) {
+            AssistVoicePhase.Listening -> 0.28f
+            AssistVoicePhase.Processing -> 0.65f
+            AssistVoicePhase.Speaking -> 0.42f
+            AssistVoicePhase.Idle -> 0.12f
+        }
+        val pulse = when (phase) {
+            AssistVoicePhase.Listening -> 0.03f * sin(seconds * 2.2f)
+            AssistVoicePhase.Speaking -> 0.04f * sin(seconds * 2.5f)
+            AssistVoicePhase.Processing -> 0.02f * sin(seconds * 1.6f)
+            AssistVoicePhase.Idle -> 0.015f * sin(seconds * 1.1f)
+        }
+        val radius = s * 0.42f * (1f + pulse)
+        val yaw = seconds * spin
+        val tilt = 0.42f
+        val st = sin(tilt)
+        val ct = cos(tilt)
+        val sy = sin(yaw)
+        val cyw = cos(yaw)
+        val latRings = 8
+        val lonDensity = 20f
+        for (li in 0..latRings) {
+            val lat = -PI.toFloat() / 2f + (li.toFloat() / latRings) * PI.toFloat()
+            val cosLat = cos(lat)
+            val sinLat = sin(lat)
+            val lonCount = max(1, (abs(cosLat) * lonDensity).roundToInt())
+            for (lj in 0 until lonCount) {
+                val lon = (lj.toFloat() / lonCount) * 2f * PI.toFloat()
+                val x = cosLat * cos(lon)
+                val y = sinLat
+                val z = cosLat * sin(lon)
+                val x1 = x * cyw + z * sy
+                val z1 = -x * sy + z * cyw
+                val y1 = y * ct - z1 * st
+                val z2 = y * st + z1 * ct
+                val depth = ((z2 + 1f) / 2f).coerceIn(0f, 1f)
+                if (depth < 0.12f) continue
+                drawCircle(
+                    color = accent,
+                    radius = 1.7f + 2.3f * depth,
+                    center = Offset(cx + x1 * radius, cy - y1 * radius),
+                    alpha = (0.20f + 0.80f * depth).coerceIn(0.08f, 1f),
                 )
             }
         }
@@ -228,69 +302,41 @@ private fun AssistTopControlsRow(onHangUp: () -> Unit, onClose: () -> Unit) {
 }
 
 @Composable
-private fun AssistOrbBand(expression: V3OrbExpression) {
-    val band = AssistOrbDiameter + 12.dp
-    Box(
+private fun AssistMessagePill() {
+    Row(
         Modifier
             .fillMaxWidth()
-            .height(band)
-            .clip(RectangleShape)
-            .clipToBounds(),
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(Modifier.size(AssistOrbDiameter), contentAlignment = Alignment.Center) {
-            V3Orb(
-                mode = V3OrbMode.Animated,
-                expression = expression,
-                size = AssistOrbDiameter,
-                inkTint = AssistOrbBlue,
-            )
-        }
-    }
-}
-
-@Composable
-private fun AssistMessagePillRow(showCheck: Boolean) {
-    Row(
-        Modifier.fillMaxWidth(),
+            .padding(vertical = 6.dp)
+            .height(AssistPillHeight)
+            .clip(RoundedCornerShape(24.dp))
+            .background(AssistPillFill)
+            .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            Modifier
-                .weight(1f)
-                .height(AssistPillHeight)
-                .clip(RoundedCornerShape(AssistPillHeight / 2))
-                .background(AssistPillFill)
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(Icons.Outlined.PhotoCamera, null, Modifier.size(22.dp), tint = AssistIconMuted)
-            Icon(Icons.Outlined.Image, null, Modifier.size(22.dp), tint = AssistIconMuted)
-            Text(
-                stringResource(R.string.assist_message_placeholder),
-                modifier = Modifier.weight(1f),
-                color = AssistPillHint,
-                fontSize = 15.sp,
-                maxLines = 1,
-            )
-            if (showCheck) {
-                Icon(Icons.Filled.Check, null, Modifier.size(22.dp), tint = AssistMikaBlue)
-            }
-        }
+        Icon(Icons.Outlined.PhotoCamera, contentDescription = null, Modifier.size(22.dp), tint = AssistInk)
+        Icon(Icons.Outlined.CameraAlt, contentDescription = null, Modifier.size(22.dp), tint = AssistInk)
+        Text(
+            stringResource(R.string.assist_message_placeholder),
+            modifier = Modifier.weight(1f),
+            color = AssistInk3,
+            fontSize = 16.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Icon(Icons.Outlined.Check, contentDescription = null, Modifier.size(22.dp), tint = AssistAccent)
         Box(
             Modifier
                 .size(AssistSendDiameter)
                 .clip(CircleShape)
-                .background(AssistSendCircle),
+                .background(AssistSendFill),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                Icons.Filled.KeyboardArrowUp,
+                Icons.Filled.ArrowUpward,
                 contentDescription = null,
-                modifier = Modifier.size(22.dp),
-                tint = AssistIconMuted,
+                modifier = Modifier.size(20.dp),
+                tint = AssistInk2,
             )
         }
     }

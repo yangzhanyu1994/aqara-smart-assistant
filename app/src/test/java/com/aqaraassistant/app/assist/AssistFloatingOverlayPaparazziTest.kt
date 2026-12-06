@@ -6,7 +6,10 @@ import org.junit.Rule
 import org.junit.Test
 
 class AssistFloatingOverlayPaparazziTest {
-    private val phoneAspect = DeviceConfig.PIXEL_5.copy(screenWidth = 1080, screenHeight = 2340)
+    private val phoneAspect = DeviceConfig.PIXEL_5.copy(
+        screenWidth = AssistScreenshotPhoneWidthPx,
+        screenHeight = AssistScreenshotPhoneHeightPx,
+    )
 
     @get:Rule
     val paparazzi = Paparazzi(
@@ -47,7 +50,10 @@ class AssistFloatingOverlayPaparazziTest {
     @Test
     fun compareListeningWithMikaReference() {
         paparazzi.unsafeUpdateConfig(
-            deviceConfig = phoneAspect.copy(screenWidth = 2160, screenHeight = 2340),
+            deviceConfig = phoneAspect.copy(
+                screenWidth = AssistScreenshotPhoneWidthPx * 2,
+                screenHeight = AssistScreenshotPhoneHeightPx,
+            ),
         )
         paparazzi.snapshot {
             AssistMikaReferenceCompareScene(
@@ -60,7 +66,10 @@ class AssistFloatingOverlayPaparazziTest {
     @Test
     fun compareThinkingWithMikaReference() {
         paparazzi.unsafeUpdateConfig(
-            deviceConfig = phoneAspect.copy(screenWidth = 2160, screenHeight = 2340),
+            deviceConfig = phoneAspect.copy(
+                screenWidth = AssistScreenshotPhoneWidthPx * 2,
+                screenHeight = AssistScreenshotPhoneHeightPx,
+            ),
         )
         paparazzi.snapshot {
             AssistMikaReferenceCompareScene(
@@ -73,7 +82,10 @@ class AssistFloatingOverlayPaparazziTest {
     @Test
     fun compareSpeakingWithMikaReference() {
         paparazzi.unsafeUpdateConfig(
-            deviceConfig = phoneAspect.copy(screenWidth = 2160, screenHeight = 2340),
+            deviceConfig = phoneAspect.copy(
+                screenWidth = AssistScreenshotPhoneWidthPx * 2,
+                screenHeight = AssistScreenshotPhoneHeightPx,
+            ),
         )
         paparazzi.snapshot {
             AssistMikaReferenceCompareScene(
