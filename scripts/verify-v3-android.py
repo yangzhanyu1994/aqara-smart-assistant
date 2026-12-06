@@ -242,21 +242,53 @@ def check_empty_execution_history():
     print("Verified session-only history starts empty and returns to profile.", flush=True)
 
 
+def scroll_dialog(edge):
+    for _ in range(2):
+        root = snapshot()
+        for node in root.iter("node"):
+            if node.get("package") != PACKAGE or node.get("scrollable") != "true":
+                continue
+            edges = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
+            if not edges:
+                continue
+            left, top, right, bottom = map(int, edges.groups())
+            if right - left < 120 or bottom - top < 100:
+                continue
+            x = str((left + right) // 2)
+            y1, y2 = str(top + 24), str(bottom - 24)
+            shell("input", "swipe", x, y1 if edge == "top" else y2,
+                  x, y2 if edge == "top" else y1, "450")
+            break
+
+
 def check_custom_model_editor():
     open_settings_page("AI 模型与 API")
     tap_label(expand_section("自定义模型接入", ADD_MODEL), ADD_MODEL)
-    dialog = wait_for("API Key", exact=True)
+    dialog = wait_for("配置名称", exact=True)
     require_disabled(dialog, SAVE)
     type_into(dialog, "配置名称", "AqaraModelFixture")
-    type_into(wait_for("API Key", exact=True), "API Key", "FixtureKeyNotValidForAnyService")
+    fixture_key = "FixtureKeyNotValidForAnyService"
+    # The password field is below the protocol/endpoint fields on a small viewport.
+    type_into(reveal_label("API Key"), "API Key", fixture_key)
+    filled = wait_for(SAVE, exact=True)
+    if matching(filled, fixture_key):
+        raise SystemExit("Model editor exposed the synthetic credential as plaintext.")
     keep_draft(dismiss_with_back=True)
     background_and_resume()
-    draft = wait_for("AqaraModelFixture", exact=True)
+    draft = wait_for(SAVE, exact=True)
     require_disabled(draft, SAVE)
-    type_into(draft, "API Key", "FixtureKeyNotValidForAnyService")
+    # A retained scroll position may place the name above the viewport after resume.
+    if not matching(draft, "AqaraModelFixture", exact=True):
+        scroll_dialog("top")
+        wait_for("AqaraModelFixture", exact=True)
+    type_into(reveal_label("API Key"), "API Key", fixture_key)
     tap_label(wait_for(SAVE, exact=True), SAVE)
     tap_label(wait_for("AqaraModelFixture", exact=True), "AqaraModelFixture")
-    editor = wait_for("留空可保留已保存的凭据。", exact=True)
+    editor = reveal_label("留空可保留已保存的凭据。")
+    if matching(editor, fixture_key):
+        raise SystemExit("The saved synthetic credential was exposed on reopen.")
+    scroll_dialog("top")
+    editor = wait_for("AqaraModelFixture", exact=True)
     if matching(editor, "配置名称", exact=True):
         tap_label(editor, "配置名称")
     else:

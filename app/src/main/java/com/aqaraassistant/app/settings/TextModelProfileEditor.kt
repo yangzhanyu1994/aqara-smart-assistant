@@ -21,6 +21,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import com.aqaraassistant.app.R
 import com.aqaraassistant.app.model.TextModelProfile
 import com.aqaraassistant.app.model.TextModelProtocol
@@ -62,7 +63,7 @@ internal fun TextModelProfileEditorDialog(
 
     AlertDialog(
         onDismissRequest = exit,
-        properties = DialogProperties(dismissOnClickOutside = false),
+        properties = DialogProperties(dismissOnClickOutside = false, securePolicy = SecureFlagPolicy.SecureOn),
         title = { Text(if (existing == null) stringResource(R.string.custom_models_add) else existing.name) },
         text = {
             Column(
