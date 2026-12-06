@@ -52,9 +52,9 @@ def wait_for(label, exact=False, packages=(PACKAGE,)):
     raise SystemExit(f"Expected screen label not found: {label}")
 
 
-def tap_label(root, label, packages=(PACKAGE,)):
+def tap_label(root, label, packages=(PACKAGE,), exact=True):
     centers = set()
-    for node in matching(root, label, exact=True, packages=packages):
+    for node in matching(root, label, exact=exact, packages=packages):
         edges = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
         if edges:
             left, top, right, bottom = map(int, edges.groups())
@@ -425,8 +425,12 @@ def main():
         png = capture_png((390, 860))
         Path(os.environ["RUNNER_TEMP"], "aqara-v3-home-390x860.png").write_bytes(png)
         if options.check_scenes:
-            home = reveal_home_label("记忆偏好场景自动化")
-            tap_label(home, "记忆偏好场景自动化")
+            hub_label = "记忆偏好/场景/自动化"
+            try:
+                home = reveal_home_label(hub_label)
+            except SystemExit:
+                home = reveal_home_label("记忆偏好场景自动化")
+            tap_label(home, hub_label, exact=False)
             scene = wait_for("同步家庭场景", exact=True)
             if any(matching(scene, title, exact=True) for title in ("回家模式", "睡眠模式", "夜间关灯", "离家提醒")):
                 raise SystemExit("The unconnected scene screen shows fake example rows.")
