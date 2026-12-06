@@ -123,7 +123,7 @@
     <string name="custom_mcp_add_service">Add MCP service</string>
     <string name="custom_mcp_add_blank_hint">Name, URL, auth</string>
     <string name="custom_mcp_add_exa_preset">Add Exa search preset</string>
-    <string name="custom_mcp_exa_hint">URL https://mcp.exa.ai/mcp · supply x-api-key</string>
+    <string name="custom_mcp_exa_hint">Public MCP — no API key</string>
     <string name="custom_mcp_enabled_toggle">Enable service</string>
     <string name="custom_mcp_test_connection">Test connection</string>
     <string name="custom_mcp_test_hint">initialize + tools/list</string>

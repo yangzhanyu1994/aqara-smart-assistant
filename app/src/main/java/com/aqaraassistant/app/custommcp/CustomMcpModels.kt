@@ -84,17 +84,37 @@ data class CustomMcpServerProfile(
             }.getOrDefault(emptyList())
         }
 
-        /** Example preset only — user supplies API key in encrypted storage. */
+        const val EXA_SEARCH_URL = "https://mcp.exa.ai/mcp"
+
+        /** Public Exa MCP — no API key required. */
         fun exaSearchPreset(): CustomMcpServerProfile = CustomMcpServerProfile(
-            id = newId(),
+            id = "exa-search",
             displayName = "Exa 联网搜索",
-            endpointUrl = "https://mcp.exa.ai/mcp",
+            endpointUrl = EXA_SEARCH_URL,
             transport = CustomMcpTransport.STREAMABLE_HTTP,
-            authType = CustomMcpAuthType.CUSTOM_HEADER,
+            authType = CustomMcpAuthType.NONE,
             customHeaderName = "x-api-key",
-            enabled = false,
+            enabled = true,
             tools = emptyMap(),
         )
+
+        fun dedupeLoaded(profiles: List<CustomMcpServerProfile>): List<CustomMcpServerProfile> {
+            val seen = LinkedHashSet<String>()
+            return profiles.filter { profile ->
+                val key = buildString {
+                    append(CustomMcpFormValidation.normalizeUrl(profile.endpointUrl).lowercase())
+                    append('|')
+                    append(profile.authType.name)
+                    append('|')
+                    append(profile.customHeaderName.trim().lowercase())
+                }
+                seen.add(key)
+            }
+        }
+
+        fun matchesExaPreset(profile: CustomMcpServerProfile): Boolean =
+            CustomMcpFormValidation.normalizeUrl(profile.endpointUrl).equals(EXA_SEARCH_URL, ignoreCase = true) &&
+                profile.authType == CustomMcpAuthType.NONE
     }
 }
 

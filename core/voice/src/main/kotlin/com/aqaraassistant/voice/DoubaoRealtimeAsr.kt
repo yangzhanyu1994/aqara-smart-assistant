@@ -184,12 +184,19 @@ internal fun interface DoubaoAsrTransport {
     fun connect(key: String): DoubaoAsrSession
 }
 
-private class OfficialAsrTransport : DoubaoAsrTransport {
-    private val client = DoubaoVoiceHttpClient.instance
+internal fun classifyHandshakeFailure(httpCode: Int?): DoubaoAsrFailure = when (httpCode) {
+    401, 403 -> DoubaoAsrFailure.MISSING_KEY
+    429, in 500..599 -> DoubaoAsrFailure.SERVICE
+    else -> DoubaoAsrFailure.TRANSPORT
+}
 
+internal class OfficialAsrTransport(
+    private val endpointUrl: String = DoubaoAsrWire.ENDPOINT,
+    private val client: OkHttpClient = DoubaoVoiceHttpClient.instance,
+) : DoubaoAsrTransport {
     override fun connect(key: String): DoubaoAsrSession {
         val request = Request.Builder()
-            .url(DoubaoAsrWire.ENDPOINT)
+            .url(endpointUrl)
             .header("X-Api-Key", key)
             .header("X-Api-Resource-Id", DoubaoAsrWire.RESOURCE)
             .header("X-Api-Request-Id", UUID.randomUUID().toString())
@@ -198,22 +205,6 @@ private class OfficialAsrTransport : DoubaoAsrTransport {
         val received = Channel<ByteArray>(capacity = 32)
         val socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                val code = response.code
-                if (code == 401 || code == 403) {
-                    opened.completeExceptionally(DoubaoAsrException(DoubaoAsrFailure.MISSING_KEY))
-                    webSocket.cancel()
-                    return
-                }
-                if (code == 429 || code in 500..599) {
-                    opened.completeExceptionally(DoubaoAsrException(DoubaoAsrFailure.SERVICE))
-                    webSocket.cancel()
-                    return
-                }
-                if (code !in 200..299) {
-                    opened.completeExceptionally(DoubaoAsrException(DoubaoAsrFailure.TRANSPORT))
-                    webSocket.cancel()
-                    return
-                }
                 opened.complete(Unit)
             }
 
@@ -235,20 +226,21 @@ private class OfficialAsrTransport : DoubaoAsrTransport {
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                try { response?.close() } finally { closeSignals() }
+                val failure = classifyHandshakeFailure(response?.code)
+                try { response?.close() } finally { closeSignals(failure) }
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 webSocket.close(1000, null)
-                if (code == 1000) { received.close() } else { closeSignals() }
+                if (code == 1000) { received.close() } else { closeSignals(DoubaoAsrFailure.TRANSPORT) }
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (code == 1000) { received.close() } else { closeSignals() }
+                if (code == 1000) { received.close() } else { closeSignals(DoubaoAsrFailure.TRANSPORT) }
             }
 
-            private fun closeSignals() {
-                val safe = DoubaoAsrException(DoubaoAsrFailure.TRANSPORT)
+            private fun closeSignals(reason: DoubaoAsrFailure) {
+                val safe = DoubaoAsrException(reason)
                 opened.completeExceptionally(safe)
                 received.close(safe)
             }

@@ -118,6 +118,7 @@ class VoiceHost(
     private class Turn(val id: Long) {
         lateinit var job: Job
         var playback: PlaybackOutput.Session? = null
+        var terminal: VoiceState? = null
     }
 
     private val lock = Any()
@@ -135,9 +136,12 @@ class VoiceHost(
             active = next
             mutableState.value = VoiceState.Listening(next.id)
             next.job.invokeOnCompletion { cause ->
-                if (cause is CancellationException) {
-                    finish(next, VoiceState.Interrupted(next.id))
+                val fallback = when (cause) {
+                    null -> VoiceState.Interrupted(next.id)
+                    is CancellationException -> VoiceState.Interrupted(next.id)
+                    else -> VoiceState.Failed(next.id, VoiceState.Phase.RECOGNITION, null)
                 }
+                finish(next, fallback)
             }
             previous to next
         }
@@ -173,6 +177,8 @@ class VoiceHost(
     }
 
     private fun finish(turn: Turn, newState: VoiceState) = synchronized(lock) {
+        if (turn.terminal != null) return@synchronized
+        turn.terminal = newState
         if (active === turn) {
             detach()
             mutableState.value = newState

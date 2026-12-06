@@ -2717,7 +2717,13 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     fun addCustomMcpExaPreset() {
-        saveCustomMcpServer(com.aqaraassistant.app.custommcp.CustomMcpServerProfile.exaSearchPreset(), null)
+        val preset = com.aqaraassistant.app.custommcp.CustomMcpServerProfile.exaSearchPreset()
+        val already = prefs.loadCustomMcpServers().any {
+            com.aqaraassistant.app.custommcp.CustomMcpServerProfile.matchesExaPreset(it) ||
+                it.id == preset.id
+        }
+        if (already) return
+        saveCustomMcpServer(preset, null)
     }
 
     fun saveCustomMcpServer(
@@ -2725,8 +2731,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         secret: String?,
         clearSecret: Boolean = false,
     ) {
-        if (customMcpJob?.isActive == true) return
-        customMcpJob = viewModelScope.launch {
+        viewModelScope.launch {
             val normalized = com.aqaraassistant.app.custommcp.CustomMcpServerProfile.create(
                 id = profile.id,
                 displayName = profile.displayName,
@@ -2744,9 +2749,12 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             if (secretTrim.isNotEmpty()) {
                 withContext(Dispatchers.IO) { secrets.save(normalized.secretStorageKey(), secretTrim) }
             }
-            val list = prefs.loadCustomMcpServers().filterNot { it.id == normalized.id } + normalized
-            prefs.saveCustomMcpServers(list)
+            val merged = com.aqaraassistant.app.custommcp.CustomMcpServerProfile.dedupeLoaded(
+                prefs.loadCustomMcpServers().filterNot { it.id == normalized.id } + normalized,
+            )
+            prefs.saveCustomMcpServers(merged)
             reloadCustomMcpServers()
+            customMcpJob = coroutineContext[Job]
             applyCustomMcpTest(normalized.id)
         }
     }
@@ -4218,7 +4226,7 @@ class MainActivity : ComponentActivity() {
                                 screen.assistantHint
                             },
                             voiceEnabled = !voicePreparing && screen.voiceConfigured(microphoneGranted) &&
-                                screen.assistantMode != V3AssistantMode.Processing,
+                                (voiceCallMode || screen.assistantMode != V3AssistantMode.Processing),
                             microphonePermissionGranted = microphoneGranted,
                             voiceSessionActive = voiceActive,
                             voiceCallMode = voiceCallMode,

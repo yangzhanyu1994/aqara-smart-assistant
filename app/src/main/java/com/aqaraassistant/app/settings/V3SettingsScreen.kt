@@ -890,6 +890,7 @@ fun V3SettingsScreen(
                     onRemoveCustomMcpServer(id)
                 }
             },
+            onTestConnection = editingId?.let { id -> { onTestCustomMcpServer(id) } },
         )
     }
 

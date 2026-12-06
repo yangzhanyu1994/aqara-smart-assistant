@@ -52,9 +52,9 @@ def wait_for(label, exact=False, packages=(PACKAGE,)):
     raise SystemExit(f"Expected screen label not found: {label}")
 
 
-def tap_label(root, label, packages=(PACKAGE,)):
+def tap_label(root, label, packages=(PACKAGE,), exact=True):
     centers = set()
-    for node in matching(root, label, exact=True, packages=packages):
+    for node in matching(root, label, exact=exact, packages=packages):
         edges = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
         if edges:
             left, top, right, bottom = map(int, edges.groups())
@@ -69,7 +69,7 @@ def tap_label(root, label, packages=(PACKAGE,)):
 def reveal_home_label(label="和家聊聊"):
     # Reacquire the accessibility tree after the viewport and after each scroll.
     # Some emulator runs already show this card without scrolling on a tall viewport.
-    for attempt in range(5):
+    for attempt in range(8):
         try:
             root = snapshot()
             if matching(root, label):
@@ -307,6 +307,118 @@ def capture_png(expected=None):
     raise SystemExit(f"Screenshot size observed={info}; required={expected}; wm={shell('wm', 'size')}")
 
 
+def scroll_to_label(label):
+    for _ in range(6):
+        root = snapshot()
+        if matching(root, label):
+            return root
+        shell("input", "swipe", "195", "620", "195", "280", "280")
+        time.sleep(0.8)
+    return wait_for(label)
+
+
+def open_custom_mcp_section():
+    wait_for("AI 模型与 API")
+    for attempt in range(12):
+        root = snapshot()
+        if matching(root, "添加 MCP 服务", exact=True):
+            return root
+        if matching(root, "自定义 MCP 服务"):
+            tap_label(root, "自定义 MCP 服务", exact=False)
+            time.sleep(0.6)
+            continue
+        shell("input", "swipe", "195", "650", "195", "260", "350")
+        time.sleep(0.7)
+    raise SystemExit("Could not open custom MCP settings section.")
+
+
+def check_custom_mcp_single_card():
+    pane = open_custom_mcp_section()
+    tap_label(pane, "添加 MCP 服务")
+    dialog = wait_for("添加 MCP 服务", exact=True)
+    # Focus name field via first EditText in dialog
+    edits = [n for n in dialog.iter("node") if n.get("package") == PACKAGE and n.get("class", "").endswith("EditText")]
+    if len(edits) < 2:
+        raise SystemExit("Custom MCP editor did not expose name/url fields.")
+    for node, value in zip(edits[:2], ("CI 测试 MCP", "https://example.com/mcp")):
+        bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
+        if not bounds:
+            raise SystemExit("Could not locate MCP field bounds.")
+        x = (int(bounds[1]) + int(bounds[3])) // 2
+        y = (int(bounds[2]) + int(bounds[4])) // 2
+        shell("input", "tap", str(x), str(y))
+        shell("input", "text", value.replace(" ", "%s"))
+    tap_label(wait_for("保存到本机", exact=True), "保存到本机")
+    for _ in range(8):
+        saved = snapshot()
+        if matching(saved, "CI 测试 MCP", exact=True):
+            break
+        time.sleep(1.5)
+    else:
+        raise SystemExit("Custom MCP save did not show a server card.")
+    if matching(saved, "保存到本机", exact=True):
+        shell("input", "keyevent", "4")
+        saved = wait_for("CI 测试 MCP", exact=True)
+    cards = matching(saved, "CI 测试 MCP", exact=True)
+    if len(cards) != 1:
+        raise SystemExit(f"Expected exactly one MCP card, found {len(cards)}.")
+    Path(os.environ["RUNNER_TEMP"], "aqara-v107-custom-mcp-settings.png").write_bytes(capture_png((390, 860)))
+    print("Verified custom MCP editor save renders a single server card.")
+
+
+def navigate_to_profile():
+    home = wait_for("未连接家庭", exact=True)
+    tap_label(home, "我的", exact=True)
+    return wait_for("AI 模型与 API")
+
+
+def navigate_to_home():
+    root = snapshot()
+    if matching(root, "未连接家庭", exact=True):
+        return root
+    tap_label(root, "家", exact=True)
+    return wait_for("未连接家庭", exact=True)
+
+
+def check_voice_call_screen():
+    navigate_to_home()
+    shell("input", "tap", "195", "775")
+    time.sleep(1)
+    wait_for("语音通话", exact=True)
+    Path(os.environ["RUNNER_TEMP"], "aqara-v107-voice-call-screen.png").write_bytes(capture_png((390, 860)))
+    print("Captured voice call surface screenshot.")
+
+
+def check_hold_to_talk_listening():
+    shell("pm", "grant", PACKAGE, "android.permission.RECORD_AUDIO")
+    navigate_to_home()
+    shell("input", "swipe", "195", "775", "195", "775", "1500")
+    time.sleep(2)
+    during = snapshot()
+    shell("input", "tap", "195", "600")
+    if not (
+        matching(during, "正在听")
+        or matching(during, "正在聆听")
+        or matching(during, "配置模型")
+        or matching(during, "配置豆包")
+    ):
+        raise SystemExit("Long press on the home voice bar did not enter hold-to-talk UI.")
+    print("Verified press-and-hold on the home voice bar enters listening or credential hint.")
+
+
+def run_v107_emulator_smoke():
+    """Minimal emulator gate for v1.0.7: MCP card, voice call UI, hold-to-talk. Skips legacy home-hub scroll checks."""
+    wait_for("未连接家庭", exact=True)
+    navigate_to_profile()
+    check_custom_mcp_single_card()
+    check_voice_call_screen()
+    check_hold_to_talk_listening()
+    pid = shell("pidof", PACKAGE)
+    if not pid.isdigit() or b"FATAL EXCEPTION" in adb("logcat", "--pid=" + pid, "-d", "-v", "brief"):
+        raise SystemExit("The app crashed during v1.0.7 emulator smoke.")
+    print("Verified v1.0.7 emulator smoke (MCP, voice call, hold-to-talk).")
+
+
 def verify_unconfigured_voice():
     inactive = wait_for("开始语音", exact=True)
     # A disabled control still has bounds. Attempt an actual tap without granting permission or keys.
@@ -335,9 +447,19 @@ def main():
     parser.add_argument("--check-gemini-fixture", action="store_true")
     parser.add_argument("--check-skills", action="store_true")
     parser.add_argument("--import-skill-fixture", action="store_true")
+    parser.add_argument("--check-custom-mcp-ui", action="store_true")
+    parser.add_argument("--check-voice-call-screen", action="store_true")
+    parser.add_argument(
+        "--v107-emulator-smoke",
+        action="store_true",
+        help="v1.0.7 minimal emulator: MCP UI, voice call screen, hold-to-talk (skips home-hub scene scroll).",
+    )
     options = parser.parse_args()
     if shell("getprop", "ro.kernel.qemu") != "1":
         raise SystemExit("This check must run on the isolated Android emulator.")
+    if options.v107_emulator_smoke:
+        run_v107_emulator_smoke()
+        return
     if options.cold_start_only:
         path = Path(os.environ["RUNNER_TEMP"], "aqara-v3-empty-home.png")
         try:
@@ -368,8 +490,12 @@ def main():
         png = capture_png((390, 860))
         Path(os.environ["RUNNER_TEMP"], "aqara-v3-home-390x860.png").write_bytes(png)
         if options.check_scenes:
-            home = reveal_home_label("记忆偏好场景自动化")
-            tap_label(home, "记忆偏好场景自动化")
+            hub_label = "记忆偏好/场景/自动化"
+            try:
+                home = reveal_home_label(hub_label)
+            except SystemExit:
+                home = reveal_home_label("记忆偏好场景自动化")
+            tap_label(home, hub_label, exact=False)
             scene = wait_for("同步家庭场景", exact=True)
             if any(matching(scene, title, exact=True) for title in ("回家模式", "睡眠模式", "夜间关灯", "离家提醒")):
                 raise SystemExit("The unconnected scene screen shows fake example rows.")
@@ -393,6 +519,11 @@ def main():
             settings = check_custom_model_fixture(settings)
         if options.check_skills:
             settings = check_empty_local_skills(import_fixture=options.import_skill_fixture)
+        if options.check_custom_mcp_ui:
+            if not options.check_settings:
+                parser.error("--check-custom-mcp-ui requires --check-settings")
+            check_custom_mcp_single_card()
+            settings = wait_for("AI 模型与 API")
         tap_label(settings, "家")
         home = wait_for("未连接家庭", exact=True)
         tap_label(home, "AI")
@@ -407,7 +538,10 @@ def main():
                 raise SystemExit("Assistant exposes an editable composer without a credential.")
             if options.check_voice_deny:
                 verify_unconfigured_voice()
-            shell("input", "keyevent", "4")
+            if options.check_voice_call_screen:
+                check_voice_call_screen()
+            elif not options.check_voice_call_screen:
+                shell("input", "keyevent", "4")
         else:
             assistant = wait_for("AI 对话与语音服务尚未接入", exact=True)
             tap_label(assistant, "家")

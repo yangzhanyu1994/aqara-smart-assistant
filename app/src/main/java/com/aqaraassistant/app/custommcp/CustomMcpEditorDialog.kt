@@ -39,6 +39,7 @@ fun CustomMcpEditorDialog(
     onDismiss: () -> Unit,
     onSave: (CustomMcpServerProfile, secret: String?, clearSecret: Boolean) -> Unit,
     onRemove: (() -> Unit)? = null,
+    onTestConnection: (() -> Unit)? = null,
 ) {
     var name by remember(initial) { mutableStateOf(initial?.displayName.orEmpty()) }
     var url by remember(initial) { mutableStateOf(initial?.endpointUrl.orEmpty()) }
@@ -202,6 +203,11 @@ fun CustomMcpEditorDialog(
         },
         dismissButton = {
             Row {
+                if (onTestConnection != null && initial != null) {
+                    TextButton(enabled = !busy, onClick = onTestConnection) {
+                        Text(stringResource(R.string.custom_mcp_test_connection))
+                    }
+                }
                 if (onRemove != null) {
                     TextButton(onClick = { confirmDelete = true }) { Text("删除") }
                 }

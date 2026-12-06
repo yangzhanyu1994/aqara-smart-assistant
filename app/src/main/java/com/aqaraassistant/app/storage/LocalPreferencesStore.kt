@@ -166,8 +166,14 @@ class LocalPreferencesStore(context: Context) {
         }.apply()
     }
 
-    fun loadCustomMcpServers(): List<CustomMcpServerProfile> =
-        CustomMcpServerProfile.decodeProfilesJson(prefs.getString(KEY_CUSTOM_MCP_PROFILES, null))
+    fun loadCustomMcpServers(): List<CustomMcpServerProfile> {
+        val raw = CustomMcpServerProfile.decodeProfilesJson(prefs.getString(KEY_CUSTOM_MCP_PROFILES, null))
+        val deduped = CustomMcpServerProfile.dedupeLoaded(raw)
+        if (deduped.size != raw.size) {
+            saveCustomMcpServers(deduped)
+        }
+        return deduped
+    }
 
     fun saveCustomMcpServers(profiles: List<CustomMcpServerProfile>) {
         prefs.edit()
