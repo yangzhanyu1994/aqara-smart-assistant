@@ -115,6 +115,8 @@ def require_disabled(root, label):
 def check_empty_credential_editor(profile):
     tap_label(profile, "家庭连接 · MCP")
     pane = wait_for("家庭连接", exact=True)
+    tap_label(pane, "家庭连接")
+    pane = wait_for("Aqara MCP", exact=True)
     wait_for("未配置", exact=True)
     tap_label(pane, "Aqara MCP")
     dialog = wait_for("配置 Aqara MCP", exact=True)
@@ -154,6 +156,8 @@ def check_empty_credential_editor(profile):
 
 def check_empty_execution_history(profile):
     tap_label(profile, "执行记录")
+    pane = wait_for("执行记录", exact=True)
+    tap_label(pane, "执行记录")
     history = wait_for("暂无执行记录", exact=True)
     if any(
         matching(history, text)
@@ -222,8 +226,9 @@ def check_custom_model_fixture(profile):
 
 
 def check_empty_local_skills(import_fixture=False):
-    profile = reveal_home_label("本地技能")
-    tap_label(profile, "本地技能")
+    profile = reveal_home_label("技能中心")
+    tap_label(profile, "技能中心")
+    tap_label(wait_for("本地技能"), "本地技能")
     pane = wait_for("暂无已导入技能", exact=True)
     if not matching(pane, "选择 SKILL.md", exact=True):
         raise SystemExit("The app did not expose a local skill picker.")
