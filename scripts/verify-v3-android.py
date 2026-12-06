@@ -55,15 +55,21 @@ def wait_for(label, exact=False, packages=(PACKAGE,)):
 def tap_label(root, label, packages=(PACKAGE,)):
     centers = set()
     clickable_centers = set()
+    parents = {child: node for node in root.iter("node") for child in node}
     for node in matching(root, label, exact=True, packages=packages):
         edges = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
-        if edges:
-            left, top, right, bottom = map(int, edges.groups())
-            if 0 <= left < right <= 390 and 0 <= top < bottom <= 860:
-                center = ((left + right) // 2, (top + bottom) // 2)
-                centers.add(center)
-                if node.get("clickable") == "true":
-                    clickable_centers.add(center)
+        if not edges:
+            continue
+        left, top, right, bottom = map(int, edges.groups())
+        if not (0 <= left < right <= 390 and 0 <= top < bottom <= 860):
+            continue
+        center = ((left + right) // 2, (top + bottom) // 2)
+        centers.add(center)
+        while node is not None and node.get("package") in packages:
+            if node.get("clickable") == "true":
+                clickable_centers.add(center)
+                break
+            node = parents.get(node)
     if clickable_centers:
         centers = clickable_centers
     if len(centers) != 1:
@@ -154,8 +160,18 @@ def check_settings_destinations():
     shell("input", "swipe", "200", "200", "200", "700", "350")
 
 
+def expand_section(title, content):
+    pane = wait_for(title, exact=True)
+    if not matching(pane, content, exact=True):
+        tap_label(pane, title)
+        # Wait for the app's expandable card to finish laying out its controls.
+        time.sleep(0.5)
+    return wait_for(content, exact=True)
+
+
 def type_into(root, label, value):
     tap_label(root, label)
+    time.sleep(0.4)
     shell("input", "text", value)
     if re.search(r"\bmInputShown=true\b", shell("dumpsys", "input_method")):
         shell("input", "keyevent", "4")
@@ -196,8 +212,7 @@ def discard_draft():
 
 def check_credential_editor():
     open_settings_page("服务连接")
-    tap_label(wait_for("家庭 MCP", exact=True), "家庭 MCP")
-    tap_label(wait_for("Aqara MCP", exact=True), "Aqara MCP")
+    tap_label(expand_section("家庭 MCP", "Aqara MCP"), "Aqara MCP")
     title = "配置 Aqara MCP"
     dialog = wait_for(title, exact=True)
     require_disabled(dialog, SAVE)
@@ -209,7 +224,7 @@ def check_credential_editor():
     draft = wait_for(url, exact=True)
     require_disabled(draft, SAVE)
     discard_draft()
-    tap_label(wait_for("Aqara MCP", exact=True), "Aqara MCP")
+    tap_label(expand_section("家庭 MCP", "Aqara MCP"), "Aqara MCP")
     clean = wait_for(title, exact=True)
     if matching(clean, url):
         raise SystemExit("Aqara discarded draft was restored.")
@@ -220,9 +235,7 @@ def check_credential_editor():
 
 def check_empty_execution_history():
     open_settings_page("执行记录")
-    pane = wait_for("执行记录", exact=True)
-    tap_label(pane, "执行记录")
-    history = wait_for("暂无执行记录", exact=True)
+    history = expand_section("执行记录", "暂无执行记录")
     if any(matching(history, text) for text in ("确认成功", "结果未核实", "等待确认", "模型请求", "示例")):
         raise SystemExit("Unconfigured execution history shows an unearned result or example.")
     shell("input", "keyevent", "4")
@@ -231,33 +244,33 @@ def check_empty_execution_history():
 
 def check_custom_model_editor():
     open_settings_page("AI 模型与 API")
-    tap_label(wait_for("自定义模型接入", exact=True), "自定义模型接入")
-    tap_label(wait_for(ADD_MODEL, exact=True), ADD_MODEL)
+    tap_label(expand_section("自定义模型接入", ADD_MODEL), ADD_MODEL)
     dialog = wait_for("API Key", exact=True)
     require_disabled(dialog, SAVE)
-    type_into(dialog, "配置名称", "ci-synthetic")
+    type_into(dialog, "配置名称", "AqaraModelFixture")
     type_into(wait_for("API Key", exact=True), "API Key", "FixtureKeyNotValidForAnyService")
     keep_draft(dismiss_with_back=True)
     background_and_resume()
-    draft = wait_for("ci-synthetic", exact=True)
+    draft = wait_for("AqaraModelFixture", exact=True)
     require_disabled(draft, SAVE)
     type_into(draft, "API Key", "FixtureKeyNotValidForAnyService")
     tap_label(wait_for(SAVE, exact=True), SAVE)
-    tap_label(wait_for("ci-synthetic", exact=True), "ci-synthetic")
+    tap_label(wait_for("AqaraModelFixture", exact=True), "AqaraModelFixture")
     editor = wait_for("留空可保留已保存的凭据。", exact=True)
     if matching(editor, "配置名称", exact=True):
         tap_label(editor, "配置名称")
     else:
-        tap_label(editor, "ci-synthetic")
+        tap_label(editor, "AqaraModelFixture")
+    time.sleep(0.4)
     shell("input", "keyevent", "123")
-    shell("input", "text", "-renamed")
+    shell("input", "text", "Updated")
     if re.search(r"\bmInputShown=true\b", shell("dumpsys", "input_method")):
         shell("input", "keyevent", "4")
     tap_label(wait_for(SAVE, exact=True), SAVE)
-    wait_for("当前使用：ci-synthetic-renamed", exact=True)
+    wait_for("当前使用：AqaraModelFixtureUpdated", exact=True)
     tap_label(wait_for("移除本机凭据", exact=True), "移除本机凭据")
-    tap_label(wait_for("移除「ci-synthetic-renamed」模型配置及凭据？", exact=True), "移除")
-    if matching(wait_for(ADD_MODEL, exact=True), "ci-synthetic-renamed"):
+    tap_label(wait_for("移除「AqaraModelFixtureUpdated」模型配置及凭据？", exact=True), "移除")
+    if matching(wait_for(ADD_MODEL, exact=True), "AqaraModelFixtureUpdated"):
         raise SystemExit("Removed model is still present.")
     shell("input", "keyevent", "4")
     print("Verified model draft, background key clearing, encrypted save, key retention and removal.", flush=True)
@@ -265,8 +278,7 @@ def check_custom_model_editor():
 
 def check_custom_mcp_editor():
     open_settings_page("服务连接")
-    tap_label(wait_for("自定义 MCP 服务", exact=True), "自定义 MCP 服务")
-    tap_label(wait_for(ADD_MCP, exact=True), ADD_MCP)
+    tap_label(expand_section("自定义 MCP 服务", ADD_MCP), ADD_MCP)
     dialog = wait_for("HTTPS 地址", exact=True)
     type_into(dialog, "HTTPS 地址", "https://mcp.example.invalid/mcp")
     keep_draft()
@@ -284,8 +296,7 @@ def check_custom_mcp_editor():
 
 def check_empty_local_skills(import_fixture=False):
     open_settings_page("技能中心")
-    tap_label(wait_for("本地技能"), "本地技能")
-    pane = wait_for("暂无已导入技能", exact=True)
+    pane = expand_section("本地技能", "暂无已导入技能")
     if not matching(pane, "选择 SKILL.md", exact=True):
         raise SystemExit("The app did not expose a local skill picker.")
     if matching(pane, "运行技能", exact=True):
