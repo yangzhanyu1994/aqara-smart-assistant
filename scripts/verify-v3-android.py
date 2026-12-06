@@ -339,6 +339,21 @@ def on_home_mcp_settings_tab(root):
     return any(matching(root, label) for label in HOME_MCP_TAB_BODY)
 
 
+def try_tap_label(root, label, *, exact=True):
+    centers = set()
+    for node in matching(root, label, exact=exact):
+        edges = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
+        if not edges:
+            continue
+        left, top, right, bottom = map(int, edges.groups())
+        if 0 <= left < right <= 390 and 0 <= top < bottom <= 860:
+            centers.add(((left + right) // 2, (top + bottom) // 2))
+    if len(centers) != 1:
+        return False
+    tap_point(*centers.pop())
+    return True
+
+
 def tap_settings_home_mcp_tab():
     """Home MCP tab content is composed only when selectedTab == HomeMcp."""
     scroll_settings_to_top()
@@ -346,31 +361,11 @@ def tap_settings_home_mcp_tab():
         root = snapshot()
         if on_home_mcp_settings_tab(root):
             return root
-        tab_coords = []
-        for node in matching(root, "家庭 MCP", exact=True):
-            edges = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
-            if not edges:
-                continue
-            left, top, right, bottom = map(int, edges.groups())
-            if 0 <= left < right <= 390 and 0 <= top < bottom <= 860:
-                tab_coords.append(((left + right) // 2, (top + bottom) // 2))
-        if tab_coords:
-            tab_coords.sort(key=lambda pair: pair[1])
-            x, y = tab_coords[0]
-            tap_point(x, y)
-            time.sleep(0.4)
-            tap_point(x, y)
-        else:
-            for label in ("家庭连接 · MCP", "家庭 MCP"):
-                nodes = matching(root, label, exact=(label == "家庭 MCP"))
-                if len(nodes) == 1:
-                    edges = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", nodes[0].get("bounds", ""))
-                    if edges:
-                        left, top, right, bottom = map(int, edges.groups())
-                        tap_point((left + right) // 2, (top + bottom) // 2)
-                        break
-            else:
-                tap_point(195, 268)
+        tapped = try_tap_label(root, "家庭连接 · MCP", exact=True)
+        if not tapped:
+            tapped = try_tap_label(root, "家庭 MCP", exact=True)
+        if not tapped:
+            tap_point(195, 268)
         time.sleep(1.0)
     raise SystemExit("Could not select Home MCP settings tab.")
 
