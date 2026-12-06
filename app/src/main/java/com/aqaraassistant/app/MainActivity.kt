@@ -161,14 +161,19 @@ import com.aqaraassistant.voice.DeviceExecutor
 import com.aqaraassistant.voice.DeviceOutcome
 import com.aqaraassistant.voice.DoubaoRealtimeAsr
 import com.aqaraassistant.voice.DoubaoStreamingTts
+import com.aqaraassistant.voice.RetryingStreamingTts
+import com.aqaraassistant.voice.VoiceResolutionException
+import com.aqaraassistant.voice.VoiceResolutionFailure
 import com.aqaraassistant.voice.StreamingTts
 import com.aqaraassistant.voice.Transcript
 import com.aqaraassistant.voice.VoiceHost
 import com.aqaraassistant.voice.VoiceResolution
 import com.aqaraassistant.voice.VoiceResolver
 import com.aqaraassistant.voice.VoiceState
+import com.aqaraassistant.app.voice.VoiceDiagnosticLogger
 import com.aqaraassistant.app.voice.VoiceDismissMatcher
 import com.aqaraassistant.app.voice.VoiceSpeechActivity
+import com.aqaraassistant.app.voice.voiceCallPresentation
 import com.aqaraassistant.app.proactive.toCard
 import com.aqaraassistant.app.proactive.runtime.ProactiveRuntimeHooks
 import host.LocalExecutionAttempt
@@ -382,15 +387,18 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     @Volatile private var foreground = false
     private val azMicrophone = AndroidPcmMicrophone(application) { foreground }
     private val azPlayback = AndroidPcmPlayback()
+    private val realtimeAsr = DoubaoRealtimeAsr { localSpeechKey(VOICE_STT) }
     private val dynamicTts = StreamingTts { text ->
-        DoubaoStreamingTts(
-            endpoint = DoubaoStreamingTts.OFFICIAL_ENDPOINT,
-            speaker = state.value.voicePrefs.speakerId,
-        ) { localSpeechKey(VOICE_TTS) }.synthesize(text)
+        RetryingStreamingTts(
+            DoubaoStreamingTts(
+                endpoint = DoubaoStreamingTts.OFFICIAL_ENDPOINT,
+                speaker = state.value.voicePrefs.speakerId,
+            ) { localSpeechKey(VOICE_TTS) },
+        ).synthesize(text)
     }
     private val azVoice = VoiceHost(
         scope = viewModelScope,
-        stt = DoubaoRealtimeAsr { localSpeechKey(VOICE_STT) },
+        stt = realtimeAsr,
         tts = dynamicTts,
         resolver = VoiceResolver { heard -> resolveVoiceTurn(heard) },
         executor = DeviceExecutor { DeviceOutcome.REJECTED },
@@ -1549,6 +1557,13 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         } catch (e: CancellationException) {
             throw e
         } catch (e: LlmException) {
+            if (forVoice) {
+                throw when (e.httpStatus) {
+                    401, 403 -> VoiceResolutionException(VoiceResolutionFailure.LLM_AUTH, cause = e)
+                    429 -> VoiceResolutionException(VoiceResolutionFailure.LLM_RATE_LIMIT, cause = e)
+                    else -> VoiceResolutionException(VoiceResolutionFailure.LLM_ERROR, cause = e)
+                }
+            }
             return when (e.httpStatus) {
                 401, 403 -> "${profile.name} 未接受这枚 Key，请检查本机配置。"
                 402 -> "${profile.name} 提示额度不足。"
@@ -1556,6 +1571,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 else -> "模型回复未完成，请检查连接和模型名称后重试。"
             }
         } catch (_: Exception) {
+            if (forVoice) throw VoiceResolutionException(VoiceResolutionFailure.LLM_ERROR)
             return "模型回复未完成，请检查网络后重试。"
         } finally {
             owned?.close()
@@ -2357,6 +2373,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     }
                     if (scene != null) runSceneInternal(scene)
                 }
+                com.aqaraassistant.app.proactive.ProactiveOperationKind.VOICE_DIAGNOSTIC -> return@launch
             }
             ignoreProactiveRecommendation(recId)
         }
@@ -2393,6 +2410,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     sceneName = rec.action.sceneName,
                 ),
             )
+            com.aqaraassistant.app.proactive.ProactiveOperationKind.VOICE_DIAGNOSTIC -> return
         }
         val rule = LocalAutomationRule(
             name = "主动智能：${rec.title.take(24)}",
@@ -2628,6 +2646,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                         listenIdleTurnId = null
                         silenceAutoSubmitJob?.cancel()
                         silenceAutoSubmitJob = null
+                        if (st is VoiceState.NoSpeech) {
+                            VoiceDiagnosticLogger.logState(operationLogStore, st)
+                        }
                         if (voiceEndAfterDismiss) {
                             voiceEndAfterDismiss = false
                             exitVoiceCall()
@@ -2643,13 +2664,22 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     is VoiceState.Failed -> {
                         silenceAutoSubmitJob?.cancel()
                         silenceAutoSubmitJob = null
-                        if (st.phase == VoiceState.Phase.RECOGNITION && voiceCallActiveMutable.value && foreground) {
-                            mutable.update { it.copy(assistantHint = "网络波动，正在自动重连…") }
+                        VoiceDiagnosticLogger.logState(operationLogStore, st)
+                        val presentation = voiceCallPresentation(st)
+                        if (presentation.autoContinueCall && voiceCallActiveMutable.value && foreground) {
+                            mutable.update { it.copy(assistantHint = presentation.statusLine) }
                             delay(700)
                             if (voiceCallActiveMutable.value && foreground && !voiceState.value.isVoiceRunning()) {
                                 startVoice(confirmed = true)
                             }
                         }
+                    }
+                    is VoiceState.Interrupted -> {
+                        cancelListenIdleTimeout()
+                        listenIdleTurnId = null
+                        silenceAutoSubmitJob?.cancel()
+                        silenceAutoSubmitJob = null
+                        VoiceDiagnosticLogger.logState(operationLogStore, st)
                     }
                     else -> {
                         cancelListenIdleTimeout()
@@ -4135,13 +4165,31 @@ class MainActivity : ComponentActivity() {
                         onToggleCustomMcpTool = model::setCustomMcpToolEnabled,
                         onAddCustomMcpExaPreset = model::addCustomMcpExaPreset,
                     )
-                    destination == V3Destination.Assistant -> V3AssistantScreen(
+                    destination == V3Destination.Assistant -> {
+                        val voicePresentation = if (voiceCallMode && voiceVisible) {
+                            voiceCallPresentation(voice)
+                        } else {
+                            null
+                        }
+                        V3AssistantScreen(
                         state = V3AssistantUiState(
                             mode = if (!voiceVisible) screen.assistantMode else when (voice) {
                                 is VoiceState.Listening -> if (inputFinished) V3AssistantMode.Processing else V3AssistantMode.Listening
                                 is VoiceState.Resolving, is VoiceState.AwaitingDeviceResult -> V3AssistantMode.Processing
                                 is VoiceState.Speaking -> V3AssistantMode.Speaking
-                                is VoiceState.Failed -> V3AssistantMode.Error
+                                is VoiceState.Failed -> {
+                                    val failedVoice = voice as VoiceState.Failed
+                                    val useError = voicePresentation?.useErrorOrb == true
+                                    if (useError) {
+                                        V3AssistantMode.Error
+                                    } else {
+                                        when (failedVoice.phase) {
+                                            VoiceState.Phase.RECOGNITION -> V3AssistantMode.Listening
+                                            VoiceState.Phase.RESOLUTION -> V3AssistantMode.Processing
+                                            VoiceState.Phase.PLAYBACK -> V3AssistantMode.Speaking
+                                        }
+                                    }
+                                }
                                 else -> V3AssistantMode.Idle
                             },
                             connectionLabel = run {
@@ -4181,6 +4229,11 @@ class MainActivity : ComponentActivity() {
                             holdToTalkActive = holdActive,
                             holdToTalkTranscript = holdTranscript,
                             messages = chatMessages,
+                            voiceCallStatusLine = voicePresentation?.statusLine,
+                            voiceShowReconnect = voicePresentation?.showReconnectChip == true,
+                            voiceMcpOnline = screen.aqara == V3CredentialStatus.Verified,
+                            voiceModelChip = screen.textModelProfiles
+                                .firstOrNull { it.id == screen.activeTextModelId }?.name ?: "文字模型",
                         ),
                         roomBackdrop = backdrop,
                         orb = painterResource(R.drawable.v3_orb),
@@ -4194,7 +4247,12 @@ class MainActivity : ComponentActivity() {
                         onReleaseHoldToTalk = model::releaseHoldToTalk,
                         onClearChat = model::clearChat,
                         onSelectDestination = navigate,
+                        onExitVoiceCall = model::exitVoiceCall,
+                        onOpenTextEntry = {
+                            model.exitVoiceCall()
+                        },
                     )
+                    }
                     selectedDevice?.second?.kind == V3HomeDeviceKind.Light -> {
                         val device = selectedDevice.second
                         val key = device.id

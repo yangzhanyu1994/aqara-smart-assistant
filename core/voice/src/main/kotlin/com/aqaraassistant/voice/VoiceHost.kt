@@ -95,8 +95,12 @@ sealed interface VoiceState {
     data class Interrupted(override val id: Long) : Turn
     data class NoSpeech(override val id: Long) : Turn
     data class Failed(
-        override val id: Long, val phase: Phase, val outcome: DeviceOutcome?,
+        override val id: Long,
+        val phase: Phase,
+        val outcome: DeviceOutcome?,
         val synthesisFailure: DoubaoTtsFailure? = null,
+        val asrFailure: DoubaoAsrFailure? = null,
+        val resolutionFailure: VoiceResolutionFailure? = null,
     ) : Turn
 
     enum class Phase { RECOGNITION, RESOLUTION, PLAYBACK }
@@ -130,8 +134,10 @@ class VoiceHost(
             next.job = scope.launch(start = CoroutineStart.LAZY) { run(next, microphone) }
             active = next
             mutableState.value = VoiceState.Listening(next.id)
-            next.job.invokeOnCompletion {
-                finish(next, VoiceState.Interrupted(next.id))
+            next.job.invokeOnCompletion { cause ->
+                if (cause is CancellationException) {
+                    finish(next, VoiceState.Interrupted(next.id))
+                }
             }
             previous to next
         }
@@ -251,8 +257,37 @@ class VoiceHost(
         } catch (cancelled: CancellationException) {
             finish(turn, VoiceState.Interrupted(turn.id))
             throw cancelled
+        } catch (resolution: VoiceResolutionException) {
+            finish(
+                turn,
+                VoiceState.Failed(
+                    turn.id,
+                    VoiceState.Phase.RESOLUTION,
+                    outcome,
+                    resolutionFailure = resolution.failure,
+                ),
+            )
+        } catch (tts: DoubaoTtsException) {
+            if (phase == VoiceState.Phase.PLAYBACK) {
+                finish(turn, VoiceState.Completed(turn.id, outcome))
+            } else {
+                finish(
+                    turn,
+                    VoiceState.Failed(turn.id, phase, outcome, synthesisFailure = tts.reason),
+                )
+            }
         } catch (error: Exception) {
-            finish(turn, VoiceState.Failed(turn.id, phase, outcome, (error as? DoubaoTtsException)?.reason))
+            val asr = (error as? DoubaoAsrException)?.reason
+            finish(
+                turn,
+                VoiceState.Failed(
+                    turn.id,
+                    phase,
+                    outcome,
+                    synthesisFailure = (error as? DoubaoTtsException)?.reason,
+                    asrFailure = asr,
+                ),
+            )
         }
     }
 }

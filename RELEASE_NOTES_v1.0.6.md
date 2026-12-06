@@ -25,6 +25,14 @@
 - 本地只读工具 **`read_calendar_events`** / **`list_calendars`**：通过 `CalendarContract.Instances` 查询日程（默认今天起 7 天），支持关键词与日历 ID 过滤；描述截断，不写日历。
 - 新增 **`READ_CALENDAR`** 权限声明；「我的 → 权限与授权」展示状态、可请求授权，永久拒绝时跳转系统设置；未授权时工具返回明确提示。
 
+### 豆包实时语音通话（可靠性与界面）
+
+- 按失败原因展示中文状态（没听清、网络断开、鉴权失败、服务繁忙、模型/设备失败等）；仅真实传输故障显示「连接异常」并提供「重连」。
+- ASR WebSocket 建连与 TTS SSE 对瞬断自动重试（最多 2 次退避）；共享 `OkHttpClient` 连接池；TTS 读超时放宽且不计入 LLM 耗时。
+- TTS 失败时仍保留文字回复并写入对话；用户打断/取消不再误判为连接异常。
+- 失败摘要写入 logcat（`AqaraVoiceCall`）与本地 `OperationLogStore`（`VOICE_DIAGNOSTIC`，可供 `read_local_operation_log` 查询）。
+- 通话页 UI：顶栏「语音通话」+ 模型/MCP 状态芯片、居中大 Orb、实时字幕、可折叠带顶部渐隐的对话记录、底部圆形开始/挂断与静音/键盘入口（≥48dp 触控）。
+
 ### Aqara 官方 MCP 全量暴露给 LLM
 
 - 对话与语音助手在已配置 Aqara Token 时，通过 `tools/list` 动态发现官方 MCP 工具，以 `aqara__<工具名>` 注入模型（含设备/场景/自动化日志与历史类只读工具）。
@@ -42,5 +50,5 @@
 
 ## 验证说明
 
-- 单元测试：`:app:testDebugUnitTest`（含 DeepSeek 补种与 Aqara MCP 桥接测试）。
+- 单元测试：`:app:testDebugUnitTest`、`:core:voice:test`（含语音失败分类、传输重试策略、VoiceHost TTS 降级完成）。
 - **代码已写完，未真机验证。**

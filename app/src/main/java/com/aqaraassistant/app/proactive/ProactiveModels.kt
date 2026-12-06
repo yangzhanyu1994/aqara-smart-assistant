@@ -6,6 +6,7 @@ import java.util.UUID
 enum class ProactiveOperationKind {
     DEVICE_CONTROL,
     RUN_SCENE,
+    VOICE_DIAGNOSTIC,
 }
 
 data class ProactiveContextSnapshot(
@@ -30,6 +31,7 @@ data class ProactiveOperationLogEntry(
     fun displaySummary(): String = when (kind) {
         ProactiveOperationKind.DEVICE_CONTROL -> deviceAction?.summary() ?: actionKey
         ProactiveOperationKind.RUN_SCENE -> sceneName ?: sceneId ?: actionKey
+        ProactiveOperationKind.VOICE_DIAGNOSTIC -> actionKey
     }
 }
 

@@ -32,7 +32,7 @@ Android 优先的智能家居 AI Host v1.0.6。Kotlin + Jetpack Compose，minSdk
 | 日期（UTC+8） | 2026-12-06 |
 | 更新人 | Grok Build 云端代理 |
 | 测试结果 | 云端：`:app:testDebugUnitTest`、`:app:lintRelease`（见 PR CI） |
-| 来源 | v1.0.6：DeepSeek 内置、Aqara MCP 全量工具、时间/日历只读、第三方 MCP 编辑修复（含日志读取） |
+| 来源 | v1.0.6：DeepSeek 内置、Aqara MCP 全量工具、时间/日历只读、第三方 MCP 编辑修复、豆包语音通话可靠性与 UI 改版（含操作日志诊断） |
 | 真机 | **代码已写完，未真机验证** |
 
 ## 应用内更新清单（公开 HTTPS）
