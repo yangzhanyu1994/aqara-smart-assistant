@@ -317,12 +317,23 @@ def scroll_to_label(label):
     return wait_for(label)
 
 
+def open_custom_mcp_section():
+    wait_for("AI 模型与 API")
+    for attempt in range(12):
+        root = snapshot()
+        if matching(root, "添加 MCP 服务", exact=True):
+            return root
+        if matching(root, "自定义 MCP 服务"):
+            tap_label(root, "自定义 MCP 服务", exact=False)
+            time.sleep(0.6)
+            continue
+        shell("input", "swipe", "195", "650", "195", "260", "350")
+        time.sleep(0.7)
+    raise SystemExit("Could not open custom MCP settings section.")
+
+
 def check_custom_mcp_single_card():
-    settings = wait_for("AI 模型与 API")
-    pane = scroll_to_label("自定义 MCP 服务")
-    if not matching(pane, "添加 MCP 服务", exact=True):
-        tap_label(pane, "自定义 MCP 服务")
-        pane = wait_for("添加 MCP 服务", exact=True)
+    pane = open_custom_mcp_section()
     tap_label(pane, "添加 MCP 服务")
     dialog = wait_for("添加 MCP 服务", exact=True)
     # Focus name field via first EditText in dialog
