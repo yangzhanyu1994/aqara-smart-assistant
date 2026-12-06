@@ -82,6 +82,8 @@ fun V3Orb(
     size: Dp = 112.dp,
     speed: Float = 1f,
     paused: Boolean = false,
+    /** When set, paints the dotted sphere in this hue (e.g. Mika-style light blue). */
+    inkTint: Color? = null,
 ) {
     val dark = isSystemInDarkTheme()
     val reducedMotion = rememberReducedMotion()
@@ -129,7 +131,7 @@ fun V3Orb(
         // Geometry is computed in dp units; scale to pixels when painting.
         for (line in frame.lines) {
             drawLine(
-                color = orbInk(line.white, line.a, dark, isError = false, highContrast),
+                color = orbInk(line.white, line.a, dark, isError = false, highContrast, inkTint),
                 start = Offset(line.x1 * density, line.y1 * density),
                 end = Offset(line.x2 * density, line.y2 * density),
                 strokeWidth = line.w * density,
@@ -137,7 +139,7 @@ fun V3Orb(
         }
         for (dot in frame.dots) {
             drawCircle(
-                color = orbInk(dot.white, dot.a, dark, isError, highContrast),
+                color = orbInk(dot.white, dot.a, dark, isError, highContrast, inkTint),
                 radius = dot.r * density,
                 center = Offset(dot.x * density, dot.y * density),
             )
@@ -172,8 +174,14 @@ private fun orbInk(
     dark: Boolean,
     isError: Boolean,
     highContrast: Boolean,
+    inkTint: Color? = null,
 ): Color {
     val w = white.coerceIn(0f, 1f)
+    if (inkTint != null && !isError && !highContrast) {
+        val strength = 1f - w
+        val f = 0.35f + 0.65f * strength
+        return inkTint.copy(alpha = (alpha * f).coerceIn(0f, 1f))
+    }
     if (isError) {
         // Ink strength is theme-independent: near dots carry dark ink on
         // paper (small `white`), so strength = 1 - white on both themes.

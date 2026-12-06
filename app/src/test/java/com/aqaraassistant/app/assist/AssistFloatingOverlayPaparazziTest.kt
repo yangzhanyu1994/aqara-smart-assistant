@@ -6,12 +6,11 @@ import org.junit.Rule
 import org.junit.Test
 
 class AssistFloatingOverlayPaparazziTest {
-    // 20:9 phone aspect (1080×2340 scaled for layout-lib)
-    private val phone = DeviceConfig.PIXEL_5.copy(screenWidth = 1080, screenHeight = 2340)
+    private val phoneAspect = DeviceConfig.PIXEL_5.copy(screenWidth = 1080, screenHeight = 2340)
 
     @get:Rule
     val paparazzi = Paparazzi(
-        deviceConfig = phone,
+        deviceConfig = phoneAspect,
         theme = "android:Theme.Material.Light.NoActionBar",
     )
 
@@ -47,6 +46,9 @@ class AssistFloatingOverlayPaparazziTest {
 
     @Test
     fun compareListeningWithMikaReference() {
+        paparazzi.unsafeUpdateConfig(
+            deviceConfig = phoneAspect.copy(screenWidth = 2160, screenHeight = 2340),
+        )
         paparazzi.snapshot {
             AssistMikaReferenceCompareScene(
                 phase = AssistVoicePhase.Listening,
@@ -57,6 +59,9 @@ class AssistFloatingOverlayPaparazziTest {
 
     @Test
     fun compareThinkingWithMikaReference() {
+        paparazzi.unsafeUpdateConfig(
+            deviceConfig = phoneAspect.copy(screenWidth = 2160, screenHeight = 2340),
+        )
         paparazzi.snapshot {
             AssistMikaReferenceCompareScene(
                 phase = AssistVoicePhase.Processing,
@@ -67,6 +72,9 @@ class AssistFloatingOverlayPaparazziTest {
 
     @Test
     fun compareSpeakingWithMikaReference() {
+        paparazzi.unsafeUpdateConfig(
+            deviceConfig = phoneAspect.copy(screenWidth = 2160, screenHeight = 2340),
+        )
         paparazzi.snapshot {
             AssistMikaReferenceCompareScene(
                 phase = AssistVoicePhase.Speaking,
