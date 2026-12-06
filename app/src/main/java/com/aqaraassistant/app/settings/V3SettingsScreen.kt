@@ -1,9 +1,7 @@
 package com.aqaraassistant.app.settings
 
 import android.content.Context
-import android.content.ContextWrapper
 import android.net.Uri
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -57,9 +55,6 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.Dp
@@ -67,15 +62,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import android.content.Intent
 import android.provider.Settings
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.VisualTransformation
 import com.aqaraassistant.app.R
 import com.aqaraassistant.app.security.AqaraCredentialPaste
 import com.aqaraassistant.app.model.TextModelProfile
-import com.aqaraassistant.app.model.TextModelProtocol
 import com.aqaraassistant.app.permissions.AppPermissionKind
 import com.aqaraassistant.app.permissions.AppPermissionStatus
 import com.aqaraassistant.app.storage.AppLanguagePreference
@@ -111,6 +106,7 @@ data class V3SettingsUiState(
     val aqara: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val textModelProfiles: List<TextModelProfile> = emptyList(),
     val activeTextModelId: String? = null,
+    val textModelTestMessages: Map<String, String> = emptyMap(),
     val textModelStatusById: Map<String, V3CredentialStatus> = emptyMap(),
     val appLanguage: AppLanguagePreference = AppLanguagePreference.System,
     val autoUpdateEnabled: Boolean = true,
@@ -138,17 +134,17 @@ data class V3SettingsUiState(
     val pendingUpdate: com.aqaraassistant.app.update.AppUpdateManifest? = null,
 )
 
-private enum class SettingsTab(val label: String, val semanticsLabel: String) {
-    Overview("我的", "我的"),
-    Models("AI 模型", "AI 模型与 API"),
-    Voice("语音与对话", "语音与对话"),
-    Proactive("主动智能", "主动智能"),
-    Skills("技能中心", "技能中心"),
-    HomeMcp("服务连接", "家庭连接 · MCP"),
-    History("执行记录", "执行记录"),
-    Permissions("隐私与权限", "隐私与权限"),
-    Preferences("应用设置", "应用设置"),
-    About("关于与更新", "关于与更新"),
+private enum class SettingsTab(val title: Int) {
+    Overview(R.string.settings_title),
+    Models(R.string.settings_page_models),
+    Voice(R.string.settings_page_voice),
+    Proactive(R.string.settings_page_proactive),
+    Skills(R.string.settings_page_skills),
+    HomeMcp(R.string.settings_page_connections),
+    History(R.string.settings_page_history),
+    Permissions(R.string.settings_page_permissions),
+    Preferences(R.string.settings_page_preferences),
+    About(R.string.settings_page_about),
 }
 
 private enum class Provider(val label: String) {
@@ -158,21 +154,13 @@ private enum class Provider(val label: String) {
 private val ExecutionTime = DateTimeFormatter.ofPattern("HH:mm")
 private val UsableStatuses = setOf(V3CredentialStatus.SavedLocally, V3CredentialStatus.Verified)
 
-/**
- * Full-screen adaptive Settings surface with Day/Night frosted glass theme:
- * - Top readiness indicator card (green dot when all ready, red dot listing missing configs)
- * - 3 tabs:
- *   1) 模型配置: 1. 工作模型  2. 语音识别模型  3. 语音实时交互模型
- *   2) 家庭 MCP: Aqara MCP credentials, connection test, home picker, hidden device recovery
- *   3) 其他设置: Day/Night frosted glass theme, permissions, execution history, local skills
- */
 @Composable
 fun V3SettingsScreen(
     uiState: V3SettingsUiState,
     onSelectDestination: (V3Destination) -> Unit,
-    onSaveAqara: (bearerToken: String) -> Unit,
+    onSaveAqara: (String, (Boolean) -> Unit) -> Unit,
     onRemoveAqara: () -> Unit,
-    onSaveTextModelProfile: (TextModelProfile, apiKey: String) -> Unit,
+    onSaveTextModelProfile: (TextModelProfile, String?, (Boolean) -> Unit) -> Unit,
     onRemoveTextModelProfile: (String) -> Unit,
     onSetActiveTextModel: (String) -> Unit,
     onTestTextModel: (String) -> Unit,
@@ -207,7 +195,7 @@ fun V3SettingsScreen(
     onTestVoicePlayback: (() -> Unit)? = null,
     initialOpenHomeConnection: Boolean = false,
     permissionRefreshSeed: Int = 0,
-    onSaveCustomMcpServer: (com.aqaraassistant.app.custommcp.CustomMcpServerProfile, String?) -> Unit = { _, _ -> },
+    onSaveCustomMcpServer: (com.aqaraassistant.app.custommcp.CustomMcpServerProfile, String?, (Boolean) -> Unit) -> Unit,
     onRemoveCustomMcpServer: (String) -> Unit = {},
     onTestCustomMcpServer: (String) -> Unit = {},
     onToggleCustomMcpServer: (String, Boolean) -> Unit = { _, _ -> },
@@ -260,6 +248,7 @@ fun V3SettingsScreen(
             }
         }
     }
+    val selectedHome = pendingHome?.takeIf { it in uiState.aqaraHomeChoices }
     val onBack: () -> Unit = {
         editor = null
         skillInspectionConfirm = false
@@ -269,8 +258,11 @@ fun V3SettingsScreen(
             onSelectDestination(V3Destination.Home)
         }
     }
-    BackHandler(enabled = editor == null && pendingHome == null && !skillInspectionConfirm, onBack = onBack)
-    val scroll = androidx.compose.runtime.key(selectedTab) { rememberScrollState() }
+    BackHandler(enabled = editor == null && selectedHome == null && !skillInspectionConfirm, onBack = onBack)
+    val overviewScroll = rememberScrollState()
+    val pageScroll = androidx.compose.runtime.key(selectedTab) { rememberScrollState() }
+    val overview = selectedTab == SettingsTab.Overview
+    val scroll = if (overview) overviewScroll else pageScroll
 
     // Readiness calculation
     val workModelReady = com.aqaraassistant.app.readiness.AppSessionReadiness.workModelReady(
@@ -287,8 +279,9 @@ fun V3SettingsScreen(
         if (!ttsReady) add(stringResource(R.string.settings_missing_tts))
         if (!mcpReady) add(stringResource(R.string.settings_missing_mcp))
     }
-    val fold = rememberCollapsibleSectionState()
+    val fold = rememberCollapsibleSectionState(initialOpenHomeConnection)
     var textModelEditor by remember { mutableStateOf<TextModelEditorRequest?>(null) }
+    var pendingModelRemoval by remember { mutableStateOf<TextModelProfile?>(null) }
     var showWeChatQr by remember { mutableStateOf(false) }
     var customMcpEditorOpen by remember { mutableStateOf(false) }
     var customMcpEditor by remember {
@@ -305,87 +298,75 @@ fun V3SettingsScreen(
         Box(Modifier.fillMaxSize().background(palette.roomScrim))
 
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+            if (!overview) {
+                TextButton(
+                    onClick = onBack,
+                    modifier = Modifier.padding(start = 8.dp, top = 4.dp),
+                ) { SettingText("‹  " + stringResource(R.string.settings_back), 15, 21) }
+            }
             Column(
                 Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)
                     .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 16.dp),
             ) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column {
-                        SettingText(if (selectedTab == SettingsTab.Overview) stringResource(R.string.settings_title) else selectedTab.label, 28, 36)
-                        SettingText(
-                            uiState.homeLabel ?: stringResource(R.string.settings_home_disconnected),
-                            13, 18, color = palette.secondaryText,
-                        )
-                    }
-                }
+                SettingText(stringResource(selectedTab.title), 28, 36)
                 Spacer(Modifier.height(14.dp))
-
-                // Top Readiness Status Banner (Green dot / Red dot + explicit missing list)
-                Row(
-                    Modifier.fillMaxWidth().settingsGlass(18.dp)
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(
-                        Modifier.size(12.dp).clip(CircleShape)
-                            .background(if (allReady) Color(0xFF22C55E) else Color(0xFFEF4444)),
-                    )
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        SettingText(
-                            if (allReady) stringResource(R.string.settings_ready_title)
-                            else stringResource(R.string.settings_incomplete_title, missingItems.size),
-                            15, 20,
-                            color = palette.onGlass,
+                if (overview) {
+                    uiState.homeLabel?.let { SettingText(it, 13, 18, color = palette.secondaryText) }
+                    Row(
+                        Modifier.fillMaxWidth().settingsGlass(18.dp)
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            Modifier.size(12.dp).clip(CircleShape)
+                                .background(if (allReady) Color(0xFF22C55E) else Color(0xFFEF4444)),
                         )
-                        SettingText(
-                            if (allReady) stringResource(R.string.settings_ready_detail)
-                            else stringResource(R.string.settings_incomplete_missing, missingItems.joinToString("、")),
-                            12, 17,
-                            color = if (allReady) Color(0xFF16A34A) else Color(0xFFF87171),
-                        )
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            SettingText(
+                                if (allReady) stringResource(R.string.settings_ready_title)
+                                else stringResource(R.string.settings_incomplete_title, missingItems.size),
+                                15, 20,
+                            )
+                            SettingText(
+                                if (allReady) stringResource(R.string.settings_ready_detail)
+                                else stringResource(R.string.settings_incomplete_missing, missingItems.joinToString(" · ")),
+                                12, 17, color = palette.secondaryText,
+                            )
+                        }
                     }
-                }
-
-                Spacer(Modifier.height(14.dp))
-
-                if (selectedTab != SettingsTab.Overview) {
-                    SettingRow("返回我的", "") { selectedTab = SettingsTab.Overview }
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(18.dp))
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
                     when (selectedTab) {
                         SettingsTab.Overview -> {
                             val groups = listOf(
-                                "智能助手" to listOf(
-                                    SettingsTab.Models to (uiState.textModelProfiles.firstOrNull { it.id == uiState.activeTextModelId }?.name ?: "未选择工作模型"),
-                                    SettingsTab.Voice to "识别、播报与通话",
-                                    SettingsTab.Proactive to (if (uiState.proactivePrefs.enabled) "已开启" else "已关闭"),
-                                    SettingsTab.Skills to "本机技能目录",
+                                R.string.settings_group_assistant to listOf(
+                                    SettingsTab.Models to (uiState.textModelProfiles.firstOrNull { it.id == uiState.activeTextModelId }?.name
+                                        ?: stringResource(R.string.settings_no_work_model)),
+                                    SettingsTab.Voice to stringResource(R.string.settings_voice_summary),
+                                    SettingsTab.Proactive to stringResource(
+                                        if (uiState.proactivePrefs.enabled) R.string.proactive_settings_enabled_summary
+                                        else R.string.proactive_settings_disabled_summary,
+                                    ),
+                                    SettingsTab.Skills to stringResource(R.string.section_local_skills_summary),
                                 ),
-                                "家庭与连接" to listOf(
-                                    SettingsTab.HomeMcp to (uiState.homeLabel ?: uiState.aqara.label),
-                                    SettingsTab.History to "设备操作反馈",
+                                R.string.settings_group_home to listOf(
+                                    SettingsTab.HomeMcp to (uiState.homeLabel ?: stringResource(R.string.settings_home_disconnected)),
+                                    SettingsTab.History to stringResource(R.string.section_execution_history_summary),
                                 ),
-                                "系统与安全" to listOf(
-                                    SettingsTab.Permissions to "系统授权与数字助手",
-                                    SettingsTab.Preferences to "外观与语言",
+                                R.string.settings_group_system to listOf(
+                                    SettingsTab.Permissions to stringResource(R.string.section_digital_assistant_summary),
+                                    SettingsTab.Preferences to stringResource(R.string.section_theme),
                                     SettingsTab.About to uiState.versionName,
                                 ),
                             )
                             for ((heading, entries) in groups) {
-                                SettingText(heading, 13, 18, color = palette.secondaryText)
-                                Column(Modifier.fillMaxWidth().settingsGlass(18.dp).padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SettingText(stringResource(heading), 13, 18, color = palette.secondaryText)
+                                Column(Modifier.fillMaxWidth().settingsGlass(18.dp)) {
                                     for ((page, summary) in entries) {
-                                        Box(Modifier.fillMaxWidth().semantics { contentDescription = page.semanticsLabel }) {
-                                            SettingRow(page.label, summary) { selectedTab = page }
-                                        }
+                                        SettingsOverviewRow(stringResource(page.title), summary) { selectedTab = page }
                                     }
                                 }
                             }
@@ -410,11 +391,7 @@ fun V3SettingsScreen(
                                     val ready = uiState.textModelStatusById[profile.id] in UsableStatuses
                                     SettingRow(
                                         profile.name,
-                                        when (profile.protocol) {
-                                            TextModelProtocol.OPENAI_COMPATIBLE -> stringResource(R.string.protocol_openai)
-                                            TextModelProtocol.ANTHROPIC -> stringResource(R.string.protocol_anthropic)
-                                            TextModelProtocol.GEMINI_NATIVE -> stringResource(R.string.protocol_gemini)
-                                        },
+                                        stringResource(profile.protocol.labelResource),
                                         ready = ready,
                                         onClick = { textModelEditor = TextModelEditorRequest(profile) },
                                     )
@@ -430,10 +407,13 @@ fun V3SettingsScreen(
                                             "",
                                             { onTestTextModel(profile.id) },
                                         )
+                                    }
+                                    uiState.textModelTestMessages[profile.id]?.let { SettingText(it, 13, 18) }
+                                    if (uiState.textModelStatusById[profile.id] != V3CredentialStatus.NotConfigured) {
                                         SettingAction(
                                             stringResource(R.string.action_remove),
                                             "",
-                                            { onRemoveTextModelProfile(profile.id) },
+                                            { pendingModelRemoval = profile },
                                         )
                                     }
                                 }
@@ -796,7 +776,10 @@ fun V3SettingsScreen(
 
             SettingsNavigation(
                 modifier = Modifier.align(Alignment.CenterHorizontally),
-                onSelect = { if (it != V3Destination.Profile) onSelectDestination(it) },
+                onSelect = {
+                    if (it == V3Destination.Profile) selectedTab = SettingsTab.Overview
+                    else onSelectDestination(it)
+                },
             )
         }
     }
@@ -820,7 +803,7 @@ fun V3SettingsScreen(
         )
     }
 
-    pendingHome?.takeIf { it in uiState.aqaraHomeChoices }?.let { home ->
+    selectedHome?.let { home ->
         AlertDialog(
             onDismissRequest = { pendingHome = null },
             title = { Text("选择「${home.name}」？") },
@@ -837,13 +820,27 @@ fun V3SettingsScreen(
 
     AuthorWeChatQrDialog(visible = showWeChatQr, onDismiss = { showWeChatQr = false })
 
+    pendingModelRemoval?.let { profile ->
+        val close = { pendingModelRemoval = null }
+        AlertDialog(
+            onDismissRequest = close,
+            title = { Text(stringResource(R.string.editor_remove_model_title, profile.name)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    close()
+                    onRemoveTextModelProfile(profile.id)
+                }) { Text(stringResource(R.string.editor_remove)) }
+            },
+            dismissButton = {
+                TextButton(onClick = close) { Text(stringResource(R.string.action_cancel)) }
+            },
+        )
+    }
     TextModelProfileEditorDialog(
         request = textModelEditor,
         onDismiss = { textModelEditor = null },
-        onSave = { profile, apiKey ->
-            textModelEditor = null
-            onSaveTextModelProfile(profile, apiKey)
-        },
+        hasSavedKey = uiState.textModelStatusById[textModelEditor?.existing?.id] in UsableStatuses,
+        onSave = onSaveTextModelProfile,
     )
 
     if (customMcpEditorOpen) {
@@ -853,11 +850,7 @@ fun V3SettingsScreen(
                 customMcpEditorOpen = false
                 customMcpEditor = null
             },
-            onSave = { profile, secret ->
-                customMcpEditorOpen = false
-                customMcpEditor = null
-                onSaveCustomMcpServer(profile, secret)
-            },
+            onSave = onSaveCustomMcpServer,
             onRemove = customMcpEditor?.id?.let { id ->
                 {
                     customMcpEditorOpen = false
@@ -878,12 +871,17 @@ fun V3SettingsScreen(
                 Provider.VoiceTts -> uiState.voiceTts
             },
             onDismiss = { editor = null },
-            onSave = { endpoint, secret ->
-                editor = null
+            onSave = { secret, done ->
                 when (provider) {
-                    Provider.Aqara -> onSaveAqara(secret)
-                    Provider.VoiceStt -> onSaveVoiceStt(secret)
-                    Provider.VoiceTts -> onSaveVoiceTts(secret)
+                    Provider.Aqara -> onSaveAqara(secret, done)
+                    Provider.VoiceStt -> {
+                        onSaveVoiceStt(secret)
+                        done(true)
+                    }
+                    Provider.VoiceTts -> {
+                        onSaveVoiceTts(secret)
+                        done(true)
+                    }
                 }
             },
             onRemove = {
@@ -900,24 +898,21 @@ fun V3SettingsScreen(
 }
 
 @Composable
-private fun SectionHeader(title: String, ready: Boolean, semanticsLabel: String? = null) {
+private fun SettingsOverviewRow(title: String, summary: String, onClick: () -> Unit) {
     val palette = LocalV3Glass.current
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp)
-            .then(if (semanticsLabel != null) Modifier.semantics { contentDescription = semanticsLabel } else Modifier),
+        Modifier.fillMaxWidth().heightIn(min = 58.dp).clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(
-            Modifier.size(8.dp).clip(CircleShape)
-                .background(if (ready) Color(0xFF22C55E) else Color(0xFFEF4444)),
-        )
-        Text(
-            title,
-            color = palette.onGlass,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
+        Column(Modifier.weight(1f)) {
+            SettingText(title, 15, 21)
+            if (summary.isNotBlank()) {
+                Text(summary, color = palette.secondaryText, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        SettingText("›", 20, 28)
     }
 }
 
@@ -993,7 +988,7 @@ internal fun SettingRow(
                     }
                 }
             }
-            SettingText(subtitle, 12, 17, color = palette.secondaryText)
+            if (subtitle.isNotBlank()) SettingText(subtitle, 12, 17, color = palette.secondaryText)
         }
         if (onClick != null) SettingText("›", 20, 28)
     }
@@ -1043,51 +1038,35 @@ private fun CredentialEditor(
     provider: Provider,
     status: V3CredentialStatus,
     onDismiss: () -> Unit,
-    onSave: (String, String) -> Unit,
+    onSave: (String, (Boolean) -> Unit) -> Unit,
     onRemove: () -> Unit,
 ) {
-    var endpoint by remember(provider) { mutableStateOf("") }
     var secret by remember(provider) { mutableStateOf("") }
     var confirmingRemove by remember(provider) { mutableStateOf(false) }
-    val clear = {
-        endpoint = ""
-        secret = ""
-    }
-    val close = {
-        clear()
-        onDismiss()
-    }
-    val activity = LocalContext.current.findActivity()
-    val onBackground by androidx.compose.runtime.rememberUpdatedState({
-        if (provider == Provider.Aqara) {
-            secret = ""
+    val needsEndpoint = provider == Provider.Aqara
+    val protection = rememberEditorProtection()
+    val close = { onDismiss() }
+    val exit = { protection.requestExit(needsEndpoint && secret.isNotEmpty(), close) }
+    ClearEditorSecretOnBackground {
+        if (needsEndpoint) {
+            secret = AqaraCredentialPaste.officialUrlInDraft(secret).orEmpty()
             confirmingRemove = false
         } else close()
-    })
-    DisposableEffect(activity, provider) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) onBackground()
-        }
-        activity?.lifecycle?.addObserver(observer)
-        onDispose {
-            activity?.lifecycle?.removeObserver(observer)
-            clear()
-        }
     }
     if (confirmingRemove) {
         AlertDialog(
-            onDismissRequest = close,
+            onDismissRequest = { confirmingRemove = false },
             title = { Text("移除 ${provider.label} 凭据？") },
             text = { Text("此操作只清除本机保存的配置，不会在服务商处吊销密钥。") },
-            confirmButton = { TextButton(onClick = { clear(); onRemove() }) { Text("移除") } },
-            dismissButton = { TextButton(onClick = close) { Text("取消") } },
+            confirmButton = { TextButton(onClick = onRemove) { Text("移除") } },
+            dismissButton = { TextButton(onClick = { confirmingRemove = false }) { Text("取消") } },
         )
     } else {
-        val needsEndpoint = provider == Provider.Aqara
         val clipboard = LocalClipboardManager.current
         val aqara = remember(needsEndpoint, secret) { if (needsEndpoint) AqaraCredentialPaste.parse(secret) else null }
         AlertDialog(
-            onDismissRequest = close,
+            onDismissRequest = exit,
+            properties = androidx.compose.ui.window.DialogProperties(dismissOnClickOutside = !needsEndpoint),
             title = { Text("配置 ${provider.label}") },
             text = {
                 Column(
@@ -1097,6 +1076,7 @@ private fun CredentialEditor(
                     Text(if (needsEndpoint) "粘贴 Aqara Agent 的整段 MCP 配置，或把服务地址和密钥一起粘贴。" else "仅保存到本机，不会自动连接。替换配置时需重新填写。")
                     OutlinedTextField(
                         value = secret,
+                        enabled = !protection.saving,
                         onValueChange = { secret = it },
                         label = { Text(if (needsEndpoint) "MCP 凭据" else "API Key") },
                         modifier = Modifier.fillMaxWidth(),
@@ -1107,37 +1087,35 @@ private fun CredentialEditor(
                                 Text(if (aqara != null) "已识别服务地址和密钥" else "请粘贴官方 MCP 地址及有效密钥")
                             }
                         },
-                        visualTransformation = PasswordVisualTransformation(),
+                        visualTransformation = if (needsEndpoint && AqaraCredentialPaste.officialUrlInDraft(secret) == secret) {
+                            VisualTransformation.None
+                        } else PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     )
                     if (needsEndpoint) {
-                        TextButton(onClick = { clipboard.getText()?.text?.let { secret = it } }) { Text("粘贴凭据") }
+                        TextButton(enabled = !protection.saving, onClick = { clipboard.getText()?.text?.let { secret = it } }) { Text("粘贴凭据") }
                     }
+                    if (protection.saveFailed) Text(stringResource(R.string.editor_save_failed))
                     if (status != V3CredentialStatus.NotConfigured) {
-                        TextButton(onClick = { clear(); confirmingRemove = true }) { Text("移除本机凭据") }
+                        TextButton(enabled = !protection.saving, onClick = { confirmingRemove = true }) { Text("移除本机凭据") }
                     }
                 }
             },
             confirmButton = {
                 TextButton(
-                    enabled = if (needsEndpoint) aqara != null else secret.isNotBlank(),
+                    enabled = !protection.saving && (if (needsEndpoint) aqara != null else secret.isNotBlank()),
                     onClick = {
-                        val currentEndpoint = endpoint.trim()
-                        val currentSecret = aqara?.token ?: secret.trim()
-                        clear()
-                        onSave(currentEndpoint, currentSecret)
+                        val value = aqara?.token ?: secret.trim()
+                        protection.save(close) { done -> onSave(value, done) }
                     },
-                ) { Text("保存到本机") }
+                ) { Text(stringResource(if (protection.saving) R.string.editor_saving else R.string.action_save_local)) }
             },
-            dismissButton = { TextButton(onClick = close) { Text("取消") } },
+            dismissButton = {
+                TextButton(enabled = !protection.saving, onClick = exit) { Text(stringResource(R.string.action_cancel)) }
+            },
         )
+        ConfirmSettingsDraftDiscard(protection, close)
     }
-}
-
-private tailrec fun Context.findActivity(): ComponentActivity? = when (this) {
-    is ComponentActivity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
 }
 
 @Composable

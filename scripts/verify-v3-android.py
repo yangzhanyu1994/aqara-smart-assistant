@@ -1,4 +1,4 @@
-"""Credential-free Android 35 navigation and V3 reference-size capture."""
+"""Android 35 offline navigation and synthetic settings regression."""
 import argparse
 import os
 import re
@@ -54,25 +54,29 @@ def wait_for(label, exact=False, packages=(PACKAGE,)):
 
 def tap_label(root, label, packages=(PACKAGE,)):
     centers = set()
+    clickable_centers = set()
     for node in matching(root, label, exact=True, packages=packages):
         edges = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
         if edges:
             left, top, right, bottom = map(int, edges.groups())
             if 0 <= left < right <= 390 and 0 <= top < bottom <= 860:
-                centers.add(((left + right) // 2, (top + bottom) // 2))
+                center = ((left + right) // 2, (top + bottom) // 2)
+                centers.add(center)
+                if node.get("clickable") == "true":
+                    clickable_centers.add(center)
+    if clickable_centers:
+        centers = clickable_centers
     if len(centers) != 1:
         raise SystemExit(f"No unique visible control: {label}")
     x, y = centers.pop()
     shell("input", "tap", str(x), str(y))
 
 
-def reveal_home_label(label="和家聊聊"):
-    # Reacquire the accessibility tree after the viewport and after each scroll.
-    # Some emulator runs already show this card without scrolling on a tall viewport.
+def reveal_label(label, exact=True):
     for attempt in range(5):
         try:
             root = snapshot()
-            if matching(root, label):
+            if matching(root, label, exact=exact):
                 return root
             scrolls = []
             for node in root.iter("node"):
@@ -81,7 +85,7 @@ def reveal_home_label(label="和家聊聊"):
                 edges = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
                 if edges:
                     left, top, right, bottom = map(int, edges.groups())
-                    if right - left > 180 and bottom - top > 300:
+                    if right - left > 160 and bottom - top > 120:
                         scrolls.append((left, top, right, bottom))
             if not scrolls:
                 time.sleep(1)
@@ -93,7 +97,7 @@ def reveal_home_label(label="和家聊聊"):
         except (subprocess.SubprocessError, ET.ParseError):
             pass
         time.sleep(1)
-    raise SystemExit(f"Expected home entry not visible after scrolling: {label}")
+    raise SystemExit(f"Expected entry not visible after scrolling: {label}")
 
 
 def require_disabled(root, label):
@@ -112,122 +116,162 @@ def require_disabled(root, label):
             raise SystemExit(f"Control is enabled when it should be disabled: {label}")
 
 
-def check_empty_credential_editor(profile):
-    tap_label(profile, "家庭连接 · MCP")
-    pane = wait_for("家庭连接", exact=True)
-    tap_label(pane, "家庭连接")
-    pane = wait_for("Aqara MCP", exact=True)
-    wait_for("未配置", exact=True)
-    tap_label(pane, "Aqara MCP")
-    dialog = wait_for("配置 Aqara MCP", exact=True)
-    if not matching(dialog, "MCP 凭据", exact=True):
-        raise SystemExit("The Aqara editor does not show its single credential field.")
-    require_disabled(dialog, "保存到本机")
-    if PACKAGE == "com.aqaraassistant.app.v3preview":
-        if shell("settings", "get", "global", "airplane_mode_on") != "1":
-            raise SystemExit("The synthetic Aqara credential requires airplane mode.")
-        shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "0")
-        tap_label(dialog, "MCP 凭据")
-        shell("input", "text", "https://agent.aqara.com/open/mcp%sBearer%sFixtureNotAKey")
-        ready = wait_for("已识别服务地址和密钥", exact=True)
-        tap_label(ready, "保存到本机")
-        saved = wait_for("凭据已保存，可以测试连接。", exact=True)
-        tap_label(saved, "测试连接")
-        failed = wait_for("凭据已保留，可以重试")
-        if not matching(failed, "已保存到本机 · 未验证", exact=True):
-            raise SystemExit("The Aqara fixture disappeared after a failed connection test.")
-        tap_label(failed, "测试连接")
-        failed = wait_for("凭据已保留，可以重试")
-        tap_label(failed, "Aqara MCP")
-        dialog = wait_for("配置 Aqara MCP", exact=True)
-        tap_label(dialog, "移除本机凭据")
-        confirmation = wait_for("移除 Aqara MCP 凭据？", exact=True)
-        tap_label(confirmation, "移除")
+DISCARD_TITLE = "放弃未保存的更改？"
+ADD_MODEL = "添加模型配置"
+ADD_MCP = "添加 MCP 服务"
+SAVE = "保存到本机"
+
+
+def open_settings_page(title):
+    tap_label(reveal_label(title), title)
+    return wait_for("‹  返回我的", exact=True)
+
+
+def check_settings_destinations():
+    pages = (
+        ("AI 模型与 API", "自定义模型接入"),
+        ("语音与对话", "语音识别模型"),
+        ("主动智能", "记忆偏好知识图谱"),
+        ("技能中心", "本地技能"),
+        ("服务连接", "家庭 MCP"),
+        ("执行记录", "执行记录"),
+        ("隐私与权限", "权限与授权"),
+        ("应用设置", "主题与外观"),
+        ("关于与更新", "关于"),
+    )
+    for index, (page, content) in enumerate(pages):
+        open_settings_page(page)
+        pane = wait_for(content)
+        if index % 2:
+            tap_label(pane, "‹  返回我的")
+        else:
+            shell("input", "keyevent", "4")
+        overview = wait_for(page, exact=True)
+        if matching(overview, "‹  返回我的", exact=True):
+            raise SystemExit(f"Back stayed in {page}.")
+    print("Verified all nine dedicated settings destinations and both back paths.", flush=True)
+    # Return to the top for the next checks, starting with Connections.
+    shell("input", "swipe", "200", "200", "200", "700", "350")
+
+
+def type_into(root, label, value):
+    tap_label(root, label)
+    shell("input", "text", value)
+    if re.search(r"\bmInputShown=true\b", shell("dumpsys", "input_method")):
+        shell("input", "keyevent", "4")
+
+
+def background_and_resume():
+    pid = shell("pidof", PACKAGE)
+    shell("input", "keyevent", "3")
+    shell("am", "start", "-W", "-n", f"{PACKAGE}/com.aqaraassistant.app.MainActivity")
+    if shell("pidof", PACKAGE) != pid:
+        raise SystemExit("Process changed during the app-switch regression.")
+
+
+def keep_draft(dismiss_with_back=False):
+    if dismiss_with_back:
+        shell("input", "keyevent", "4")
     else:
-        tap_label(dialog, "取消")
-    pane = wait_for("未配置", exact=True)
-    if matching(pane, "配置 Aqara MCP", exact=True):
-        raise SystemExit("The credential editor stayed open after closing.")
+        tap_label(wait_for("取消", exact=True), "取消")
+    tap_label(wait_for(DISCARD_TITLE, exact=True), "继续编辑")
+
+
+def discard_draft():
+    tap_label(wait_for("取消", exact=True), "取消")
+    tap_label(wait_for(DISCARD_TITLE, exact=True), "放弃更改")
+
+
+def check_credential_editor():
+    open_settings_page("服务连接")
+    tap_label(wait_for("家庭 MCP", exact=True), "家庭 MCP")
+    tap_label(wait_for("Aqara MCP", exact=True), "Aqara MCP")
+    title = "配置 Aqara MCP"
+    dialog = wait_for(title, exact=True)
+    require_disabled(dialog, SAVE)
+    url = "https://agent.aqara.com/open/mcp"
+    type_into(dialog, "MCP 凭据", url + "%sBearer%sFixtureNotAKey")
+    wait_for("已识别服务地址和密钥", exact=True)
+    keep_draft(dismiss_with_back=True)
+    background_and_resume()
+    draft = wait_for(url, exact=True)
+    require_disabled(draft, SAVE)
+    discard_draft()
+    tap_label(wait_for("Aqara MCP", exact=True), "Aqara MCP")
+    clean = wait_for(title, exact=True)
+    if matching(clean, url):
+        raise SystemExit("Aqara discarded draft was restored.")
+    tap_label(clean, "取消")
     shell("input", "keyevent", "4")
-    profile = wait_for("AI 模型与 API")
-    print("Verified the single Aqara credential editor in its clean state.")
-    return profile
+    print("Verified Aqara draft protection and token clearing on app switch.", flush=True)
 
 
-def check_empty_execution_history(profile):
-    tap_label(profile, "执行记录")
+def check_empty_execution_history():
+    open_settings_page("执行记录")
     pane = wait_for("执行记录", exact=True)
     tap_label(pane, "执行记录")
     history = wait_for("暂无执行记录", exact=True)
-    if any(
-        matching(history, text)
-        for text in ("确认成功", "结果未核实", "等待确认", "模型请求", "示例")
-    ):
+    if any(matching(history, text) for text in ("确认成功", "结果未核实", "等待确认", "模型请求", "示例")):
         raise SystemExit("Unconfigured execution history shows an unearned result or example.")
     shell("input", "keyevent", "4")
-    print("Verified session-only history starts empty and returns to profile.")
-    return wait_for("AI 模型与 API")
+    print("Verified session-only history starts empty and returns to profile.", flush=True)
 
 
-def check_empty_custom_model_editor(profile):
-    tap_label(profile, "AI 模型与 API")
-    pane = wait_for("1. 自定义模型接入")
-    tap_label(pane, "1. 自定义模型接入")
-    add = wait_for("添加模型配置")
-    tap_label(add, "添加模型配置")
-    dialog = wait_for("添加模型配置", exact=True)
-    if not matching(dialog, "API Key"):
-        raise SystemExit("Custom model editor does not expose API Key field.")
-    require_disabled(dialog, "保存到本机")
-    tap_label(dialog, "取消")
-    shell("input", "keyevent", "4")
-    print("Verified an empty custom model editor cannot save without credentials.")
-    return wait_for("AI 模型与 API")
-
-
-def check_custom_model_fixture(profile):
-    # Only synthetic data, only in a disposable emulator. Never submit an AI prompt.
-    if shell("settings", "get", "global", "airplane_mode_on") != "1":
-        raise SystemExit("The custom model fixture requires airplane mode.")
-    shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "0")
-    tap_label(profile, "AI 模型与 API")
-    pane = wait_for("1. 自定义模型接入")
-    tap_label(pane, "1. 自定义模型接入")
-    tap_label(wait_for("添加模型配置"), "添加模型配置")
-    dialog = wait_for("添加模型配置", exact=True)
-    tap_label(dialog, "配置名称")
-    shell("input", "text", "ci-synthetic")
-    tap_label(wait_for("添加模型配置", exact=True), "API Key")
-    shell("input", "text", "FixtureKeyNotValidForAnyService")
-    dialog = wait_for("添加模型配置", exact=True)
-    active = [node for node in matching(dialog, "保存到本机", exact=True)
-              if node.get("enabled") == "true"]
-    if not active:
-        raise SystemExit("Synthetic custom model input did not enable Save.")
-    ime = shell("dumpsys", "input_method")
-    if re.search(r"\bmInputShown=true\b", ime):
-        shell("input", "keyevent", "4")
-        dialog = wait_for("添加模型配置", exact=True)
-    tap_label(dialog, "保存到本机")
-    for _ in range(7):
-        saved = snapshot()
-        if matching(saved, "已保存到本机 · 未验证") or matching(saved, "ci-synthetic"):
-            break
-        if matching(saved, "凭据暂不可用"):
-            raise SystemExit("Custom model fixture local encrypted write was unavailable.")
-        time.sleep(2)
+def check_custom_model_editor():
+    open_settings_page("AI 模型与 API")
+    tap_label(wait_for("自定义模型接入", exact=True), "自定义模型接入")
+    tap_label(wait_for(ADD_MODEL, exact=True), ADD_MODEL)
+    dialog = wait_for("API Key", exact=True)
+    require_disabled(dialog, SAVE)
+    type_into(dialog, "配置名称", "ci-synthetic")
+    type_into(wait_for("API Key", exact=True), "API Key", "FixtureKeyNotValidForAnyService")
+    keep_draft(dismiss_with_back=True)
+    background_and_resume()
+    draft = wait_for("ci-synthetic", exact=True)
+    require_disabled(draft, SAVE)
+    type_into(draft, "API Key", "FixtureKeyNotValidForAnyService")
+    tap_label(wait_for(SAVE, exact=True), SAVE)
+    tap_label(wait_for("ci-synthetic", exact=True), "ci-synthetic")
+    editor = wait_for("留空可保留已保存的凭据。", exact=True)
+    if matching(editor, "配置名称", exact=True):
+        tap_label(editor, "配置名称")
     else:
-        raise SystemExit("Custom model fixture did not save.")
-    tap_label(saved, "移除本机凭据")
-    tap_label(wait_for("移除", exact=True), "移除")
+        tap_label(editor, "ci-synthetic")
+    shell("input", "keyevent", "123")
+    shell("input", "text", "-renamed")
+    if re.search(r"\bmInputShown=true\b", shell("dumpsys", "input_method")):
+        shell("input", "keyevent", "4")
+    tap_label(wait_for(SAVE, exact=True), SAVE)
+    wait_for("当前使用：ci-synthetic-renamed", exact=True)
+    tap_label(wait_for("移除本机凭据", exact=True), "移除本机凭据")
+    tap_label(wait_for("移除「ci-synthetic-renamed」模型配置及凭据？", exact=True), "移除")
+    if matching(wait_for(ADD_MODEL, exact=True), "ci-synthetic-renamed"):
+        raise SystemExit("Removed model is still present.")
     shell("input", "keyevent", "4")
-    print("Verified airplane-mode custom model fixture save and removal.")
-    return wait_for("AI 模型与 API")
+    print("Verified model draft, background key clearing, encrypted save, key retention and removal.", flush=True)
+
+
+def check_custom_mcp_editor():
+    open_settings_page("服务连接")
+    tap_label(wait_for("自定义 MCP 服务", exact=True), "自定义 MCP 服务")
+    tap_label(wait_for(ADD_MCP, exact=True), ADD_MCP)
+    dialog = wait_for("HTTPS 地址", exact=True)
+    type_into(dialog, "HTTPS 地址", "https://mcp.example.invalid/mcp")
+    keep_draft()
+    background_and_resume()
+    draft = wait_for("https://mcp.example.invalid/mcp", exact=True)
+    tap_label(draft, SAVE)
+    tap_label(wait_for("MCP", exact=True), "MCP")
+    tap_label(reveal_label("移除 MCP 服务"), "移除 MCP 服务")
+    tap_label(wait_for("移除本机的 MCP 服务及凭据？", exact=True), "移除")
+    if matching(wait_for(ADD_MCP, exact=True), "MCP", exact=True):
+        raise SystemExit("Removed MCP service is still present.")
+    shell("input", "keyevent", "4")
+    print("Verified custom MCP draft, background URL retention, save and removal.", flush=True)
 
 
 def check_empty_local_skills(import_fixture=False):
-    profile = reveal_home_label("技能中心")
-    tap_label(profile, "技能中心")
+    open_settings_page("技能中心")
     tap_label(wait_for("本地技能"), "本地技能")
     pane = wait_for("暂无已导入技能", exact=True)
     if not matching(pane, "选择 SKILL.md", exact=True):
@@ -317,7 +361,7 @@ def verify_unconfigured_voice():
     # A disabled control still has bounds. Attempt an actual tap without granting permission or keys.
     tap_label(inactive, "开始语音")
     time.sleep(1)
-    held = wait_for("DeepSeek 尚未配置")
+    held = wait_for("尚未配置")
     if not matching(held, "开始语音", exact=True) or matching(held, "开始一次云端语音对话"):
         raise SystemExit("A credential-free voice tap changed the assistant into a voice turn.")
     permissions = shell("dumpsys", "package", PACKAGE)
@@ -337,7 +381,6 @@ def main():
     parser.add_argument("--check-voice-deny", action="store_true")
     parser.add_argument("--check-scenes", action="store_true")
     parser.add_argument("--check-settings", action="store_true")
-    parser.add_argument("--check-gemini-fixture", action="store_true")
     parser.add_argument("--check-skills", action="store_true")
     parser.add_argument("--import-skill-fixture", action="store_true")
     options = parser.parse_args()
@@ -362,10 +405,8 @@ def main():
         return
     if not options.assistant:
         parser.error("--assistant is required for navigation")
-    if options.check_gemini_fixture:
-        if not options.check_settings:
-            parser.error("--check-gemini-fixture requires --check-settings")
-        shell("cmd", "connectivity", "airplane-mode", "enable")
+    shell("cmd", "connectivity", "airplane-mode", "enable")
+    shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "0")
     shell("svc", "wifi", "disable")
     shell("svc", "data", "disable")
     try:
@@ -373,8 +414,8 @@ def main():
         png = capture_png((390, 860))
         Path(os.environ["RUNNER_TEMP"], "aqara-v3-home-390x860.png").write_bytes(png)
         if options.check_scenes:
-            home = reveal_home_label("记忆偏好场景自动化")
-            tap_label(home, "记忆偏好场景自动化")
+            home = wait_for("记忆偏好/场景/自动化", exact=True)
+            tap_label(home, "记忆偏好/场景/自动化")
             scene = wait_for("同步家庭场景", exact=True)
             if any(matching(scene, title, exact=True) for title in ("回家模式", "睡眠模式", "夜间关灯", "离家提醒")):
                 raise SystemExit("The unconnected scene screen shows fake example rows.")
@@ -387,22 +428,20 @@ def main():
             Path(os.environ["RUNNER_TEMP"], "aqara-v3-scenes-390x860.png").write_bytes(capture_png((390, 860)))
             shell("input", "keyevent", "4")
             wait_for("未连接家庭", exact=True)
-        home = reveal_home_label()
-        tap_label(home, "我的")
-        settings = wait_for("AI 模型与 API")
+        tap_label(wait_for("未连接家庭", exact=True), "我的")
         if options.check_settings:
-            settings = check_empty_credential_editor(settings)
-            settings = check_empty_execution_history(settings)
-            settings = check_empty_custom_model_editor(settings)
-        if options.check_gemini_fixture:
-            settings = check_custom_model_fixture(settings)
+            check_settings_destinations()
+            check_credential_editor()
+            check_empty_execution_history()
+            check_custom_model_editor()
+            check_custom_mcp_editor()
         if options.check_skills:
-            settings = check_empty_local_skills(import_fixture=options.import_skill_fixture)
-        tap_label(settings, "家")
+            check_empty_local_skills(import_fixture=options.import_skill_fixture)
+        tap_label(wait_for("家", exact=True), "家")
         home = wait_for("未连接家庭", exact=True)
         tap_label(home, "AI")
         if options.assistant == "deepseek":
-            ui = wait_for("DeepSeek 尚未配置")
+            ui = wait_for("尚未配置")
             if any(
                 node.get("package") == PACKAGE
                 and node.get("enabled") == "true"

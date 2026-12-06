@@ -220,6 +220,7 @@ data class V3LocalHomeState(
     val appLanguage: AppLanguagePreference = AppLanguagePreference.System,
     val autoUpdateEnabled: Boolean = true,
     val updateManifestUrl: String = AppUpdateManifest.DEFAULT_MANIFEST_URL,
+    val textModelTestMessages: Map<String, String> = emptyMap(),
     val updateMessage: String? = null,
     val pendingUpdate: AppUpdateManifest? = null,
     val amapWebKeyConfigured: Boolean = false,
@@ -2608,8 +2609,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun saveAqara(token: String) = changeCredential("aqara", token)
-    fun removeAqara() = changeCredential("aqara", null)
+    fun saveAqara(token: String, onResult: (Boolean) -> Unit) = changeAqaraCredential(token, onResult)
+    fun removeAqara() = changeAqaraCredential(null)
 
     private fun activeTextProfile(): TextModelProfile? {
         val id = state.value.activeTextModelId ?: return null
@@ -2624,26 +2625,31 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         saveCustomMcpServer(com.aqaraassistant.app.custommcp.CustomMcpServerProfile.exaSearchPreset(), null)
     }
 
-    fun saveCustomMcpServer(profile: com.aqaraassistant.app.custommcp.CustomMcpServerProfile, secret: String?) {
-        if (customMcpJob?.isActive == true) return
+    fun saveCustomMcpServer(
+        profile: com.aqaraassistant.app.custommcp.CustomMcpServerProfile,
+        secret: String?,
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        if (customMcpJob?.isActive == true) {
+            onResult(false)
+            return
+        }
         customMcpJob = viewModelScope.launch {
-            val normalized = com.aqaraassistant.app.custommcp.CustomMcpServerProfile.create(
-                id = profile.id,
-                displayName = profile.displayName,
-                endpointUrl = profile.endpointUrl,
-                transport = profile.transport,
-                authType = profile.authType,
-                customHeaderName = profile.customHeaderName,
-                enabled = profile.enabled,
-                tools = profile.tools,
-            ) ?: return@launch
-            val secretTrim = secret?.trim().orEmpty()
-            if (normalized.authType != com.aqaraassistant.app.custommcp.CustomMcpAuthType.NONE && secretTrim.isNotEmpty()) {
-                withContext(Dispatchers.IO) { secrets.save(normalized.secretStorageKey(), secretTrim) }
+            if (secret != null) {
+                val write = withContext(Dispatchers.IO) { secrets.save(profile.secretStorageKey(), secret) }
+                if (write != ProviderSecretStore.WriteResult.Saved) {
+                    onResult(false)
+                    return@launch
+                }
             }
-            val list = prefs.loadCustomMcpServers().filterNot { it.id == normalized.id } + normalized
+            val current = prefs.loadCustomMcpServers()
+            val existing = current.firstOrNull { it.id == profile.id }
+            val list = if (existing == null) current + profile else current.map {
+                if (it.id == profile.id) profile.copy(enabled = it.enabled, tools = it.tools) else it
+            }
             prefs.saveCustomMcpServers(list)
             reloadCustomMcpServers()
+            onResult(true)
         }
     }
 
@@ -2759,16 +2765,35 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun saveTextModelProfile(profile: TextModelProfile, apiKey: String) {
-        if (textModelChange?.isActive == true) return
+    fun saveTextModelProfile(profile: TextModelProfile, apiKey: String?, onResult: (Boolean) -> Unit) {
+        if (textModelChange?.isActive == true) {
+            onResult(false)
+            return
+        }
         cancelAssistant()
         textModelChange = viewModelScope.launch {
-            val profiles = prefs.loadTextModelProfiles().filterNot { it.id == profile.id } + profile
-            val write = withContext(Dispatchers.IO) { secrets.save(profile.secretStorageKey(), apiKey.trim()) }
-            if (write != ProviderSecretStore.WriteResult.Saved) return@launch
+            val current = prefs.loadTextModelProfiles()
+            val existing = current.firstOrNull { it.id == profile.id }
+            val saved = withContext(Dispatchers.IO) {
+                if (apiKey != null) {
+                    secrets.save(profile.secretStorageKey(), apiKey) == ProviderSecretStore.WriteResult.Saved
+                } else {
+                    existing != null && existing.protocol == profile.protocol && existing.endpoint == profile.endpoint &&
+                        secrets.load(profile.secretStorageKey()) is ProviderSecretStore.ReadResult.Available
+                }
+            }
+            if (!saved) {
+                onResult(false)
+                return@launch
+            }
+            val profiles = if (existing == null) current + profile else current.map {
+                if (it.id == profile.id) profile else it
+            }
             prefs.saveTextModelProfiles(profiles)
             if (prefs.activeTextModelId() == null) prefs.setActiveTextModelId(profile.id)
+            mutable.update { it.copy(textModelTestMessages = it.textModelTestMessages - profile.id) }
             reloadTextModelState()
+            onResult(true)
         }
     }
 
@@ -2793,12 +2818,38 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     fun testTextModelConnection(id: String) {
         val profile = state.value.textModelProfiles.firstOrNull { it.id == id } ?: return
+        val context = getApplication<Application>()
+        val testing = context.getString(R.string.editor_model_testing)
+        if (state.value.textModelTestMessages[id] == testing) return
+        mutable.update { it.copy(textModelTestMessages = it.textModelTestMessages + (id to testing)) }
         viewModelScope.launch {
-            val result = executeLlmWithHomeTools("回复 OK", forVoice = false)
+            val success = kotlinx.coroutines.withTimeoutOrNull(20_000) {
+                val stored = withContext(Dispatchers.IO) { secrets.load(profile.secretStorageKey()) }
+                val key = (stored as? ProviderSecretStore.ReadResult.Available)?.value ?: return@withTimeoutOrNull false
+                val gateway = openTextModelGateway(profile) { key }
+                try {
+                    var hasText = false
+                    var finished = false
+                    gateway.stream(LlmRequest(model = profile.model, messages = listOf(LlmMessage.User("Reply OK.")))).collect {
+                        when (it) {
+                            is LlmEvent.TextDelta -> hasText = hasText || it.text.isNotBlank()
+                            is LlmEvent.Finished -> finished = it.reason == LlmFinishReason.STOP
+                            else -> Unit
+                        }
+                    }
+                    hasText && finished
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    false
+                } finally {
+                    (gateway as? AutoCloseable)?.close()
+                }
+            } == true
+            val message = context.getString(if (success) R.string.editor_model_test_ok else R.string.editor_model_test_failed)
             mutable.update {
-                it.copy(updateMessage = if (result.contains("OK", ignoreCase = true) || result.length > 2) {
-                    "${profile.name} 连接正常"
-                } else result.take(120))
+                if (it.textModelProfiles.none { current -> current == profile } || it.textModelTestMessages[id] != testing) it
+                else it.copy(textModelTestMessages = it.textModelTestMessages + (id to message))
             }
         }
     }
@@ -3186,46 +3237,47 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun changeCredential(provider: String, secret: String?) {
-        if (provider == "aqara") {
-            if (aqaraChange?.isActive == true) return
-            closeSceneShape()
-            clearLight()
-            deviceSyncJob?.cancel()
-            latestSnapshot = null
-            deviceBindings = emptyMap()
-            endpointIdByKey.clear()
-            deviceStatusesByKey.clear()
-            syncedScenes = emptyList()
-            sceneById.clear()
-            refresh?.cancel()
-            mutable.update { it.copy(home = V3HomeUiState(), loading = false, savingAqara = true, connectionHint = null, aqaraHomeChoices = emptyList()) }
-        } else {
-            cancelAssistant()
+    private fun changeAqaraCredential(secret: String?, onResult: (Boolean) -> Unit = {}) {
+        if (aqaraChange?.isActive == true) {
+            onResult(false)
+            return
         }
-        val job = viewModelScope.launch {
+        mutable.update { it.copy(savingAqara = true, connectionHint = null) }
+        aqaraChange = viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                if (secret == null) secrets.remove(provider) else secrets.save(provider, secret.trim())
+                if (secret == null) secrets.remove("aqara") else secrets.save("aqara", secret.trim())
             }
             val status = when (result) {
                 ProviderSecretStore.WriteResult.Saved -> V3CredentialStatus.SavedLocally
                 ProviderSecretStore.WriteResult.Removed -> V3CredentialStatus.NotConfigured
-                else -> V3CredentialStatus.Unavailable
+                else -> null
             }
-            mutable.update { current ->
-                if (provider == "aqara") current.copy(
-                    aqara = status,
-                    savingAqara = false,
-                    connectionHint = when (result) {
-                        ProviderSecretStore.WriteResult.Saved -> "凭据已保存，可以测试连接。"
-                        ProviderSecretStore.WriteResult.Removed -> null
-                        else -> "无法更新本机凭据，请重试。"
-                    },
-                )
-                else current
+            if (status != null) {
+                closeSceneShape()
+                clearLight()
+                deviceSyncJob?.cancel()
+                refresh?.cancel()
+                latestSnapshot = null
+                deviceBindings = emptyMap()
+                endpointIdByKey.clear()
+                deviceStatusesByKey.clear()
+                syncedScenes = emptyList()
+                sceneById.clear()
+                mutable.update {
+                    it.copy(
+                        aqara = status,
+                        savingAqara = false,
+                        home = V3HomeUiState(),
+                        loading = false,
+                        aqaraHomeChoices = emptyList(),
+                        connectionHint = if (secret != null) "凭据已保存，可以测试连接。" else null,
+                    )
+                }
+            } else {
+                mutable.update { it.copy(savingAqara = false, connectionHint = "无法更新本机凭据，请重试。") }
             }
+            onResult(status != null)
         }
-        if (provider == "aqara") aqaraChange = job
     }
 
     internal fun closeSceneShape() {
@@ -3773,7 +3825,7 @@ class MainActivity : ComponentActivity() {
                 val homeBarActive by model.homeBarActive.collectAsState()
                 val homeBarStatus by model.homeBarStatus.collectAsState()
                 val homeBarTranscript by model.homeBarTranscript.collectAsState()
-                var destination by remember { mutableStateOf(V3Destination.Home) }
+                var destination by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(V3Destination.Home) }
                 LaunchedEffect(assistVoiceLaunchCounter) {
                     if (assistVoiceLaunchCounter > 0) {
                         destination = V3Destination.Assistant
@@ -3807,7 +3859,7 @@ class MainActivity : ComponentActivity() {
                 val sensorAutoBusyState by model.sensorAutoBusy.collectAsState()
                 val aiSceneDraft by model.aiSceneDraft.collectAsState()
                 val aiSceneBusyState by model.aiSceneBusy.collectAsState()
-                var openHiddenInSettings by remember { mutableStateOf(false) }
+                var openHiddenInSettings by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
                 var renamingDevice by remember { mutableStateOf<V3HomeDevice?>(null) }
                 var managingOtherDevice by remember { mutableStateOf<V3HomeDevice?>(null) }
                 val context = LocalContext.current.applicationContext
@@ -3951,6 +4003,7 @@ class MainActivity : ComponentActivity() {
                             textModelProfiles = screen.textModelProfiles,
                             activeTextModelId = screen.activeTextModelId,
                             textModelStatusById = screen.textModelStatusById,
+                            textModelTestMessages = screen.textModelTestMessages,
                             appLanguage = screen.appLanguage,
                             autoUpdateEnabled = screen.autoUpdateEnabled,
                             updateManifestUrl = screen.updateManifestUrl,

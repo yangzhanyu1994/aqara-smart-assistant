@@ -22,6 +22,15 @@ class AqaraCredentialPasteTest {
     }
 
     @Test
+    fun retainsOnlyThePublicOfficialUrlWhenBackgrounded() {
+        val official = "https://agent.aqara.com/open/mcp"
+        val draft = """{"url":"$official","headers":{"Authorization":"Bearer FixtureKey"}}"""
+        assertEquals(official, AqaraCredentialPaste.officialUrlInDraft(draft))
+        assertNull(AqaraCredentialPaste.parse(official))
+        assertNull(AqaraCredentialPaste.officialUrlInDraft("$official?secret=FixtureKey"))
+    }
+
+    @Test
     fun rejectsMissingKeysAndOtherEndpoints() {
         for (input in listOf(
             "https://agent.aqara.com/open/mcp",

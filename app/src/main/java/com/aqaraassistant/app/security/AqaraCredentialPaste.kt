@@ -47,6 +47,9 @@ internal class AqaraCredentialPaste private constructor(val token: String) {
             (entries.firstOrNull { it.key.equals(key, ignoreCase = true) }?.value as? JsonPrimitive)
                 ?.takeIf { it.isString }?.content
 
+        fun officialUrlInDraft(input: String): String? =
+            urlPattern.findAll(input.take(32768)).map { it.value }.firstOrNull(::isOfficial)
+
         private fun isOfficial(url: String): Boolean {
             val parsed = runCatching { URI(url) }.getOrNull() ?: return false
             val official = AqaraMcp.config().endpoint
