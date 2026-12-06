@@ -29,8 +29,8 @@ android {
         applicationId = "com.aqaraassistant.app"
         minSdk = 33
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.0.7"
+        versionCode = 10
+        versionName = "1.0.8"
     }
     signingConfigs {
         getByName("debug") {
