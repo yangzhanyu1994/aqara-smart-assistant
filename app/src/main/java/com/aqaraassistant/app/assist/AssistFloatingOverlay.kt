@@ -1,11 +1,11 @@
 package com.aqaraassistant.app.assist
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,11 +16,20 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -30,13 +39,11 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aqaraassistant.app.R
@@ -44,20 +51,18 @@ import com.aqaraassistant.designsystem.V3Orb
 import com.aqaraassistant.designsystem.V3OrbExpression
 import com.aqaraassistant.designsystem.V3OrbMode
 
-/** Mika [CapsuleCardContent.CardShape] / [com.wangzan101.mika.capsule.CardWidth]. */
-internal val AssistCardCorner = 22.dp
-internal val AssistCardStandardWidth = 322.dp
-internal val AssistCardSideMargin = 12.dp
+internal val AssistCardSideMargin = 16.dp
+private val AssistCardCorner = 28.dp
+private const val AssistCardHeightShare = 0.26f
+private val AssistOrbDiameter = 44.dp
 
-/** Matches Mika header logo slot; dynamic orb lives in [AssistOrbBand] below. */
-private val AssistHeaderLogoSize = 28.dp
-private val AssistOrbDiameter = 72.dp
-
-private val AssistCardFill = Color(0xF015171C)
-private val AssistCardBorder = Color(0x40FFFFFF)
-private val AssistPrimaryText = Color(0xFFF4F4F5)
-private val AssistSecondaryText = Color(0xFFA1A1AA)
-private val AssistChipFill = Color(0xFF27272F)
+private val AssistCardFill = Color(0xFFFAFAFA)
+private val AssistMikaBlue = Color(0xFF1677FF)
+private val AssistTitle = Color(0xFF262626)
+private val AssistPillFill = Color(0xFFF0F0F0)
+private val AssistPillHint = Color(0xFFBFBFBF)
+private val AssistSendCircle = Color(0xFFE8E8E8)
+private val AssistIconMuted = Color(0xFF595959)
 
 @Composable
 fun AssistFloatingOverlay(
@@ -68,7 +73,6 @@ fun AssistFloatingOverlay(
     onDismissOverlay: () -> Unit,
     onClose: () -> Unit,
     onStop: () -> Unit,
-    onOpenHome: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Box(
@@ -80,27 +84,27 @@ fun AssistFloatingOverlay(
                 onClick = onDismissOverlay,
             ),
     ) {
-        AssistFloatingCard(
-            phase = phase,
-            caption = caption,
-            reply = reply,
-            hintLine = hintLine,
-            onClose = onClose,
-            onStop = onStop,
-            onOpenHome = onOpenHome,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(horizontal = AssistCardSideMargin, vertical = 14.dp)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) { /* consume */ },
-        )
+        MaterialTheme(colorScheme = lightColorScheme()) {
+            AssistFloatingCard(
+                phase = phase,
+                caption = caption,
+                reply = reply,
+                hintLine = hintLine,
+                onClose = onClose,
+                onHangUp = onStop,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = AssistCardSideMargin, vertical = 8.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { /* consume */ },
+            )
+        }
     }
 }
 
-/** Compact voice card (Mika [CapsuleCardContent] header row + dedicated orb band). */
 @Composable
 fun AssistFloatingCard(
     phase: AssistVoicePhase,
@@ -108,13 +112,10 @@ fun AssistFloatingCard(
     reply: String?,
     hintLine: String?,
     onClose: () -> Unit,
-    onStop: () -> Unit,
-    onOpenHome: () -> Unit,
+    onHangUp: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val cardShape = RoundedCornerShape(AssistCardCorner)
-    val screenWidth = LocalConfiguration.current.screenWidthDp.dp
-    val cardWidth = minOf(AssistCardStandardWidth, screenWidth - AssistCardSideMargin * 2)
     val orbExpr = remember(phase) {
         when (phase) {
             AssistVoicePhase.Listening -> V3OrbExpression.Listening
@@ -130,88 +131,92 @@ fun AssistFloatingCard(
         AssistVoicePhase.Idle -> hintLine?.takeIf { it.isNotBlank() }
             ?: stringResource(R.string.assist_status_idle)
     }
-
-    Column(
-        modifier = modifier
-            .widthIn(min = 240.dp, max = cardWidth)
-            .shadow(12.dp, cardShape, clip = false)
-            .clip(cardShape)
-            .background(AssistCardFill)
-            .border(1.dp, AssistCardBorder, cardShape)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 12.dp),
-    ) {
-        AssistCardHeader(
-            title = stringResource(R.string.assist_title),
-            status = statusText,
-            onClose = onClose,
-        )
-        Spacer(Modifier.height(8.dp))
-        AssistOrbBand(expression = orbExpr, diameter = AssistOrbDiameter)
-        Spacer(Modifier.height(10.dp))
-        caption?.takeIf { it.isNotBlank() && phase == AssistVoicePhase.Listening }?.let { line ->
-            AssistTextChip(line)
-            Spacer(Modifier.height(10.dp))
-        }
-        reply?.takeIf { it.isNotBlank() && phase != AssistVoicePhase.Listening }?.let { line ->
-            AssistTextChip(line, maxLines = 5)
-            Spacer(Modifier.height(10.dp))
-        }
-        AssistActionRow(onStop = onStop, onOpenHome = onOpenHome)
+    val pillText = when (phase) {
+        AssistVoicePhase.Listening -> caption?.takeIf { it.isNotBlank() }
+        AssistVoicePhase.Processing, AssistVoicePhase.Speaking -> reply?.takeIf { it.isNotBlank() }
+        AssistVoicePhase.Idle -> null
     }
-}
 
-/** Mika [CapsuleCardContent.Header]: logo column is reserved; orb is not drawn here. */
-@Composable
-private fun AssistCardHeader(
-    title: String,
-    status: String,
-    onClose: () -> Unit,
-) {
-    Row(
-        Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Spacer(Modifier.size(AssistHeaderLogoSize))
-        Column(Modifier.weight(1f)) {
+    BoxWithConstraints(modifier) {
+        val cardHeight = maxHeight * AssistCardHeightShare
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 220.dp, max = cardHeight.coerceAtLeast(220.dp))
+                .shadow(6.dp, cardShape, clip = false, ambientColor = Color.Black.copy(0.12f))
+                .clip(cardShape)
+                .background(AssistCardFill)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        ) {
+            AssistTopControlsRow(onHangUp = onHangUp, onClose = onClose)
+            AssistOrbBand(expression = orbExpr)
+            Spacer(Modifier.height(6.dp))
             Text(
-                title,
-                color = AssistPrimaryText,
-                fontSize = 14.5.sp,
-                lineHeight = 19.sp,
-                fontWeight = FontWeight.SemiBold,
+                stringResource(R.string.assist_title),
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = TextAlign.Center,
+                color = AssistTitle,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            Spacer(Modifier.height(2.dp))
             Text(
-                status,
-                color = AssistSecondaryText,
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
+                statusText,
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = TextAlign.Center,
+                color = AssistMikaBlue,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Normal,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                stringResource(R.string.assist_mode_auto),
+                color = AssistMikaBlue,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(start = 4.dp),
+            )
+            Spacer(Modifier.weight(1f))
+            AssistMessagePillRow(
+                text = pillText,
+                showCheck = phase == AssistVoicePhase.Listening && !pillText.isNullOrBlank(),
             )
         }
-        Text(
-            "✕",
-            color = AssistSecondaryText,
-            fontSize = 18.sp,
-            modifier = Modifier
-                .clickable(role = Role.Button, onClick = onClose)
-                .padding(horizontal = 4.dp, vertical = 2.dp),
-        )
     }
 }
 
-/** Dedicated, clipped, horizontally centered orb — no overlap with header or chips. */
 @Composable
-private fun AssistOrbBand(expression: V3OrbExpression, diameter: Dp) {
-    val bandHeight = diameter + 12.dp
+private fun AssistTopControlsRow(onHangUp: () -> Unit, onClose: () -> Unit) {
+    Box(Modifier.fillMaxWidth().height(36.dp)) {
+        Row(
+            Modifier.align(Alignment.CenterEnd),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                stringResource(R.string.assist_action_hang_up),
+                color = AssistMikaBlue,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .clickable(role = Role.Button, onClick = onHangUp)
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+            )
+            IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.assist_action_close), tint = AssistIconMuted)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AssistOrbBand(expression: V3OrbExpression) {
     Box(
         Modifier
             .fillMaxWidth()
-            .height(bandHeight)
+            .height(AssistOrbDiameter + 8.dp)
             .clip(RectangleShape)
             .clipToBounds(),
         contentAlignment = Alignment.Center,
@@ -219,69 +224,55 @@ private fun AssistOrbBand(expression: V3OrbExpression, diameter: Dp) {
         V3Orb(
             mode = V3OrbMode.Animated,
             expression = expression,
-            size = diameter,
+            size = AssistOrbDiameter,
         )
     }
 }
 
 @Composable
-private fun AssistActionRow(onStop: () -> Unit, onOpenHome: () -> Unit) {
+private fun AssistMessagePillRow(text: String?, showCheck: Boolean) {
     Row(
         Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Box(
+        Row(
             Modifier
                 .weight(1f)
-                .clip(RoundedCornerShape(16.dp))
-                .background(Color(0x33EF4444))
-                .clickable(role = Role.Button, onClick = onStop)
-                .padding(vertical = 11.dp),
-            contentAlignment = Alignment.Center,
+                .height(44.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(AssistPillFill)
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            Icon(Icons.Outlined.PhotoCamera, null, Modifier.size(22.dp), tint = AssistIconMuted)
+            Icon(Icons.Outlined.Image, null, Modifier.size(22.dp), tint = AssistIconMuted)
             Text(
-                stringResource(R.string.action_stop_speak),
-                color = Color(0xFFFCA5A5),
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
+                text ?: stringResource(R.string.assist_message_placeholder),
+                modifier = Modifier.weight(1f),
+                color = if (text.isNullOrBlank()) AssistPillHint else AssistTitle,
+                fontSize = 15.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
+            if (showCheck) {
+                Icon(Icons.Filled.Check, null, Modifier.size(22.dp), tint = AssistMikaBlue)
+            }
         }
         Box(
             Modifier
-                .clip(RoundedCornerShape(16.dp))
-                .background(AssistChipFill)
-                .clickable(role = Role.Button, onClick = onOpenHome)
-                .padding(horizontal = 14.dp, vertical = 11.dp),
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(AssistSendCircle),
             contentAlignment = Alignment.Center,
         ) {
-            Text(
-                stringResource(R.string.action_open_home),
-                color = AssistPrimaryText,
-                fontSize = 14.sp,
+            Icon(
+                Icons.AutoMirrored.Outlined.Send,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = AssistIconMuted,
             )
         }
-    }
-}
-
-@Composable
-private fun AssistTextChip(text: String, maxLines: Int = 4) {
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(max = 120.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(AssistChipFill)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-    ) {
-        Text(
-            text,
-            color = AssistPrimaryText,
-            fontSize = 13.5.sp,
-            lineHeight = 19.sp,
-            maxLines = maxLines,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Start,
-            modifier = Modifier.fillMaxWidth(),
-        )
     }
 }

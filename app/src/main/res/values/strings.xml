@@ -105,11 +105,15 @@
     <string name="action_open_home">打开主页</string>
     <string name="action_continue_speak">继续说话</string>
 
-    <string name="assist_title">Aqara 智慧助手</string>
-    <string name="assist_status_idle">我在，怎么啦</string>
-    <string name="assist_status_listening">正在听…</string>
-    <string name="assist_status_thinking">思考中…</string>
-    <string name="assist_status_speaking">正在播报回复…</string>
+    <string name="assist_title">Aqara数字助手</string>
+    <string name="assist_status_idle">待命</string>
+    <string name="assist_status_listening">在听</string>
+    <string name="assist_status_thinking">思考</string>
+    <string name="assist_status_speaking">播报</string>
+    <string name="assist_mode_auto">自动</string>
+    <string name="assist_action_hang_up">挂断</string>
+    <string name="assist_action_close">关闭</string>
+    <string name="assist_message_placeholder">消息</string>
     <string name="action_stop_speak">停止</string>
     <string name="assist_configure_hint">请先在「我的」配置模型与语音识别并允许麦克风</string>
     <string name="readiness_missing_intro">请先在「我的」完成：%1$s</string>
