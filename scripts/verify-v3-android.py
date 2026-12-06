@@ -317,27 +317,34 @@ def scroll_to_label(label):
     return wait_for(label)
 
 
+def scroll_settings_to_top():
+    for _ in range(5):
+        shell("input", "swipe", "195", "320", "195", "680", "300")
+        time.sleep(0.35)
+
+
 def open_custom_mcp_section():
     """Custom MCP lives on the 家庭 MCP settings tab (collapsible section, collapsed by default)."""
-    pane = wait_for("AI 模型与 API")
-    if not matching(pane, "添加 MCP 服务", exact=True):
-        if matching(pane, "家庭 MCP", exact=True):
-            tap_label(pane, "家庭 MCP", exact=True)
-        else:
-            tap_label(pane, "家庭连接 · MCP", exact=False)
-        time.sleep(0.7)
-        # Aqara MCP sits in collapsed "5. 家庭 MCP" below; custom MCP header is always on this tab.
-        pane = scroll_to_label("自定义 MCP 服务")
-        if not matching(pane, "添加 MCP 服务", exact=True):
-            tap_label(pane, "自定义 MCP 服务", exact=False)
-            time.sleep(0.6)
-    for attempt in range(10):
+    wait_for("AI 模型与 API")
+    scroll_settings_to_top()
+    for _ in range(4):
+        root = snapshot()
+        if matching(root, "添加 MCP 服务", exact=True) or matching(root, "自定义 MCP 服务"):
+            break
+        # Hit the selectable tab via semantics on the clickable parent (not the Text leaf).
+        tap_label(root, "家庭连接 · MCP", exact=False)
+        time.sleep(1.0)
+    for attempt in range(16):
         root = snapshot()
         if matching(root, "添加 MCP 服务", exact=True):
             return root
         if matching(root, "自定义 MCP 服务"):
             tap_label(root, "自定义 MCP 服务", exact=False)
-            time.sleep(0.6)
+            time.sleep(0.7)
+            continue
+        if matching(root, "远程 Streamable HTTP"):
+            tap_label(root, "远程 Streamable HTTP", exact=False)
+            time.sleep(0.7)
             continue
         shell("input", "swipe", "195", "650", "195", "260", "350")
         time.sleep(0.7)
