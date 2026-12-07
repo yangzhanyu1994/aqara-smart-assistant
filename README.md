@@ -20,61 +20,11 @@
 
 ## 2. 系统技术架构
 
-### 2.1 分层闭环系统架构图
+### 2.1 系统总体分层架构图
 
-```mermaid
-flowchart TB
-    U["交互入口层：V3 主界面与语音栏 · 双向语音通话 · Mika 系统悬浮白卡（AssistActivity）"] --> VR["语音多引擎路由层：STT 三选一 · TTS 双引擎 · 实时通话三模式 · /v1/models 模型探测"]
-    U --> MR{"ModelRunModePolicy 端云路由（端侧 / 云端 / 智能混合）"}
-    VR -->|"标准对话管线 / 按下说话转写"| MR
-    VR -->|"ModelBest MiniCPM-o 5 FC 双工实时直连"| S
+![Aqara 智慧助手系统总体分层架构图](docs/images/system-architecture.png)
 
-    MR -->|"ON_DEVICE / HYBRID 端侧"| L["LocalMiniCpmGateway -> NativeLlamaEngine -> libminicpm_llama.so（llama.cpp b13043）"]
-    MR -->|"CLOUD / 授权回退云端"| C["多云端模型网关（DeepSeek / OpenAI 兼容 / Anthropic / Gemini）"]
-
-    L --> A["SmartHomeAgentOrchestrator + ToolSelector（端侧裁剪 <=8 工具 / 轮次与防重入）"]
-    C --> A
-    A --> S["安全准入与校验中枢（11 只读 + 4 标准写白名单 · 参数校验 · 密钥脱敏）"]
-
-    S -->|"只读 / 合法标准写"| M["Aqara 官方 MCP（0.10.0） · 自定义第三方 MCP · 本地只读工具（时间 / 日历 / 定位 / 日志）"]
-    S -->|"门锁 / 安防 / 固件升级 / 切家庭"| CF["UI 高风险人工二次确认弹窗"]
-    S -->|"未知工具 / 越界参数 / 陌生设备 ID"| DN["默认拒绝拦截（UNKNOWN_DENIED）"]
-
-    M --> V["AqaraDeviceController 写后有界回读核查（防虚报）"]
-    V --> AT["本地自动化（围栏 / Wi-Fi / 蓝牙 / 定时 / 传感器） · 主动推荐与记忆图谱"]
-    V --> VO["语音输出引擎（VoxCPM2 SSE TTS / 豆包流式 TTS -> AndroidPcmPlayback 24kHz）"]
-```
-
-### 2.2 语音多引擎交互架构图
-
-```mermaid
-flowchart LR
-    MIC["AndroidPcmMicrophone（16 kHz Mono Int16 PCM）"] --> STT{"STT 三选一（按下说话 / 语音栏 / 管线通话）"}
-    STT -->|"DOUBAO"| D_ASR["DoubaoRealtimeAsr（WebSocket 二进制帧）"]
-    STT -->|"MODELBEST"| M_STT["ModelBestRealtimeStt（Realtime + generate_audio=false 逐字转写）"]
-    STT -->|"ON_DEVICE"| S_STT["OnDeviceSpeechInput（端侧离线优先，自动回退系统 RecognitionService）"]
-
-    MIC --> CALL{"实时通话模式（VoiceCallProvider）"}
-    CALL -->|"PIPELINE 标准管线"| ORCH["STT -> 工作模型 -> Aqara MCP -> TTS"]
-    CALL -->|"MODELBEST_REALTIME_O5"| O5["ModelBestRealtimeClient（FC 双工 v5 · 1s Unit · system.tools 直调 MCP）"]
-    CALL -->|"MODELBEST_REALTIME_O45"| O45["ModelBestRealtimeClient（o4.5 端到端语音双工 + force_listen 打断）"]
-
-    CAT["ModelBestModelCatalog（GET /v1/models 自动发现与防 404 匹配）"] -.-> O5
-    CAT -.-> O45
-    CAT -.-> M_STT
-
-    ORCH --> TTS{"TTS 双引擎（StreamingTts）"}
-    TTS -->|"MODELBEST"| M_TTS["ModelBestStreamingTts（POST /v1/audio/speech VoxCPM2 SSE + 风格前缀）"]
-    TTS -->|"DOUBAO"| D_TTS["DoubaoStreamingTts（豆包流式 SSE TTS）"]
-
-    O5 --> CODEC["ModelBestAudioCodec（WAV/Float32 解码重采样 -> 24 kHz Int16 PCM）"]
-    O45 --> CODEC
-    M_TTS --> CODEC
-    D_TTS --> PLAY["AndroidPcmPlayback（AudioTrack 24 kHz 连续流式播报）"]
-    CODEC --> PLAY
-```
-
-### 2.3 9 模块 Monorepo 结构
+### 2.2 9 模块 Monorepo 结构
 
 | 模块 | 职责定位 | 核心实现与能力 |
 | --- | --- | --- |
@@ -94,12 +44,7 @@ flowchart LR
 
 ### 3.1 阶段演进技术路线图
 
-```mermaid
-flowchart LR
-    P1["阶段一 v1.0.x：零信任 MCP 基座 · 多云端网关 · 豆包 ASR/TTS · Mika 悬浮窗 · 本地自动化"] --> P2["阶段二 v1.1.0-v1.1.7：llama.cpp b13043 端侧引擎 · Arm KleidiAI · 三层自愈降级 · 崩溃哨兵（W25 实机可用）"]
-    P2 --> P3["阶段三 v1.1.8-v1.1.9：面壁 VoxCPM2 TTS · MiniCPM-o 5/4.5 双工控家 · ModelBest STT · /v1/models 探测 · 系统语音兼容"]
-    P3 --> P4["阶段四 后续规划：端侧多模态/音频原生融合 · 更多开放 MCP 生态 · 真机量化性能基准闭环"]
-```
+![Aqara 智慧助手技术演进路线图](docs/images/tech-roadmap.png)
 
 ### 3.2 端云协同与端侧推理路线
 - **原生引擎封装**：基于 C++17 JNI 编译 `ggml-org/llama.cpp`（Tag `b13043`）为 `libminicpm_llama.so`（支持 `arm64-v8a` 与 `x86_64`）。
