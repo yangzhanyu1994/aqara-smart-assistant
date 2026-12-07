@@ -1750,6 +1750,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         historyMessages += LlmMessage.User(prompt)
 
         val owned: AutoCloseable? = client as? AutoCloseable
+        var currentBubbleId = -1L
         try {
             val isLocal = client.capabilities.isLocal
             val selectedTools = if (toolsEnabled && client.capabilities.supportsTools) {
@@ -1778,7 +1779,6 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 writeToolPredicate = { LlmDeviceControlPolicy.isDeviceWriteTool(it) },
             )
 
-            var currentBubbleId = -1L
             var currentRound = 0
             val result = orchestrator.run(
                 modelName = modelName,
@@ -1837,16 +1837,29 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         } catch (e: CancellationException) {
             activeToolStatusMutable.value = null
             if (client.capabilities.isLocal) localModelManager.cancelActiveInference()
+            if (!forVoice && currentBubbleId > 0L) {
+                chatMutable.update { list ->
+                    list.mapNotNull { item ->
+                        if (item.id != currentBubbleId) item
+                        else if (item.text.isBlank()) null
+                        else item.copy(streaming = false)
+                    }
+                }
+            }
             throw e
         } catch (e: LlmException) {
             activeToolStatusMutable.value = null
             if (client.capabilities.isLocal) {
-                return when (e.failure) {
+                val msg = when (e.failure) {
                     com.aqaraassistant.llm.LlmFailure.MODEL_NOT_READY -> "本地 MiniCPM 模型未就绪，请先在设置中加载。"
                     com.aqaraassistant.llm.LlmFailure.CONTEXT_EXCEEDED -> "输入内容超出端侧模型上下文长度，请缩短指令后重试。"
                     com.aqaraassistant.llm.LlmFailure.TIMEOUT -> "端侧推理超时，已安全中止。"
                     else -> "端侧 MiniCPM 本地推理失败，请尝试重新加载模型或切换云端模式。"
                 }
+                if (!forVoice && currentBubbleId > 0L) {
+                    updateChat(currentBubbleId, msg, streaming = false)
+                }
+                return msg
             }
             if (forVoice) {
                 throw when (e.httpStatus) {
@@ -1855,16 +1868,24 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     else -> VoiceResolutionException(VoiceResolutionFailure.LLM_ERROR, cause = e)
                 }
             }
-            return when (e.httpStatus) {
+            val msg = when (e.httpStatus) {
                 401, 403 -> "$modelLabel 未接受这枚 Key，请检查本机配置。"
                 402 -> "$modelLabel 提示额度不足。"
                 429 -> "$modelLabel 请求受限，请稍后重试。"
                 else -> "模型回复未完成，请检查连接和模型名称后重试。"
             }
+            if (currentBubbleId > 0L) {
+                updateChat(currentBubbleId, msg, streaming = false)
+            }
+            return msg
         } catch (_: Exception) {
             activeToolStatusMutable.value = null
             if (forVoice) throw VoiceResolutionException(VoiceResolutionFailure.LLM_ERROR)
-            return "模型回复未完成，请检查网络后重试。"
+            val msg = "模型回复未完成，请检查网络或模型状态后重试。"
+            if (currentBubbleId > 0L) {
+                updateChat(currentBubbleId, msg, streaming = false)
+            }
+            return msg
         } finally {
             activeToolStatusMutable.value = null
             owned?.close()
@@ -4109,10 +4130,20 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         assistantTurn = viewModelScope.launch {
             mutable.update { it.copy(assistantMode = V3AssistantMode.Processing, assistantText = null,
                 assistantHint = "$profileLabel 正在思考…") }
-            val reply = executeLlmWithHomeTools(prompt, forVoice = false)
-            ensureActive()
-            mutable.update { it.copy(assistantMode = V3AssistantMode.Idle, assistantText = reply, assistantHint = null) }
-            speakTextReplyIfEnabled(reply)
+            try {
+                val reply = executeLlmWithHomeTools(prompt, forVoice = false)
+                ensureActive()
+                mutable.update { it.copy(assistantMode = V3AssistantMode.Idle, assistantText = reply, assistantHint = null) }
+                speakTextReplyIfEnabled(reply)
+            } finally {
+                mutable.update { cur ->
+                    if (cur.assistantMode == V3AssistantMode.Processing) {
+                        cur.copy(assistantMode = V3AssistantMode.Idle, assistantHint = null)
+                    } else {
+                        cur
+                    }
+                }
+            }
         }
     }
 

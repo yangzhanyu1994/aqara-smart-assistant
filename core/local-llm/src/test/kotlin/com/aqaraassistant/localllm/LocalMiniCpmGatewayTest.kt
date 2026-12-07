@@ -8,10 +8,12 @@ import com.aqaraassistant.llm.LlmMessage
 import com.aqaraassistant.llm.LlmRequest
 import com.aqaraassistant.llm.LlmToolDefinition
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -96,6 +98,48 @@ class LocalMiniCpmGatewayTest {
         job.cancel()
         assertFailsWith<CancellationException> { job.await() }
         assertTrue(cancelEngine.cancelCalls > 0)
+    }
+
+    @Test
+    fun streamsSafelyAcrossDefaultDispatcherAndRunBlocking() = runBlocking {
+        val crossThreadEngine = object : LocalInferenceEngine {
+            override val isLoaded: Boolean = true
+            override val loadedModelPath: String = "/tmp/fake.gguf"
+            var capturedPrompt: String = ""
+
+            override suspend fun loadModel(modelPath: String, contextTokens: Int, threads: Int) = Result.success(Unit)
+            override suspend fun unloadModel() = Unit
+            override fun cancelGeneration() = Unit
+
+            override suspend fun generate(
+                prompt: String,
+                config: LocalGenerationConfig,
+                onTokenPiece: suspend (String) -> Unit,
+            ): Result<Int> = withContext(Dispatchers.Default) {
+                capturedPrompt = prompt
+                val chunks = listOf("<think>分析", "设备状态</think>\n\n", "客厅温度", " < 25℃")
+                for (chunk in chunks) {
+                    // 模拟 JNI C++ 在独立 Dispatcher 上通过 runBlocking 回调 emit
+                    runBlocking {
+                        onTokenPiece(chunk)
+                    }
+                }
+                Result.success(chunks.size)
+            }
+        }
+
+        val gw = LocalMiniCpmGateway(sampleSpec, crossThreadEngine)
+        val events = gw.stream(LlmRequest("minicpm5-2b", listOf(LlmMessage.User("你好")))).toList()
+        val text = events.filterIsInstance<LlmEvent.TextDelta>().joinToString("") { it.text }
+        assertEquals("客厅温度 < 25℃", text)
+        assertTrue(crossThreadEngine.capturedPrompt.contains("<think>"))
+
+        // MiniCPM-V 系列不应注入 <think> 模板
+        val visionSpec = MiniCpmModelCatalog.builtinSpecs.first { it.id == MiniCpmModelCatalog.MINICPM_V_47_1B_ID }
+        val visionGw = LocalMiniCpmGateway(visionSpec, crossThreadEngine)
+        val visionEvents = visionGw.stream(LlmRequest(visionSpec.id, listOf(LlmMessage.User("你好")))).toList()
+        assertEquals("客厅温度 < 25℃", visionEvents.filterIsInstance<LlmEvent.TextDelta>().joinToString("") { it.text })
+        assertTrue(!crossThreadEngine.capturedPrompt.contains("<think>"))
     }
 
     private class FakeLocalEngine(

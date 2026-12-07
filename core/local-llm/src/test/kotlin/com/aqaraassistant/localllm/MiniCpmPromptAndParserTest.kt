@@ -88,4 +88,32 @@ class MiniCpmPromptAndParserTest {
         assertEquals("已为您查询客厅灯", emitted)
         assertFalse(emitted.contains("<function"))
     }
+
+    @Test
+    fun streamFilterSkipsThinkBlockAndFlushesTrailingLessThanText() {
+        val filter = MiniCpmStreamFilter()
+        val pieces = listOf("<think>推理", "思考中</think>\n\n", "客厅灯已关闭，", "当前温度 < 25℃")
+        val emitted = buildString {
+            for (piece in pieces) {
+                filter.feed(piece)?.let { append(it) }
+            }
+            filter.flushTail()?.let { append(it) }
+        }
+        assertEquals("客厅灯已关闭，当前温度 < 25℃", emitted)
+    }
+
+    @Test
+    fun formatterOmitsThinkTagsWhenUseThinkingTemplateDisabled() {
+        val req = LlmRequest(
+            model = "minicpm-v-4.7-1b",
+            messages = listOf(
+                LlmMessage.System("你是助手。"),
+                LlmMessage.Assistant("你好"),
+                LlmMessage.User("在吗"),
+            ),
+        )
+        val prompt = MiniCpmPromptFormatter.format(req, enableThinking = false, useThinkingTemplate = false)
+        assertFalse(prompt.contains("<think>"))
+        assertTrue(prompt.endsWith("<|im_start|>assistant\n"))
+    }
 }

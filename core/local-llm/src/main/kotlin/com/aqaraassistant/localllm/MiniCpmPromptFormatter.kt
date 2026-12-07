@@ -21,6 +21,7 @@ object MiniCpmPromptFormatter {
     fun format(
         request: LlmRequest,
         enableThinking: Boolean = false,
+        useThinkingTemplate: Boolean = true,
     ): String {
         val sb = StringBuilder()
         val systemMsg = request.messages.firstOrNull() as? LlmMessage.System
@@ -50,7 +51,10 @@ object MiniCpmPromptFormatter {
                     idx++
                 }
                 is LlmMessage.Assistant -> {
-                    sb.append("<|im_start|>assistant\n<think>\n\n</think>\n\n")
+                    sb.append("<|im_start|>assistant\n")
+                    if (useThinkingTemplate) {
+                        sb.append("<think>\n\n</think>\n\n")
+                    }
                     val body = msg.text.orEmpty().trim()
                     if (body.isNotEmpty()) sb.append(body)
                     if (msg.proposals.isNotEmpty()) {
@@ -77,10 +81,12 @@ object MiniCpmPromptFormatter {
         }
 
         sb.append("<|im_start|>assistant\n")
-        if (!enableThinking) {
-            sb.append("<think>\n\n</think>\n\n")
-        } else {
-            sb.append("<think>\n")
+        if (useThinkingTemplate) {
+            if (!enableThinking) {
+                sb.append("<think>\n\n</think>\n\n")
+            } else {
+                sb.append("<think>\n")
+            }
         }
         return sb.toString()
     }

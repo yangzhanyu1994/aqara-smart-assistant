@@ -52,18 +52,32 @@ void destroy_session(MiniCpmSession * s) {
     delete s;
 }
 
-bool emit_bytes(JNIEnv * env, jobject callback, jmethodID on_bytes, const char * data, size_t len) {
-    if (len == 0) return true;
+// 返回值：1=继续，0=回调主动中止，-1=Java回调抛出异常
+int emit_bytes(JNIEnv * env, jobject callback, jmethodID on_bytes, const char * data, size_t len) {
+    if (len == 0) return 1;
     jbyteArray arr = env->NewByteArray(static_cast<jsize>(len));
-    if (!arr) return false;
+    if (!arr) {
+        set_last_error("Failed to allocate byte array for token callback");
+        return -1;
+    }
     env->SetByteArrayRegion(arr, 0, static_cast<jsize>(len), reinterpret_cast<const jbyte *>(data));
     jboolean keep_going = env->CallBooleanMethod(callback, on_bytes, arr);
     env->DeleteLocalRef(arr);
     if (env->ExceptionCheck()) {
+        set_last_error("Token callback threw Java exception");
+        LOGE("Java exception thrown inside onTokenBytes callback");
         env->ExceptionClear();
-        return false;
+        return -1;
     }
-    return keep_going == JNI_TRUE;
+    return (keep_going == JNI_TRUE) ? 1 : 0;
+}
+
+size_t find_stop_marker(const std::string & text) {
+    const size_t p1 = text.find("<|im_end|>");
+    const size_t p2 = text.find("<|endoftext|>");
+    if (p1 == std::string::npos) return p2;
+    if (p2 == std::string::npos) return p1;
+    return std::min(p1, p2);
 }
 
 } // namespace
@@ -272,19 +286,28 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeGenerate(
             accumulated_tail.append(piece_buf, static_cast<size_t>(n_bytes));
         }
 
-        // 若提前输出文本形式的 <|im_end|> 立即终止，不外泄终止标记
-        size_t im_end_pos = accumulated_tail.find("<|im_end|>");
-        if (im_end_pos != std::string::npos) {
-            if (im_end_pos > 0) {
-                emit_bytes(env, callback, on_bytes, accumulated_tail.data(), im_end_pos);
+        // 若提前输出文本形式的 <|im_end|> 或 <|endoftext|> 立即终止，不外泄终止标记
+        size_t stop_pos = find_stop_marker(accumulated_tail);
+        if (stop_pos != std::string::npos) {
+            if (stop_pos > 0) {
+                int rc = emit_bytes(env, callback, on_bytes, accumulated_tail.data(), stop_pos);
+                if (rc < 0) {
+                    llama_sampler_free(sampler);
+                    return -5;
+                }
             }
             accumulated_tail.clear();
             break;
         }
-        // 为避免截断跨 token 的 "<|im_end|>"，保留最多 10 字节尾部缓冲
-        if (accumulated_tail.size() > 16) {
-            size_t flush_len = accumulated_tail.size() - 10;
-            if (!emit_bytes(env, callback, on_bytes, accumulated_tail.data(), flush_len)) {
+        // 为避免截断跨 token 的 "<|endoftext|>"（13 字节），保留最多 14 字节尾部缓冲
+        if (accumulated_tail.size() > 20) {
+            size_t flush_len = accumulated_tail.size() - 14;
+            int rc = emit_bytes(env, callback, on_bytes, accumulated_tail.data(), flush_len);
+            if (rc < 0) {
+                llama_sampler_free(sampler);
+                return -5;
+            }
+            if (rc == 0) {
                 llama_sampler_free(sampler);
                 return -3;
             }
@@ -301,10 +324,14 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeGenerate(
     }
 
     if (!accumulated_tail.empty()) {
-        size_t im_end_pos = accumulated_tail.find("<|im_end|>");
-        size_t final_len = (im_end_pos != std::string::npos) ? im_end_pos : accumulated_tail.size();
+        size_t stop_pos = find_stop_marker(accumulated_tail);
+        size_t final_len = (stop_pos != std::string::npos) ? stop_pos : accumulated_tail.size();
         if (final_len > 0) {
-            emit_bytes(env, callback, on_bytes, accumulated_tail.data(), final_len);
+            int rc = emit_bytes(env, callback, on_bytes, accumulated_tail.data(), final_len);
+            if (rc < 0) {
+                llama_sampler_free(sampler);
+                return -5;
+            }
         }
     }
 
