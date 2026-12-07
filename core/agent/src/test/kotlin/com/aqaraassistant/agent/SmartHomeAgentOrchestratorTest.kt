@@ -1,0 +1,228 @@
+package com.aqaraassistant.agent
+
+import com.aqaraassistant.llm.LlmCapabilities
+import com.aqaraassistant.llm.LlmEvent
+import com.aqaraassistant.llm.LlmFinishReason
+import com.aqaraassistant.llm.LlmGateway
+import com.aqaraassistant.llm.LlmMessage
+import com.aqaraassistant.llm.LlmRequest
+import com.aqaraassistant.llm.LlmToolDefinition
+import com.aqaraassistant.llm.LlmToolProposal
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+class SmartHomeAgentOrchestratorTest {
+
+    private fun sampleTools(): List<LlmToolDefinition> = listOf(
+        LlmToolDefinition("list_home_devices", "查询设备", JsonObject(emptyMap())),
+        LlmToolDefinition("control_light", "控制灯光", JsonObject(emptyMap())),
+        LlmToolDefinition("run_scene", "执行场景", JsonObject(emptyMap())),
+        LlmToolDefinition("create_ai_scene", "创建场景", JsonObject(emptyMap())),
+        LlmToolDefinition("create_automation", "创建定时", JsonObject(emptyMap())),
+        LlmToolDefinition("propose_local_automation", "自动化草案", JsonObject(emptyMap())),
+        LlmToolDefinition("get_current_time", "当前时间", JsonObject(emptyMap())),
+        LlmToolDefinition("read_calendar_events", "日历日程", JsonObject(emptyMap())),
+        LlmToolDefinition("list_calendars", "日历列表", JsonObject(emptyMap())),
+        LlmToolDefinition("get_current_location", "当前位置", JsonObject(emptyMap())),
+        LlmToolDefinition("save_memory_fact", "保存记忆", JsonObject(emptyMap())),
+        LlmToolDefinition("query_memory_graph", "检索记忆", JsonObject(emptyMap())),
+        LlmToolDefinition("aqara__device_status_inquiry", "查询状态", JsonObject(emptyMap())),
+        LlmToolDefinition("aqara__device_status_control", "控制设备", JsonObject(emptyMap())),
+        LlmToolDefinition("aqara__scene_run", "运行场景", JsonObject(emptyMap())),
+        LlmToolDefinition("aqara__device_firmware_upgrade", "固件升级", JsonObject(emptyMap())),
+    )
+
+    @Test
+    fun toolSelectorCapsLocalModelToolBudgetAndPrioritizesRelevantTools() {
+        val selected = ToolSelector.selectToolsForPrompt(
+            prompt = "我要睡觉了，帮我检查一下家里还有哪些设备需要关闭",
+            allTools = sampleTools(),
+            isLocalModel = true,
+            maxLocalTools = 8,
+        )
+        assertTrue(selected.size <= 8)
+        assertTrue(selected.any { it.name == "list_home_devices" })
+        assertTrue(selected.any { it.name == "control_light" })
+        assertTrue(selected.any { it.name == "aqara__device_status_inquiry" })
+    }
+
+    @Test
+    fun executesBedtimeCheckMultiStepLoopAndReportsVerifiedSuccess() = runBlocking {
+        var turn = 0
+        val gateway = object : LlmGateway {
+            override val capabilities = LlmCapabilities(supportsTools = true, isLocal = true)
+            override fun stream(request: LlmRequest): Flow<LlmEvent> = flow {
+                turn++
+                when (turn) {
+                    1 -> {
+                        emit(LlmEvent.ToolProposed(LlmToolProposal("c1", "list_home_devices", JsonObject(emptyMap()))))
+                        emit(LlmEvent.Finished(LlmFinishReason.TOOL_CALLS))
+                    }
+                    2 -> {
+                        emit(
+                            LlmEvent.ToolProposed(
+                                LlmToolProposal(
+                                    "c2",
+                                    "control_light",
+                                    buildJsonObject { put("device_name", "客厅主灯"); put("action", "off") },
+                                ),
+                            ),
+                        )
+                        emit(LlmEvent.Finished(LlmFinishReason.TOOL_CALLS))
+                    }
+                    else -> {
+                        emit(LlmEvent.TextDelta("已检查并核实客厅主灯已关闭，祝你晚安。"))
+                        emit(LlmEvent.Finished(LlmFinishReason.STOP))
+                    }
+                }
+            }
+        }
+        val executor = AgentToolExecutor { proposal, _ ->
+            when (proposal.name) {
+                "list_home_devices" -> ToolExecutionOutcome.Success("客厅主灯：已开启", verified = true)
+                "control_light" -> ToolExecutionOutcome.Success("「客厅主灯」：已关闭", verified = true)
+                else -> ToolExecutionOutcome.Failed("unexpected")
+            }
+        }
+        val orchestrator = SmartHomeAgentOrchestrator(gateway, executor, AgentConfig(isLocalModel = true))
+        val result = orchestrator.run(
+            modelName = "minicpm5-2b",
+            messages = listOf(LlmMessage.User("我要睡觉了，帮我检查一下家里还有哪些设备需要关闭")),
+            selectedTools = sampleTools().take(8),
+        )
+        assertEquals(AgentExecutionStatus.SUCCESS, result.status)
+        assertEquals(2, result.traces.size)
+        assertTrue(result.reply.contains("客厅主灯已关闭"))
+    }
+
+    @Test
+    fun preventsFalseSuccessClaimWhenDeviceControlFailsOrUnknown() = runBlocking {
+        var turn = 0
+        val gateway = object : LlmGateway {
+            override fun stream(request: LlmRequest): Flow<LlmEvent> = flow {
+                turn++
+                if (turn == 1) {
+                    emit(
+                        LlmEvent.ToolProposed(
+                            LlmToolProposal(
+                                "c1",
+                                "control_light",
+                                buildJsonObject { put("device_name", "客厅灯"); put("action", "off") },
+                            ),
+                        ),
+                    )
+                    emit(LlmEvent.Finished(LlmFinishReason.TOOL_CALLS))
+                } else {
+                    // 模拟模型试图虚报“已为您关好客厅灯”
+                    emit(LlmEvent.TextDelta("好的，已为您关好客厅灯。"))
+                    emit(LlmEvent.Finished(LlmFinishReason.STOP))
+                }
+            }
+        }
+        val executor = AgentToolExecutor { _, _ ->
+            ToolExecutionOutcome.Failed("设备离线，状态未改变")
+        }
+        val orchestrator = SmartHomeAgentOrchestrator(gateway, executor)
+        val result = orchestrator.run(
+            modelName = "deepseek-chat",
+            messages = listOf(LlmMessage.User("关客厅灯")),
+            selectedTools = sampleTools(),
+        )
+        assertEquals(AgentExecutionStatus.FAILED, result.status)
+        assertTrue(result.reply.contains("状态核查提示"))
+        assertTrue(result.reply.contains("未成功") || result.reply.contains("不一致"))
+    }
+
+    @Test
+    fun pausesForHighRiskConfirmationAndBlocksRetryingUnknownOutcomeWrites() = runBlocking {
+        // 1) High-risk pause
+        val highRiskGateway = object : LlmGateway {
+            override fun stream(request: LlmRequest): Flow<LlmEvent> = flow {
+                emit(LlmEvent.ToolProposed(LlmToolProposal("c1", "aqara__device_firmware_upgrade", JsonObject(emptyMap()))))
+                emit(LlmEvent.Finished(LlmFinishReason.TOOL_CALLS))
+            }
+        }
+        val highRiskExecutor = AgentToolExecutor { proposal, _ ->
+            ToolExecutionOutcome.NeedsConfirmation(
+                PendingConfirmation("conf-1", proposal.name, "固件升级", "高风险固件操作", proposal.arguments, "升级固件"),
+            )
+        }
+        val highRiskResult = SmartHomeAgentOrchestrator(highRiskGateway, highRiskExecutor).run(
+            modelName = "minicpm5-2b",
+            messages = listOf(LlmMessage.User("升级固件")),
+            selectedTools = sampleTools(),
+        )
+        assertEquals(AgentExecutionStatus.NEEDS_CONFIRMATION, highRiskResult.status)
+        assertNotNull(highRiskResult.pendingConfirmation)
+
+        // 2) Unknown outcome write must not be retried blindly
+        var turn = 0
+        var execCalls = 0
+        val retryGateway = object : LlmGateway {
+            override fun stream(request: LlmRequest): Flow<LlmEvent> = flow {
+                turn++
+                if (turn <= 2) {
+                    emit(
+                        LlmEvent.ToolProposed(
+                            LlmToolProposal(
+                                "c$turn",
+                                "control_light",
+                                buildJsonObject { put("device_name", "客厅灯"); put("action", "off") },
+                            ),
+                        ),
+                    )
+                    emit(LlmEvent.Finished(LlmFinishReason.TOOL_CALLS))
+                } else {
+                    emit(LlmEvent.TextDelta("设备执行结果未知，请手动确认。"))
+                    emit(LlmEvent.Finished(LlmFinishReason.STOP))
+                }
+            }
+        }
+        val retryExecutor = AgentToolExecutor { _, _ ->
+            execCalls++
+            ToolExecutionOutcome.OutcomeUnknown("网络超时，结果未知")
+        }
+        val retryResult = SmartHomeAgentOrchestrator(retryGateway, retryExecutor).run(
+            modelName = "minicpm5-2b",
+            messages = listOf(LlmMessage.User("关灯")),
+            selectedTools = sampleTools(),
+        )
+        assertEquals(1, execCalls)
+        assertEquals(AgentExecutionStatus.OUTCOME_UNKNOWN, retryResult.status)
+        assertTrue(retryResult.traces.any { it.status == "BLOCKED_RETRY" })
+    }
+
+    @Test
+    fun supportsCancellationWithoutSwallowingCancellationException() = runBlocking {
+        val slowGateway = object : LlmGateway {
+            override fun stream(request: LlmRequest): Flow<LlmEvent> = flow {
+                delay(5_000L)
+                emit(LlmEvent.Finished(LlmFinishReason.STOP))
+            }
+        }
+        val orchestrator = SmartHomeAgentOrchestrator(slowGateway, AgentToolExecutor { _, _ -> ToolExecutionOutcome.Failed("no") })
+        val job = async {
+            orchestrator.run("m", listOf(LlmMessage.User("hi")), sampleTools())
+        }
+        delay(100L)
+        job.cancel()
+        val cancelled = try {
+            job.await()
+            false
+        } catch (_: CancellationException) {
+            true
+        }
+        assertTrue(cancelled)
+    }
+}

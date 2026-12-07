@@ -1,5 +1,6 @@
 package com.aqaraassistant.app.custommcp
 
+import com.aqaraassistant.app.aqaramcp.LlmDeviceControlPolicy
 import com.aqaraassistant.app.security.ProviderSecretStore
 import host.ToolId
 import host.ToolDescriptor
@@ -14,6 +15,7 @@ import mcp.McpAuthorization
 import mcp.McpCredentialProvider
 import mcp.McpRuntime
 import mcp.McpServerConfig
+import mcp.McpToolPayloadInspector
 import java.net.URI
 
 object CustomMcpRuntime {
@@ -60,7 +62,9 @@ object CustomMcpRuntime {
             return when (val result = runtime.invoke(id, payload)) {
                 is ToolResult.Success -> {
                     val element = Json.parseToJsonElement(result.contentJson)
-                    formatToolResult(profile.displayName, remoteToolName, element, isError = false)
+                    val isBusinessFailure = McpToolPayloadInspector.indicatesFailure(element)
+                    val formatted = formatToolResult(profile.displayName, remoteToolName, element, isError = isBusinessFailure)
+                    LlmDeviceControlPolicy.wrapUntrustedToolOutput("${profile.displayName}:$remoteToolName", formatted)
                 }
                 is ToolResult.Failure -> "${profile.displayName} · $remoteToolName：${result.message}"
             }

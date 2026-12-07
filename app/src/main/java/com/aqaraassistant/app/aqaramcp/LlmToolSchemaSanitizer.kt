@@ -1,6 +1,7 @@
 package com.aqaraassistant.app.aqaramcp
 
 import com.aqaraassistant.app.model.TextModelProtocol
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -8,12 +9,33 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import mcp.McpArgumentValidator
 
 object LlmToolSchemaSanitizer {
     private val allowedKeys = setOf(
         "type", "properties", "required", "description", "items", "enum",
         "minimum", "maximum", "minItems", "maxItems", "default",
     )
+
+    private val injectionTagsRegex = Regex(
+        """(?i)(<\|im_start\|>|<\|im_end\|>|</?tools>|</?function>|</?tool_response>|ignore\s+previous\s+instructions)""",
+    )
+
+    /** 清洗远端工具描述，移除控制字符及提示注入边界标签。 */
+    fun sanitizeToolDescription(raw: String, maxChars: Int = 360): String {
+        val cleaned = raw
+            .replace(Regex("[\\u0000-\\u001F\\u007F]"), " ")
+            .let { injectionTagsRegex.replace(it, " ") }
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return cleaned.take(maxChars)
+    }
+
+    /** 根据已发现的工具 Schema 校验模型生成的调用参数。 */
+    fun validateArgumentsAgainstSchema(arguments: JsonObject, schema: JsonObject): String? {
+        if (schema.isEmpty()) return null
+        return McpArgumentValidator.validate(arguments, Json.encodeToString(JsonObject.serializer(), schema))
+    }
 
     fun sanitize(protocol: TextModelProtocol, schema: JsonObject): JsonObject {
         val trimmed = trimSchema(schema, depth = 0)
