@@ -145,7 +145,7 @@ data class V3SettingsUiState(
     val modelRunMode: ModelRunMode = ModelRunMode.CLOUD,
     val hybridAllowCloudFallback: Boolean = false,
     val localModelUseMirror: Boolean = true,
-    val localModelUseGpu: Boolean = true,
+    val localModelUseGpu: Boolean = false,
     val localModelsSnapshot: LocalModelsSnapshot = LocalModelsSnapshot(),
 )
 
@@ -486,9 +486,9 @@ fun V3SettingsScreen(
                                 SettingRow(
                                     "硬件加速引擎",
                                     if (uiState.localModelUseGpu) {
-                                        "Vulkan GPU 优先（自动兜底 CPU 大核 + KleidiAI）· 点击切纯 CPU"
+                                        "Vulkan GPU（实验性 · 若无响应请切回纯 CPU）· 点击切回纯 CPU"
                                     } else {
-                                        "纯 CPU 极速（骁龙大核绑核 + KleidiAI）· 点击开 Vulkan GPU"
+                                        "纯 CPU 极速（骁龙大核 + Arm KleidiAI · 稳定推荐）· 点击试用 Vulkan GPU"
                                     },
                                 ) { onToggleLocalModelUseGpu(!uiState.localModelUseGpu) }
                                 SettingRow(

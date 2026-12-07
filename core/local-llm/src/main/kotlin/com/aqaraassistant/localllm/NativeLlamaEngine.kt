@@ -51,7 +51,7 @@ class NativeLlamaEngine : LocalInferenceEngine {
         modelPath: String,
         contextTokens: Int,
         threads: Int,
-    ): Result<Unit> = loadModel(modelPath, contextTokens, threads, useGpu = true)
+    ): Result<Unit> = loadModel(modelPath, contextTokens, threads, useGpu = false)
 
     override suspend fun loadModel(
         modelPath: String,
@@ -62,6 +62,9 @@ class NativeLlamaEngine : LocalInferenceEngine {
         if (!ensureNativeLibraryLoaded()) {
             return@withContext Result.failure(IllegalStateException(nativeLoadError ?: "原生库不可用"))
         }
+        // 进入 mutex 前先中止在途推理，确保切模型立刻响应不卡死
+        val active = handle
+        if (active != 0L) nativeCancel(active)
         mutex.withLock {
             if (handle != 0L) {
                 nativeUnloadModel(handle)

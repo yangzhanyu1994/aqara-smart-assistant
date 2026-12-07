@@ -292,7 +292,7 @@ class LocalModelManager internal constructor(
     suspend fun loadModel(
         modelId: String,
         contextTokens: Int = 0,
-        useGpu: Boolean = true,
+        useGpu: Boolean = false,
     ): Result<LocalModelSpec> = withContext(Dispatchers.IO) {
         val spec = findSpec(modelId) ?: return@withContext Result.failure(IllegalArgumentException("未知模型：$modelId"))
         val file = File(modelsDir, spec.fileName)
@@ -317,6 +317,7 @@ class LocalModelManager internal constructor(
         }
         loadingModelId = modelId
         refreshSnapshot("正在加载 ${spec.displayName}…")
+        engine.cancelGeneration()
         val loaded = engine.loadModel(file.absolutePath, contextTokens = targetContext, useGpu = useGpu)
         loadingModelId = null
         if (loaded.isSuccess) {
