@@ -32,8 +32,16 @@ val prepareLlamaCppSource by tasks.registering {
             .waitFor()
         check(tarExit == 0) { "tar extract failed with $tarExit" }
         val extracted = File(parent, "llama.cpp-$llamaCppTag")
-        if (extracted.exists() && !llamaCppSourceDir.exists()) {
-            extracted.renameTo(llamaCppSourceDir)
+        if (extracted.exists()) {
+            // Gradle outputs.dir 会预先创建空目录，必须先清理再移动解压目录
+            if (llamaCppSourceDir.exists() && !File(llamaCppSourceDir, "include/llama.h").exists()) {
+                llamaCppSourceDir.deleteRecursively()
+            }
+            if (!llamaCppSourceDir.exists()) {
+                check(extracted.renameTo(llamaCppSourceDir)) {
+                    "Failed to move ${extracted.absolutePath} to ${llamaCppSourceDir.absolutePath}"
+                }
+            }
         }
         archive.delete()
         check(File(llamaCppSourceDir, "include/llama.h").exists()) {
