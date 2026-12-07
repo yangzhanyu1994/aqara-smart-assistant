@@ -139,45 +139,98 @@ object MiniCpmOutputParser {
 
 /**
  * 流式输出过滤状态机：
- * 将正常自然语言增量实时透传给 UI，一旦进入 `<think>`、`<function` 或 `<tool_call>` 标签则停止向用户推送原始 XML/控制标记。
+ * 将正常自然语言增量实时透传给 UI，跳过 `<think>...</think>` 思考块后继续输出后续正文，
+ * 遇到 `<function`、`<tool_call>`、`<|im_end|>` 或 `<|endoftext|>` 则停止向用户推送控制标记。
  */
 class MiniCpmStreamFilter {
     private val rawBuffer = StringBuilder()
-    private var suppressed = false
+    private var inThinkBlock = false
+    private var suppressedForTool = false
     private var emittedUpTo = 0
 
     fun feed(piece: String): String? {
         rawBuffer.append(piece)
-        if (suppressed) return null
+        if (suppressedForTool) return null
 
         val full = rawBuffer.toString()
-        // 检测是否进入控制标签（排除可能正在拼接的不完整 '<' 尾部）
-        val markers = listOf("<think>", "<function", "<tool_call>", "<|im_end|>")
-        var earliestTag = -1
-        for (marker in markers) {
-            val idx = full.indexOf(marker, startIndex = emittedUpTo)
-            if (idx >= 0 && (earliestTag < 0 || idx < earliestTag)) {
-                earliestTag = idx
+        val visible = StringBuilder()
+
+        while (emittedUpTo < full.length) {
+            if (suppressedForTool) break
+
+            if (inThinkBlock) {
+                val closeIdx = full.indexOf("</think>", startIndex = emittedUpTo)
+                if (closeIdx < 0) {
+                    break
+                }
+                emittedUpTo = closeIdx + "</think>".length
+                while (emittedUpTo < full.length && (full[emittedUpTo] == '\n' || full[emittedUpTo] == '\r')) {
+                    emittedUpTo++
+                }
+                inThinkBlock = false
+                continue
             }
-        }
-        if (earliestTag >= 0) {
-            suppressed = true
-            val safeTail = full.substring(emittedUpTo, earliestTag)
-            emittedUpTo = earliestTag
-            return safeTail.takeIf { it.isNotEmpty() }
+
+            val markers = listOf("<think>", "</think>", "<function", "<tool_call>", "<|im_end|>", "<|endoftext|>")
+            var earliestIdx = -1
+            var earliestMarker = ""
+            for (marker in markers) {
+                val idx = full.indexOf(marker, startIndex = emittedUpTo)
+                if (idx >= 0 && (earliestIdx < 0 || idx < earliestIdx)) {
+                    earliestIdx = idx
+                    earliestMarker = marker
+                }
+            }
+
+            if (earliestIdx >= 0) {
+                if (earliestIdx > emittedUpTo) {
+                    visible.append(full, emittedUpTo, earliestIdx)
+                }
+                when (earliestMarker) {
+                    "<think>" -> {
+                        inThinkBlock = true
+                        emittedUpTo = earliestIdx + "<think>".length
+                    }
+                    "</think>" -> {
+                        emittedUpTo = earliestIdx + "</think>".length
+                        while (emittedUpTo < full.length && (full[emittedUpTo] == '\n' || full[emittedUpTo] == '\r')) {
+                            emittedUpTo++
+                        }
+                    }
+                    else -> {
+                        suppressedForTool = true
+                        emittedUpTo = earliestIdx
+                    }
+                }
+                continue
+            }
+
+            val lastLt = full.lastIndexOf('<')
+            val safeEnd = if (lastLt >= emittedUpTo && full.length - lastLt <= 14) {
+                lastLt
+            } else {
+                full.length
+            }
+            if (safeEnd > emittedUpTo) {
+                visible.append(full, emittedUpTo, safeEnd)
+                emittedUpTo = safeEnd
+            }
+            break
         }
 
-        // 若末尾包含 '<' 开头但尚未凑齐完整标签名，暂留最多 12 个字符等待下一块
-        val lastLt = full.lastIndexOf('<')
-        val safeEnd = if (lastLt >= emittedUpTo && full.length - lastLt <= 12) {
-            lastLt
-        } else {
-            full.length
-        }
-        if (safeEnd <= emittedUpTo) return null
-        val chunk = full.substring(emittedUpTo, safeEnd)
-        emittedUpTo = safeEnd
-        return chunk.takeIf { it.isNotEmpty() }
+        return visible.toString().takeIf { it.isNotEmpty() }
+    }
+
+    /** 生成结束时吐出因末尾 '<' 暂留的普通可见文本（绝不输出未闭合思考块与控制标记）。 */
+    fun flushTail(): String? {
+        if (inThinkBlock || suppressedForTool) return null
+        val full = rawBuffer.toString()
+        if (emittedUpTo >= full.length) return null
+        val rest = full.substring(emittedUpTo)
+            .replace("<|im_end|>", "")
+            .replace("<|endoftext|>", "")
+        emittedUpTo = full.length
+        return rest.takeIf { it.isNotEmpty() }
     }
 
     fun rawText(): String = rawBuffer.toString()

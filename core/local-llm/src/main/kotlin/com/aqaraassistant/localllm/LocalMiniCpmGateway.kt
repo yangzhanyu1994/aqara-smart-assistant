@@ -10,7 +10,7 @@ import com.aqaraassistant.llm.LlmMessage
 import com.aqaraassistant.llm.LlmRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -34,7 +34,7 @@ class LocalMiniCpmGateway(
         maxContextTokens = contextTokens,
     )
 
-    override fun stream(request: LlmRequest): Flow<LlmEvent> = flow {
+    override fun stream(request: LlmRequest): Flow<LlmEvent> = channelFlow {
         if (!engine.isLoaded) {
             throw LlmException(LlmFailure.MODEL_NOT_READY)
         }
@@ -42,10 +42,16 @@ class LocalMiniCpmGateway(
         if (hasImages && !capabilities.supportsVision) {
             throw LlmException(LlmFailure.INVALID_REQUEST)
         }
-        val prompt = MiniCpmPromptFormatter.format(request, enableThinking = false)
+        val useThinkingTemplate = !modelSpec.family.equals("MiniCPM-V", ignoreCase = true)
+        val prompt = MiniCpmPromptFormatter.format(
+            request = request,
+            enableThinking = false,
+            useThinkingTemplate = useThinkingTemplate,
+        )
         val filter = MiniCpmStreamFilter()
         val startedAt = System.currentTimeMillis()
         var firstTokenAt: Long? = null
+        var emittedVisibleChars = 0
 
         val result = try {
             withTimeoutOrNull(generationConfig.timeoutMs) {
@@ -55,7 +61,8 @@ class LocalMiniCpmGateway(
                     }
                     val visibleDelta = filter.feed(piece)
                     if (!visibleDelta.isNullOrEmpty()) {
-                        emit(LlmEvent.TextDelta(visibleDelta))
+                        emittedVisibleChars += visibleDelta.length
+                        send(LlmEvent.TextDelta(visibleDelta))
                     }
                 }
             }
@@ -76,6 +83,13 @@ class LocalMiniCpmGateway(
             throw LlmException(LlmFailure.LOCAL_INFERENCE_FAILED)
         }
 
+        filter.flushTail()?.let { tail ->
+            if (tail.isNotEmpty()) {
+                emittedVisibleChars += tail.length
+                send(LlmEvent.TextDelta(tail))
+            }
+        }
+
         val generatedCount = result.getOrDefault(0)
         val totalMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
         val ttftMs = (firstTokenAt ?: System.currentTimeMillis()) - startedAt
@@ -91,13 +105,16 @@ class LocalMiniCpmGateway(
         )
 
         val parsed = MiniCpmOutputParser.parse(filter.rawText(), request.tools)
+        if (parsed.proposals.isEmpty() && emittedVisibleChars == 0 && parsed.visibleText.isNotEmpty()) {
+            send(LlmEvent.TextDelta(parsed.visibleText))
+        }
         if (parsed.proposals.isNotEmpty()) {
             for (proposal in parsed.proposals) {
-                emit(LlmEvent.ToolProposed(proposal))
+                send(LlmEvent.ToolProposed(proposal))
             }
-            emit(LlmEvent.Finished(LlmFinishReason.TOOL_CALLS))
+            send(LlmEvent.Finished(LlmFinishReason.TOOL_CALLS))
         } else {
-            emit(LlmEvent.Finished(LlmFinishReason.STOP))
+            send(LlmEvent.Finished(LlmFinishReason.STOP))
         }
     }
 }
