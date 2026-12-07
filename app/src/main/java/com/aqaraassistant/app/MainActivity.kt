@@ -157,9 +157,13 @@ import com.aqaraassistant.app.storage.LocalPreferencesStore
 import com.aqaraassistant.app.storage.MemoryGraphStore
 import com.aqaraassistant.app.storage.MemoryGraphTriple
 import com.aqaraassistant.app.storage.ThemePreference
+import com.aqaraassistant.app.storage.VoiceCallProvider
 import com.aqaraassistant.app.storage.VoicePreferences
+import com.aqaraassistant.app.storage.VoiceSttProvider
+import com.aqaraassistant.app.storage.VoiceTtsProvider
 import com.aqaraassistant.app.voice.AndroidPcmMicrophone
 import com.aqaraassistant.app.voice.AndroidPcmPlayback
+import com.aqaraassistant.app.voice.OnDeviceSpeechCollector
 import com.aqaraassistant.app.voice.VoiceStartDecision
 import com.aqaraassistant.app.voice.decideVoiceStart
 import com.aqaraassistant.app.voice.voiceStatusForDisplay
@@ -178,9 +182,16 @@ import com.aqaraassistant.voice.DeviceExecutor
 import com.aqaraassistant.voice.DeviceOutcome
 import com.aqaraassistant.voice.DoubaoRealtimeAsr
 import com.aqaraassistant.voice.DoubaoStreamingTts
+import com.aqaraassistant.voice.ModelBestAudioCodec
+import com.aqaraassistant.voice.ModelBestRealtimeClient
+import com.aqaraassistant.voice.ModelBestRealtimeConfig
+import com.aqaraassistant.voice.ModelBestRealtimeEvent
+import com.aqaraassistant.voice.ModelBestRealtimeSession
+import com.aqaraassistant.voice.ModelBestStreamingTts
 import com.aqaraassistant.voice.RetryingStreamingTts
 import com.aqaraassistant.voice.VoiceResolutionException
 import com.aqaraassistant.voice.VoiceResolutionFailure
+import com.aqaraassistant.voice.StreamingStt
 import com.aqaraassistant.voice.StreamingTts
 import com.aqaraassistant.voice.Transcript
 import com.aqaraassistant.voice.VoiceHost
@@ -208,10 +219,16 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -219,11 +236,15 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import java.util.Base64
 import mcp.AqaraCatalogHome
 import mcp.AqaraCatalogId
 import mcp.AqaraCatalogProblem
@@ -258,6 +279,7 @@ data class V3LocalHomeState(
     val amapWebKeyConfigured: Boolean = false,
     val voiceStt: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val voiceTts: V3CredentialStatus = V3CredentialStatus.NotConfigured,
+    val voiceModelBest: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val voicePrefs: VoicePreferences = VoicePreferences(),
     val proactivePrefs: com.aqaraassistant.app.proactive.ProactiveIntelligencePrefs =
         com.aqaraassistant.app.proactive.ProactiveIntelligencePrefs(),
@@ -393,7 +415,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     internal val holdToTalkActive = holdActiveMutable.asStateFlow()
     private val holdTranscriptMutable = MutableStateFlow<String?>(null)
     internal val holdToTalkTranscript = holdTranscriptMutable.asStateFlow()
-    private var holdTurn: AndroidPcmMicrophone.Turn? = null
+    private var holdStopInput: (() -> Unit)? = null
     private var holdJob: Job? = null
 
     // Continuous bidirectional Voice Call state
@@ -413,7 +435,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     internal val homeBarTranscript = homeBarTranscriptMutable.asStateFlow()
     private var homeVoiceJob: Job? = null
     private var homeSilenceJob: Job? = null
-    private var homeTurn: AndroidPcmMicrophone.Turn? = null
+    private var homeStopInput: (() -> Unit)? = null
 
     // Floating AssistActivity overlay (dedicated voice loop + UI state)
     @Volatile private var assistOverlayForeground = false
@@ -430,35 +452,63 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private var assistVoiceJob: Job? = null
     private var assistSilenceJob: Job? = null
     private var assistIdleExitJob: Job? = null
-    private var assistTurn: AndroidPcmMicrophone.Turn? = null
+    private var assistStopInput: (() -> Unit)? = null
     private val assistPostSpeakIdleGate = AssistPostSpeakIdleGate()
 
     @Volatile private var foreground = false
     private val azMicrophone = AndroidPcmMicrophone(application) { foreground }
     private val azPlayback = AndroidPcmPlayback()
+    private val onDeviceSpeechCollector = OnDeviceSpeechCollector(application)
     private val realtimeAsr = DoubaoRealtimeAsr { localSpeechKey(VOICE_STT) }
+    @Volatile private var standardVoiceOnDeviceStop: MutableStateFlow<Boolean>? = null
+    private val unifiedStt = StreamingStt { micFrames ->
+        if (state.value.voicePrefs.sttProvider == VoiceSttProvider.ON_DEVICE) {
+            val stopSignal = standardVoiceOnDeviceStop ?: MutableStateFlow(false)
+            onDeviceSpeechCollector.recognize(stopSignal)
+        } else {
+            realtimeAsr.recognize(micFrames)
+        }
+    }
     private val dynamicTts = StreamingTts { text ->
-        RetryingStreamingTts(
+        val p = state.value.voicePrefs
+        val inner: StreamingTts = if (p.ttsProvider == VoiceTtsProvider.MODELBEST) {
+            ModelBestStreamingTts(
+                keys = { localSpeechKey(VOICE_MODELBEST) },
+                model = p.modelBestTtsModel,
+                stylePrefix = p.modelBestTtsStyle,
+            )
+        } else {
             DoubaoStreamingTts(
                 endpoint = DoubaoStreamingTts.OFFICIAL_ENDPOINT,
-                speaker = state.value.voicePrefs.speakerId,
-            ) { localSpeechKey(VOICE_TTS) },
-        ).synthesize(text)
+                speaker = p.speakerId,
+            ) { localSpeechKey(VOICE_TTS) }
+        }
+        RetryingStreamingTts(inner).synthesize(text)
     }
     private val azVoice = VoiceHost(
         scope = viewModelScope,
-        stt = realtimeAsr,
+        stt = unifiedStt,
         tts = dynamicTts,
         resolver = VoiceResolver { heard -> resolveVoiceTurn(heard) },
         executor = DeviceExecutor { DeviceOutcome.REJECTED },
         output = azPlayback,
     )
-    internal val voiceState = azVoice.state
+    private val realtimeVoiceStateMutable = MutableStateFlow<VoiceState>(VoiceState.Idle)
+    private val realtimeTurnSeq = AtomicLong(10_000L)
+    private var modelBestRealtimeJob: Job? = null
+    @Volatile private var modelBestRealtimeSession: ModelBestRealtimeSession? = null
+    @Volatile private var modelBestPlaybackSession: com.aqaraassistant.voice.PlaybackOutput.Session? = null
+    internal val voiceState: StateFlow<VoiceState> = combine(
+        azVoice.state,
+        realtimeVoiceStateMutable,
+    ) { hostState, rtState ->
+        if (state.value.voicePrefs.callProvider != VoiceCallProvider.PIPELINE) rtState else hostState
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, VoiceState.Idle)
     private val showVoice = MutableStateFlow(false)
     internal val voiceVisible = showVoice.asStateFlow()
     private val micFinished = MutableStateFlow(false)
     internal val voiceInputFinished = micFinished.asStateFlow()
-    private var micTurn: AndroidPcmMicrophone.Turn? = null
+    private var micStopInput: (() -> Unit)? = null
     private var voicePrepare: Job? = null
     private var voiceStartEpoch = 0L
     private val preparingVoice = MutableStateFlow(false)
@@ -521,6 +571,35 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         sessionHydration.await()
     }
 
+    private fun effectiveSttStatus(snapshot: V3LocalHomeState): V3CredentialStatus = when {
+        snapshot.voicePrefs.callProvider != VoiceCallProvider.PIPELINE -> snapshot.voiceModelBest
+        snapshot.voicePrefs.sttProvider == VoiceSttProvider.ON_DEVICE -> V3CredentialStatus.Verified
+        else -> snapshot.voiceStt
+    }
+
+    private fun effectiveTtsStatus(snapshot: V3LocalHomeState): V3CredentialStatus = when {
+        snapshot.voicePrefs.callProvider != VoiceCallProvider.PIPELINE -> snapshot.voiceModelBest
+        snapshot.voicePrefs.ttsProvider == VoiceTtsProvider.MODELBEST -> snapshot.voiceModelBest
+        else -> snapshot.voiceTts
+    }
+
+    private fun isCurrentSttUsable(): Boolean =
+        effectiveSttStatus(state.value) in usableVoiceCredentials
+
+    private fun isCurrentTtsUsable(): Boolean =
+        effectiveTtsStatus(state.value) in usableVoiceCredentials
+
+    private fun recognizeSpeechFlow(onStopRegistered: (() -> Unit) -> Unit): kotlinx.coroutines.flow.Flow<Transcript> =
+        if (state.value.voicePrefs.sttProvider == VoiceSttProvider.ON_DEVICE) {
+            val stopFlag = MutableStateFlow(false)
+            onStopRegistered { stopFlag.value = true }
+            onDeviceSpeechCollector.recognize(stopFlag)
+        } else {
+            val turn = azMicrophone.newTurn()
+            onStopRegistered { turn.finishInput() }
+            DoubaoRealtimeAsr { localSpeechKey(VOICE_STT) }.recognize(turn.frames)
+        }
+
     private fun readinessInput(): AppReadinessInput {
         val snapshot = state.value
         val localLoaded = localModelsState.value.activeLoadedModelId != null
@@ -530,17 +609,18 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         )
         val hasCloud = snapshot.activeTextModelId != null &&
             snapshot.textModelProfiles.any { it.id == snapshot.activeTextModelId }
-        val modeReady = ModelRunModePolicy.isTextModelReadyForMode(
-            mode = snapshot.modelRunMode,
-            localModelLoaded = localLoaded,
-            activeCloudStatus = cloudStatus,
-            hasActiveCloudProfile = hasCloud,
-            hybridAllowCloudFallback = snapshot.hybridAllowCloudFallback,
-        )
+        val modeReady = snapshot.voicePrefs.callProvider != VoiceCallProvider.PIPELINE ||
+            ModelRunModePolicy.isTextModelReadyForMode(
+                mode = snapshot.modelRunMode,
+                localModelLoaded = localLoaded,
+                activeCloudStatus = cloudStatus,
+                hasActiveCloudProfile = hasCloud,
+                hybridAllowCloudFallback = snapshot.hybridAllowCloudFallback,
+            )
         return AppReadinessInput(
             microphoneGranted = hasMicrophonePermission(),
-            voiceStt = snapshot.voiceStt,
-            voiceTts = snapshot.voiceTts,
+            voiceStt = effectiveSttStatus(snapshot),
+            voiceTts = effectiveTtsStatus(snapshot),
             activeTextModelStatus = cloudStatus,
             hasActiveTextModel = hasCloud,
             isLocalModelActiveAndLoaded = modeReady,
@@ -590,11 +670,35 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         preparingVoice.value = true
         voicePrepare = viewModelScope.launch {
             try {
-                val activeProfile = activeTextProfile()
-                val activeTextKey = activeProfile?.secretStorageKey()
-                val credentialsAvailable = activeTextKey != null &&
-                    listOf(VOICE_STT, VOICE_TTS, activeTextKey)
-                    .all { provider -> !localSpeechKey(provider).isNullOrBlank() }
+                val snapshot = state.value
+                val prefsSnapshot = snapshot.voicePrefs
+                if (prefsSnapshot.callProvider != VoiceCallProvider.PIPELINE) {
+                    val mbKey = localSpeechKey(VOICE_MODELBEST)
+                    ensureActive()
+                    if (voiceStartEpoch != epoch ||
+                        voiceStartDecision(confirmed, checkPreparing = false) != VoiceStartDecision.Ready
+                    ) return@launch
+                    if (mbKey.isNullOrBlank()) {
+                        showVoice.value = false
+                        mutable.update { it.copy(assistantHint = "请先在「我的」填写面壁 ModelBest 语音 API Key。") }
+                        return@launch
+                    }
+                    showVoice.value = true
+                    voiceCallActiveMutable.value = true
+                    mutable.update { it.copy(assistantText = null, assistantHint = null) }
+                    startModelBestRealtimeCall(prefsSnapshot, mbKey)
+                    return@launch
+                }
+
+                val sttKeyOk = prefsSnapshot.sttProvider == VoiceSttProvider.ON_DEVICE ||
+                    !localSpeechKey(VOICE_STT).isNullOrBlank()
+                val ttsKeyOk = if (prefsSnapshot.ttsProvider == VoiceTtsProvider.MODELBEST) {
+                    !localSpeechKey(VOICE_MODELBEST).isNullOrBlank()
+                } else {
+                    !localSpeechKey(VOICE_TTS).isNullOrBlank()
+                }
+                val modelOk = snapshot.isWorkModelReady(localModelsState.value.activeLoadedModelId != null)
+                val credentialsAvailable = sttKeyOk && ttsKeyOk && modelOk
                 ensureActive()
                 if (voiceStartEpoch != epoch ||
                     voiceStartDecision(confirmed, checkPreparing = false) != VoiceStartDecision.Ready
@@ -604,8 +708,6 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     mutable.update { it.copy(assistantHint = "本机语音或大模型凭证不可用，请到「我的」检查配置。") }
                     return@launch
                 }
-                val turn = azMicrophone.newTurn()
-                micTurn = turn
                 micFinished.value = false
                 showVoice.value = true
                 voiceCallActiveMutable.value = true
@@ -614,19 +716,249 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     voiceCallNeedsGreeting = false
                     speakBlocking(getApplication<Application>().getString(R.string.voice_greeting))
                 }
-                azVoice.start(turn.frames)
+                if (prefsSnapshot.sttProvider == VoiceSttProvider.ON_DEVICE) {
+                    val stopSignal = MutableStateFlow(false)
+                    standardVoiceOnDeviceStop = stopSignal
+                    micStopInput = { stopSignal.value = true }
+                    azVoice.start(emptyFlow())
+                } else {
+                    val turn = azMicrophone.newTurn()
+                    micStopInput = { turn.finishInput() }
+                    azVoice.start(turn.frames)
+                }
             } finally {
                 if (voiceStartEpoch == epoch) preparingVoice.value = false
             }
         }
     }
 
+    private suspend fun buildOrLoadModelBestRefWavBase64(modelId: String, apiKey: String): String? =
+        withContext(Dispatchers.IO) {
+            val cacheFile = File(getApplication<Application>().filesDir, "modelbest_ref_16k.wav")
+            if (cacheFile.exists() && cacheFile.length() > 1024L) {
+                return@withContext Base64.getEncoder().encodeToString(cacheFile.readBytes())
+            }
+            return@withContext runCatching {
+                val tts = ModelBestStreamingTts(keys = { apiKey }, model = modelId)
+                val pcmOut = ByteArrayOutputStream()
+                tts.synthesize("你好，我是智能家居语音助手。").collect { frame ->
+                    if (pcmOut.size() < 24_000 * 2 * 4) {
+                        pcmOut.write(frame.bytes)
+                    }
+                }
+                val raw24k = pcmOut.toByteArray()
+                if (raw24k.isEmpty()) return@runCatching null
+                val wav16k = ModelBestAudioCodec.encodePcm16ToWav16k(
+                    pcm16Le = raw24k,
+                    sourceSampleRate = ModelBestAudioCodec.OUTPUT_SAMPLE_RATE_HZ,
+                )
+                cacheFile.writeBytes(wav16k)
+                Base64.getEncoder().encodeToString(wav16k)
+            }.getOrNull()
+        }
+
+    private fun buildModelBestFunctionTools(): List<JsonObject> {
+        val selected = ToolSelector.selectToolsForPrompt(
+            prompt = "灯光 开关 场景 查询 设备 状态 亮度 色温 自动化 记忆 时间 位置",
+            allTools = smartHomeToolDefinitions(),
+            isLocalModel = false,
+            maxCloudTools = 14,
+        )
+        return selected.map { tool ->
+            buildJsonObject {
+                put("type", "function")
+                put("function", buildJsonObject {
+                    put("name", tool.name)
+                    put("description", tool.description)
+                    put("parameters", tool.inputSchema)
+                })
+            }
+        }
+    }
+
+    private fun startModelBestRealtimeCall(prefsSnapshot: VoicePreferences, apiKey: String) {
+        stopModelBestRealtimeCall()
+        val isO5 = prefsSnapshot.callProvider == VoiceCallProvider.MODELBEST_REALTIME_O5
+        val modelId = if (isO5) prefsSnapshot.modelBestRealtimeModel else prefsSnapshot.modelBestRealtimeO45Model
+        val turnId = realtimeTurnSeq.incrementAndGet()
+        realtimeVoiceStateMutable.value = VoiceState.Resolving(turnId)
+        voiceReplyCaptionMutable.value = "正在连接面壁实时语音（$modelId）…"
+
+        modelBestRealtimeJob = viewModelScope.launch {
+            var micCollectJob: Job? = null
+            try {
+                val refWavB64 = if (isO5) {
+                    buildOrLoadModelBestRefWavBase64(prefsSnapshot.modelBestTtsModel, apiKey)
+                } else {
+                    null
+                }
+                val client = ModelBestRealtimeClient { apiKey }
+                val config = ModelBestRealtimeConfig(
+                    model = modelId,
+                    fcDuplex = isO5,
+                    systemPrompt = buildCompactLocalHomeContextPrompt() + "\n请用自然简短的口语回复。",
+                    tools = if (isO5) buildModelBestFunctionTools() else emptyList(),
+                    ttsPromptAudioWav16kBase64 = refWavB64,
+                )
+                val session = client.connect(config)
+                modelBestRealtimeSession = session
+                var activePlayback: com.aqaraassistant.voice.PlaybackOutput.Session? = null
+                val replyBuffer = StringBuilder()
+
+                fun ensurePlayback(): com.aqaraassistant.voice.PlaybackOutput.Session {
+                    val existing = activePlayback
+                    if (existing != null) return existing
+                    return azPlayback.open().also {
+                        activePlayback = it
+                        modelBestPlaybackSession = it
+                    }
+                }
+
+                session.events.collect { ev ->
+                    when (ev) {
+                        is ModelBestRealtimeEvent.Queued -> {
+                            voiceReplyCaptionMutable.value = ev.position?.let { "实时通道排队中（第 $it 位）…" } ?: "实时通道排队中…"
+                        }
+                        ModelBestRealtimeEvent.Ready -> {
+                            voiceReplyCaptionMutable.value = "已接通面壁实时语音，直接说话即可"
+                            realtimeVoiceStateMutable.value = VoiceState.Listening(turnId)
+                            if (micCollectJob == null) {
+                                val turn = azMicrophone.newTurn()
+                                micStopInput = { turn.finishInput() }
+                                micCollectJob = launch(Dispatchers.IO) {
+                                    runCatching {
+                                        turn.frames.collect { frame ->
+                                            session.sendAudioPcm16k(frame.bytes)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        is ModelBestRealtimeEvent.Listening -> {
+                            val t = ev.transcript?.trim().orEmpty()
+                            if (t.isNotEmpty()) {
+                                voiceUserCaptionMutable.value = t
+                                realtimeVoiceStateMutable.value = VoiceState.Listening(turnId, t)
+                                if (VoiceDismissMatcher.isDismiss(t)) {
+                                    stopModelBestRealtimeCall()
+                                    exitVoiceCall()
+                                    return@collect
+                                }
+                            }
+                        }
+                        is ModelBestRealtimeEvent.SpokenDelta -> {
+                            if (!ev.text.isNullOrEmpty()) {
+                                replyBuffer.append(ev.text)
+                                voiceReplyCaptionMutable.value = replyBuffer.toString().takeLast(320)
+                            }
+                            val pcm = ev.pcm24k
+                            if (pcm != null && pcm.isNotEmpty()) {
+                                realtimeVoiceStateMutable.value = VoiceState.Speaking(turnId, null)
+                                ensurePlayback().enqueue(com.aqaraassistant.voice.AudioFrame(pcm))
+                            }
+                        }
+                        is ModelBestRealtimeEvent.SpokenEnd -> {
+                            val spoken = ev.fullText?.takeIf { it.isNotBlank() } ?: replyBuffer.toString().trim()
+                            replyBuffer.clear()
+                            if (spoken.isNotBlank()) {
+                                voiceReplyCaptionMutable.value = spoken.take(450)
+                                appendChat(V3ChatRole.Assistant, spoken)
+                            }
+                            activePlayback?.let { sink ->
+                                activePlayback = null
+                                modelBestPlaybackSession = null
+                                launch {
+                                    runCatching { sink.drain() }
+                                    realtimeVoiceStateMutable.value = VoiceState.Listening(turnId)
+                                }
+                            } ?: run {
+                                realtimeVoiceStateMutable.value = VoiceState.Listening(turnId)
+                            }
+                        }
+                        is ModelBestRealtimeEvent.ToolCallRequested -> {
+                            realtimeVoiceStateMutable.value = VoiceState.AwaitingDeviceResult(turnId)
+                            launch {
+                                val argsObj = runCatching {
+                                    Json.parseToJsonElement(ev.argumentsJson).jsonObject
+                                }.getOrElse { buildJsonObject {} }
+                                val proposal = LlmToolProposal(
+                                    callId = ev.toolCallId,
+                                    name = ev.name,
+                                    arguments = argsObj,
+                                )
+                                val resultText = when (
+                                    val outcome = executeChatToolWithVerification(
+                                        proposal = proposal,
+                                        originalPrompt = voiceUserCaptionMutable.value ?: "实时语音指令",
+                                        approvedConfirmationId = null,
+                                    )
+                                ) {
+                                    is ToolExecutionOutcome.Success -> outcome.payload
+                                    is ToolExecutionOutcome.SubmittedUnconfirmed -> outcome.payload
+                                    is ToolExecutionOutcome.OutcomeUnknown -> outcome.reason
+                                    is ToolExecutionOutcome.Failed -> outcome.reason
+                                    is ToolExecutionOutcome.NeedsConfirmation -> {
+                                        pendingToolConfirmationMutable.value = outcome.pending
+                                        "该操作涉及安全确认，已在手机屏幕上弹出确认弹窗，请用户点击确认后再执行，切勿提前说已完成。"
+                                    }
+                                }
+                                session.sendToolResult(ev.toolCallId, resultText)
+                            }
+                        }
+                        is ModelBestRealtimeEvent.Warning -> {
+                            mutable.update { it.copy(assistantHint = ev.message) }
+                        }
+                        is ModelBestRealtimeEvent.Error -> {
+                            mutable.update { it.copy(assistantHint = ev.message) }
+                            voiceReplyCaptionMutable.value = ev.message
+                            realtimeVoiceStateMutable.value = VoiceState.Failed(turnId, VoiceState.Phase.RESOLUTION, null)
+                        }
+                        is ModelBestRealtimeEvent.Closed -> {
+                            if (voiceCallActiveMutable.value) {
+                                realtimeVoiceStateMutable.value = VoiceState.Idle
+                            }
+                        }
+                    }
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                val msg = e.message?.take(120) ?: "面壁实时语音连接失败，请检查 API Key 或网络"
+                mutable.update { it.copy(assistantHint = msg) }
+                voiceReplyCaptionMutable.value = msg
+                realtimeVoiceStateMutable.value = VoiceState.Failed(turnId, VoiceState.Phase.RECOGNITION, null)
+            } finally {
+                micCollectJob?.cancel()
+                modelBestPlaybackSession?.abort()
+                modelBestPlaybackSession = null
+                modelBestRealtimeSession?.close()
+                modelBestRealtimeSession = null
+            }
+        }
+    }
+
+    private fun stopModelBestRealtimeCall() {
+        modelBestPlaybackSession?.abort()
+        modelBestPlaybackSession = null
+        modelBestRealtimeSession?.close()
+        modelBestRealtimeSession = null
+        modelBestRealtimeJob?.cancel()
+        modelBestRealtimeJob = null
+        realtimeVoiceStateMutable.value = VoiceState.Idle
+    }
+
     internal fun finishOrInterruptVoice() {
         silenceAutoSubmitJob?.cancel()
         silenceAutoSubmitJob = null
+        if (state.value.voicePrefs.callProvider != VoiceCallProvider.PIPELINE) {
+            modelBestPlaybackSession?.abort()
+            modelBestPlaybackSession = null
+            modelBestRealtimeSession?.interrupt()
+            return
+        }
         if (voiceState.value is VoiceState.Listening && !micFinished.value) {
             micFinished.value = true
-            micTurn?.finishInput()
+            micStopInput?.invoke()
         } else {
             interruptVoice()
         }
@@ -639,8 +971,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         voicePrepare?.cancel()
         voicePrepare = null
         preparingVoice.value = false
+        stopModelBestRealtimeCall()
         azVoice.interrupt()
-        micTurn = null
+        micStopInput = null
+        standardVoiceOnDeviceStop = null
         micFinished.value = false
         mutable.update { it.copy(assistantText = null, assistantHint = null) }
     }
@@ -687,7 +1021,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     private suspend fun speakBlocking(text: String) {
         val clean = text.trim().take(420)
-        if (clean.isEmpty() || state.value.voiceTts !in usableVoiceCredentials) return
+        if (clean.isEmpty() || !isCurrentTtsUsable()) return
         var session: com.aqaraassistant.voice.PlaybackOutput.Session? = null
         try {
             session = azPlayback.open()
@@ -707,8 +1041,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         cancelListenIdleTimeout()
         homeSilenceJob?.cancel()
         homeSilenceJob = null
-        homeTurn?.finishInput()
-        homeTurn = null
+        homeStopInput?.invoke()
+        homeStopInput = null
         homeVoiceJob?.cancel()
         homeVoiceJob = null
         stopAllPlaybackNow()
@@ -722,8 +1056,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         assistSilenceJob = null
         assistIdleExitJob?.cancel()
         assistIdleExitJob = null
-        assistTurn?.finishInput()
-        assistTurn = null
+        assistStopInput?.invoke()
+        assistStopInput = null
         assistVoiceJob?.cancel()
         assistVoiceJob = null
         assistPostSpeakIdleGate.disarm()
@@ -794,8 +1128,6 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private suspend fun runAssistListeningPass(): String? {
         assistPhaseMutable.value = AssistVoicePhase.Listening
         assistCaptionMutable.value = null
-        val turn = azMicrophone.newTurn()
-        assistTurn = turn
         var latestInterim = ""
         var finalText = ""
         val idleStart = System.currentTimeMillis()
@@ -804,26 +1136,26 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             while (coroutineContext.isActive) {
                 delay(200L)
                 if (assistPostSpeakIdleGate.shouldExitAfterMs(System.currentTimeMillis() - idleStart)) {
-                    assistTurn?.finishInput()
+                    assistStopInput?.invoke()
                     return@launch
                 }
             }
         }
-        val asr = DoubaoRealtimeAsr { localSpeechKey(VOICE_STT) }
+        val speechFlow = recognizeSpeechFlow { assistStopInput = it }
         try {
-            asr.recognize(turn.frames).collect { item ->
+            speechFlow.collect { item ->
                 when (item) {
                     is Transcript.Interim -> {
                         latestInterim = item.text
                         assistCaptionMutable.value = item.text
                         if (VoiceDismissMatcher.isDismiss(item.text)) {
-                            assistTurn?.finishInput()
+                            assistStopInput?.invoke()
                         } else if (VoiceSpeechActivity.isValidAsrSpeech(item.text)) {
                             assistPostSpeakIdleGate.onValidSpeech()
                             assistSilenceJob?.cancel()
                             assistSilenceJob = viewModelScope.launch {
                                 delay(AssistVoiceLoopPolicy.TAIL_SILENCE_MS)
-                                assistTurn?.finishInput()
+                                assistStopInput?.invoke()
                             }
                         }
                     }
@@ -838,7 +1170,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             assistSilenceJob = null
             assistIdleExitJob?.cancel()
             assistIdleExitJob = null
-            assistTurn = null
+            assistStopInput = null
             assistPostSpeakIdleGate.disarm()
         }
         val heard = finalText.trim().ifBlank { latestInterim.trim() }
@@ -880,28 +1212,26 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 coroutineContext.ensureActive()
                 // 2) Open mic and listen with auto-endpointing (1.4s silence after speech)
                 homeBarStatusMutable.value = "🎙 正在听你说…"
-                val turn = azMicrophone.newTurn()
-                homeTurn = turn
                 var latestInterim = ""
                 var finalText = ""
                 scheduleListenIdleTimeout {
-                    homeTurn?.finishInput()
+                    homeStopInput?.invoke()
                 }
-                val asr = DoubaoRealtimeAsr { localSpeechKey(VOICE_STT) }
+                val speechFlow = recognizeSpeechFlow { homeStopInput = it }
                 try {
-                    asr.recognize(turn.frames).collect { item ->
+                    speechFlow.collect { item ->
                         when (item) {
                             is Transcript.Interim -> {
                                 latestInterim = item.text
                                 homeBarTranscriptMutable.value = "🎙 ${item.text}"
                                 if (VoiceDismissMatcher.isDismiss(item.text)) {
-                                    homeTurn?.finishInput()
+                                    homeStopInput?.invoke()
                                 } else if (VoiceSpeechActivity.isValidAsrSpeech(item.text)) {
-                                    resetListenIdleTimeout { homeTurn?.finishInput() }
+                                    resetListenIdleTimeout { homeStopInput?.invoke() }
                                     homeSilenceJob?.cancel()
                                     homeSilenceJob = viewModelScope.launch {
                                         delay(1400L)
-                                        homeTurn?.finishInput()
+                                        homeStopInput?.invoke()
                                     }
                                 }
                             }
@@ -915,7 +1245,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     cancelListenIdleTimeout()
                     homeSilenceJob?.cancel()
                     homeSilenceJob = null
-                    homeTurn = null
+                    homeStopInput = null
                 }
                 val heard = finalText.trim().ifBlank { latestInterim.trim() }
                 if (heard.isBlank()) {
@@ -941,16 +1271,16 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             homeBarStatusMutable.value = "语音处理未完成，请再试一次"
         } finally {
             homeBarActiveMutable.value = false
-            homeTurn = null
+            homeStopInput = null
         }
     }
 
     internal fun startHomeHoldToTalk() {
         if (!foreground || !hasMicrophonePermission()) return
-        if (state.value.voiceStt !in usableVoiceCredentials ||
+        if (!isCurrentSttUsable() ||
             !state.value.isWorkModelReady(localModelsState.value.activeLoadedModelId != null)
         ) {
-            homeBarStatusMutable.value = "请先在「我的」配置模型与语音识别"
+            homeBarStatusMutable.value = "请先在「我的」配置工作模型与语音识别"
             return
         }
         stopHomeVoiceBar()
@@ -965,21 +1295,19 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 // Wait 180ms after aborting playback so speaker audio never leaks into mic
                 delay(180L)
                 ensureActive()
-                val turn = azMicrophone.newTurn()
-                homeTurn = turn
                 scheduleListenIdleTimeout {
-                    homeTurn?.finishInput()
+                    homeStopInput?.invoke()
                 }
-                val asr = DoubaoRealtimeAsr { localSpeechKey(VOICE_STT) }
-                asr.recognize(turn.frames).collect { item ->
+                val speechFlow = recognizeSpeechFlow { homeStopInput = it }
+                speechFlow.collect { item ->
                     when (item) {
                         is Transcript.Interim -> {
                             latestInterim = item.text
                             homeBarTranscriptMutable.value = "🎙 ${item.text}（松手发送）"
                             if (VoiceDismissMatcher.isDismiss(item.text)) {
-                                homeTurn?.finishInput()
+                                homeStopInput?.invoke()
                             } else if (VoiceSpeechActivity.isValidAsrSpeech(item.text)) {
-                                resetListenIdleTimeout { homeTurn?.finishInput() }
+                                resetListenIdleTimeout { homeStopInput?.invoke() }
                             }
                         }
                         is Transcript.Final -> {
@@ -994,7 +1322,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 homeBarStatusMutable.value = "识别未完成，请重试"
             } finally {
                 cancelListenIdleTimeout()
-                homeTurn = null
+                homeStopInput = null
                 val recognized = finalText.trim().ifBlank { latestInterim.trim() }
                 if (recognized.isNotBlank() && foreground) {
                     if (VoiceDismissMatcher.isDismiss(recognized)) {
@@ -1030,14 +1358,14 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     internal fun releaseHomeHoldToTalk() {
-        homeTurn?.finishInput()
+        homeStopInput?.invoke()
     }
 
     // --- Integrated Hold-to-Talk in AI Chat input box (interrupts playback anytime, zero echo bleed) ---
     internal fun startHoldToTalk() {
         if (!foreground || !hasMicrophonePermission()) return
-        if (state.value.voiceStt !in usableVoiceCredentials) {
-            mutable.update { it.copy(assistantHint = "请先在「我的 → 模型配置」配置豆包实时语音识别。") }
+        if (!isCurrentSttUsable()) {
+            mutable.update { it.copy(assistantHint = "请先在「我的 → 模型配置」配置豆包 STT 或切换手机端侧语音识别。") }
             return
         }
         // Interrupt any ongoing TTS playback or in-flight AI turn immediately!
@@ -1045,7 +1373,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         assistantTurn?.cancel()
         assistantTurn = null
         holdJob?.cancel()
-        holdTurn?.finishInput()
+        holdStopInput?.invoke()
         holdActiveMutable.value = true
         holdTranscriptMutable.value = null
         mutable.update { it.copy(assistantMode = V3AssistantMode.Idle, assistantHint = null) }
@@ -1056,21 +1384,19 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 // Wait 180ms after stopping AudioTrack so playback audio is never captured by the mic
                 delay(180L)
                 ensureActive()
-                val turn = azMicrophone.newTurn()
-                holdTurn = turn
                 scheduleListenIdleTimeout {
-                    holdTurn?.finishInput()
+                    holdStopInput?.invoke()
                 }
-                val asr = DoubaoRealtimeAsr { localSpeechKey(VOICE_STT) }
-                asr.recognize(turn.frames).collect { item ->
+                val speechFlow = recognizeSpeechFlow { holdStopInput = it }
+                speechFlow.collect { item ->
                     when (item) {
                         is Transcript.Interim -> {
                             latestInterim = item.text
                             holdTranscriptMutable.value = item.text
                             if (VoiceDismissMatcher.isDismiss(item.text)) {
-                                holdTurn?.finishInput()
+                                holdStopInput?.invoke()
                             } else if (VoiceSpeechActivity.isValidAsrSpeech(item.text)) {
-                                resetListenIdleTimeout { holdTurn?.finishInput() }
+                                resetListenIdleTimeout { holdStopInput?.invoke() }
                             }
                         }
                         is Transcript.Final -> {
@@ -1082,11 +1408,11 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             } catch (c: CancellationException) {
                 throw c
             } catch (_: Exception) {
-                mutable.update { it.copy(assistantHint = "语音识别失败，请检查豆包 STT 配置或网络。") }
+                mutable.update { it.copy(assistantHint = "语音识别失败，请检查 STT 配置或切换手机端侧识别。") }
             } finally {
                 cancelListenIdleTimeout()
                 holdActiveMutable.value = false
-                holdTurn = null
+                holdStopInput = null
                 val recognized = finalText.trim().ifBlank { latestInterim.trim() }
                 holdTranscriptMutable.value = null
                 if (recognized.isNotBlank() && foreground) {
@@ -1104,13 +1430,13 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     internal fun releaseHoldToTalk() {
-        holdTurn?.finishInput()
+        holdStopInput?.invoke()
     }
 
     private fun cancelHoldToTalk() {
         cancelListenIdleTimeout()
-        holdTurn?.finishInput()
-        holdTurn = null
+        holdStopInput?.invoke()
+        holdStopInput = null
         holdJob?.cancel()
         holdJob = null
         holdActiveMutable.value = false
@@ -1124,6 +1450,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
         (getApplication<Application>() as? AqaraApplication)?.lowMemoryTrimHandler = null
         stopHomeVoiceBar()
+        stopModelBestRealtimeCall()
         azVoice.interrupt()
         azPlayback.close()
         super.onCleared()
@@ -2881,7 +3208,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     private fun speakTextReplyIfEnabled(reply: String) {
         if (!foreground || reply.isBlank()) return
-        if (!state.value.voicePrefs.autoSpeak || state.value.voiceTts !in usableVoiceCredentials) return
+        if (!state.value.voicePrefs.autoSpeak || !isCurrentTtsUsable()) return
         autoSpeakJob?.cancel()
         autoSpeakJob = viewModelScope.launch {
             var session: com.aqaraassistant.voice.PlaybackOutput.Session? = null
@@ -2903,23 +3230,26 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     fun testVoicePlayback() {
         if (!foreground || voiceTestJob?.isActive == true) return
+        val isModelBest = state.value.voicePrefs.ttsProvider == VoiceTtsProvider.MODELBEST
+        val label = if (isModelBest) "面壁 VoxCPM2" else "豆包"
         voiceTestJob = viewModelScope.launch {
-            mutable.update { it.copy(voiceTestHint = "正在通过豆包流式合成试听…") }
+            mutable.update { it.copy(voiceTestHint = "正在通过${label}流式合成试听…") }
             var session: com.aqaraassistant.voice.PlaybackOutput.Session? = null
             try {
                 session = azPlayback.open()
-                dynamicTts.synthesize("你好，豆包实时语音已连接，可以随时语音控制家里的灯光、开关和场景。").collect { frame ->
+                dynamicTts.synthesize("你好，${label}语音已连接，可以随时控制家里的灯光、开关和场景。").collect { frame ->
                     session.enqueue(frame)
                 }
                 session.drain()
-                mutable.update { it.copy(voiceTestHint = "✓ 豆包语音播报测试成功。") }
+                mutable.update { it.copy(voiceTestHint = "✓ ${label}语音播报测试成功。") }
             } catch (c: CancellationException) {
                 session?.abort()
                 throw c
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 runCatching { session?.drain() }
                 session?.abort()
-                mutable.update { it.copy(voiceTestHint = "豆包播报测试失败，请检查 TTS Key 或网络。") }
+                val detail = e.message?.take(60)?.takeIf { it.isNotBlank() }?.let { "（$it）" }.orEmpty()
+                mutable.update { it.copy(voiceTestHint = "${label}播报测试失败，请检查 API Key 或网络$detail。") }
             }
         }
     }
@@ -2927,6 +3257,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private companion object {
         const val VOICE_STT = "doubao-stt"
         const val VOICE_TTS = "doubao-tts"
+        const val VOICE_MODELBEST = "modelbest-voice"
     }
 
     init {
@@ -2977,17 +3308,22 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             try {
                 coroutineScope {
                     val voiceDeferred = async(Dispatchers.IO) {
-                        credentialStatus(secrets.load(VOICE_STT)) to credentialStatus(secrets.load(VOICE_TTS))
+                        Triple(
+                            credentialStatus(secrets.load(VOICE_STT)),
+                            credentialStatus(secrets.load(VOICE_TTS)),
+                            credentialStatus(secrets.load(VOICE_MODELBEST)),
+                        )
                     }
                     val coreDeferred = async(Dispatchers.IO) {
                         hydrateTextModelProfiles(secrets, prefs)
                         credentialStatus(secrets.load("aqara"))
                     }
-                    val (stt, tts) = voiceDeferred.await()
+                    val (stt, tts, modelBestVoice) = voiceDeferred.await()
                     mutable.update {
                         it.copy(
                             voiceStt = if (VOICE_STT !in voiceChanges) stt else it.voiceStt,
                             voiceTts = if (VOICE_TTS !in voiceChanges) tts else it.voiceTts,
+                            voiceModelBest = if (VOICE_MODELBEST !in voiceChanges) modelBestVoice else it.voiceModelBest,
                         )
                     }
                     val aqaraStatus = coreDeferred.await()
@@ -3104,6 +3440,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                             exitVoiceCall()
                             return@collect
                         }
+                        if (state.value.voicePrefs.callProvider != VoiceCallProvider.PIPELINE) {
+                            return@collect
+                        }
                         if (voiceCallActiveMutable.value && state.value.voicePrefs.continuousCall && foreground) {
                             delay(350)
                             if (voiceCallActiveMutable.value && foreground && !voiceState.value.isVoiceRunning()) {
@@ -3115,6 +3454,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                         silenceAutoSubmitJob?.cancel()
                         silenceAutoSubmitJob = null
                         VoiceDiagnosticLogger.logState(operationLogStore, st)
+                        if (state.value.voicePrefs.callProvider != VoiceCallProvider.PIPELINE) {
+                            return@collect
+                        }
                         val presentation = voiceCallPresentation(st)
                         if (presentation.autoContinueCall && voiceCallActiveMutable.value && foreground) {
                             mutable.update { it.copy(assistantHint = presentation.statusLine) }
@@ -3917,8 +4259,45 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     fun saveVoiceStt(key: String) = changeVoiceCredential(VOICE_STT, key)
     fun saveVoiceTts(key: String) = changeVoiceCredential(VOICE_TTS, key)
+    fun saveVoiceModelBest(key: String) = changeVoiceCredential(VOICE_MODELBEST, key)
     fun removeVoiceStt() = changeVoiceCredential(VOICE_STT, null)
     fun removeVoiceTts() = changeVoiceCredential(VOICE_TTS, null)
+    fun removeVoiceModelBest() = changeVoiceCredential(VOICE_MODELBEST, null)
+
+    fun cycleVoiceSttProvider() {
+        val next = when (state.value.voicePrefs.sttProvider) {
+            VoiceSttProvider.DOUBAO -> VoiceSttProvider.ON_DEVICE
+            VoiceSttProvider.ON_DEVICE -> VoiceSttProvider.DOUBAO
+        }
+        val updated = prefs.updateVoicePreferences { it.copy(sttProvider = next) }
+        mutable.update { it.copy(voicePrefs = updated) }
+    }
+
+    fun cycleVoiceTtsProvider() {
+        val next = when (state.value.voicePrefs.ttsProvider) {
+            VoiceTtsProvider.DOUBAO -> VoiceTtsProvider.MODELBEST
+            VoiceTtsProvider.MODELBEST -> VoiceTtsProvider.DOUBAO
+        }
+        val updated = prefs.updateVoicePreferences { it.copy(ttsProvider = next) }
+        mutable.update { it.copy(voicePrefs = updated, voiceTestHint = null) }
+    }
+
+    fun cycleVoiceCallProvider() {
+        interruptVoice()
+        val entries = VoiceCallProvider.entries
+        val cur = entries.indexOf(state.value.voicePrefs.callProvider).coerceAtLeast(0)
+        val next = entries[(cur + 1) % entries.size]
+        val updated = prefs.updateVoicePreferences { it.copy(callProvider = next) }
+        mutable.update { it.copy(voicePrefs = updated) }
+    }
+
+    fun cycleModelBestTtsStyle() {
+        val styles = VoicePreferences.ModelBestTtsStyles
+        val cur = styles.indexOfFirst { it.id == state.value.voicePrefs.modelBestTtsStyle }.coerceAtLeast(0)
+        val next = styles[(cur + 1) % styles.size]
+        val updated = prefs.updateVoicePreferences { it.copy(modelBestTtsStyle = next.id) }
+        mutable.update { it.copy(voicePrefs = updated) }
+    }
 
     private fun changeVoiceCredential(provider: String, secret: String?) {
         interruptVoice()
@@ -3938,7 +4317,11 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             }
             ensureActive()
             mutable.update {
-                if (provider == VOICE_STT) it.copy(voiceStt = status) else it.copy(voiceTts = status)
+                when (provider) {
+                    VOICE_STT -> it.copy(voiceStt = status)
+                    VOICE_MODELBEST -> it.copy(voiceModelBest = status)
+                    else -> it.copy(voiceTts = status)
+                }
             }
         }
     }
@@ -4501,17 +4884,28 @@ private fun V3LocalHomeState.isWorkModelReady(localLoaded: Boolean): Boolean =
         hybridAllowCloudFallback = hybridAllowCloudFallback,
     )
 
-private fun V3LocalHomeState.voiceConfigured(microphoneGranted: Boolean, localLoaded: Boolean): Boolean =
-    AppSessionReadiness.evaluateVoiceAssist(
+private fun V3LocalHomeState.voiceConfigured(microphoneGranted: Boolean, localLoaded: Boolean): Boolean {
+    val realtime = voicePrefs.callProvider != VoiceCallProvider.PIPELINE
+    val effectiveStt = when {
+        realtime -> voiceModelBest
+        voicePrefs.sttProvider == VoiceSttProvider.ON_DEVICE -> V3CredentialStatus.Verified
+        else -> voiceStt
+    }
+    val effectiveTts = when {
+        realtime || voicePrefs.ttsProvider == VoiceTtsProvider.MODELBEST -> voiceModelBest
+        else -> voiceTts
+    }
+    return AppSessionReadiness.evaluateVoiceAssist(
         AppReadinessInput(
             microphoneGranted = microphoneGranted,
-            voiceStt = voiceStt,
-            voiceTts = voiceTts,
+            voiceStt = effectiveStt,
+            voiceTts = effectiveTts,
             activeTextModelStatus = AppSessionReadiness.activeTextStatus(activeTextModelId, textModelStatusById),
             hasActiveTextModel = activeTextModelId != null && textModelProfiles.any { it.id == activeTextModelId },
-            isLocalModelActiveAndLoaded = isWorkModelReady(localLoaded),
+            isLocalModelActiveAndLoaded = realtime || isWorkModelReady(localLoaded),
         ),
     ).ready
+}
 
 private fun VoiceState.isVoiceRunning(): Boolean = when (this) {
     is VoiceState.Listening, is VoiceState.Resolving, is VoiceState.Speaking, is VoiceState.AwaitingDeviceResult -> true
@@ -4861,6 +5255,7 @@ class MainActivity : ComponentActivity() {
                             versionCode = BuildConfig.VERSION_CODE,
                             voiceStt = screen.voiceStt,
                             voiceTts = screen.voiceTts,
+                            voiceModelBest = screen.voiceModelBest,
                             voicePrefs = screen.voicePrefs,
                             voiceTestHint = screen.voiceTestHint,
                             hiddenDevices = screen.hiddenDevices,
@@ -4905,6 +5300,12 @@ class MainActivity : ComponentActivity() {
                         onRemoveVoiceStt = model::removeVoiceStt,
                         onSaveVoiceTts = model::saveVoiceTts,
                         onRemoveVoiceTts = model::removeVoiceTts,
+                        onSaveVoiceModelBest = model::saveVoiceModelBest,
+                        onRemoveVoiceModelBest = model::removeVoiceModelBest,
+                        onCycleVoiceSttProvider = model::cycleVoiceSttProvider,
+                        onCycleVoiceTtsProvider = model::cycleVoiceTtsProvider,
+                        onCycleVoiceCallProvider = model::cycleVoiceCallProvider,
+                        onCycleModelBestTtsStyle = model::cycleModelBestTtsStyle,
                         onChooseAqaraHome = model::selectAqaraHome,
                         onTestAqara = if (screen.loading) null else model::refreshAqara,
                         onUnhideDevice = model::unhideDevice,
@@ -4969,8 +5370,16 @@ class MainActivity : ComponentActivity() {
                             },
                             connectionLabel = run {
                                 if (voiceCallMode) {
-                                    "豆包实时语音 · ${model.currentModelBadgeLabel()}" +
-                                        if (screen.aqara == V3CredentialStatus.Verified) " · Aqara MCP 已接入" else ""
+                                    val voiceBadge = when (screen.voicePrefs.callProvider) {
+                                        VoiceCallProvider.MODELBEST_REALTIME_O5 -> "面壁 MiniCPM-o 5 实时通话"
+                                        VoiceCallProvider.MODELBEST_REALTIME_O45 -> "面壁 MiniCPM-o 4.5 实时通话"
+                                        VoiceCallProvider.PIPELINE -> if (screen.voicePrefs.ttsProvider == VoiceTtsProvider.MODELBEST) {
+                                            "面壁语音 · ${model.currentModelBadgeLabel()}"
+                                        } else {
+                                            "豆包实时语音 · ${model.currentModelBadgeLabel()}"
+                                        }
+                                    }
+                                    voiceBadge + if (screen.aqara == V3CredentialStatus.Verified) " · Aqara MCP 已接入" else ""
                                 } else {
                                     model.currentModelBadgeLabel()
                                 }

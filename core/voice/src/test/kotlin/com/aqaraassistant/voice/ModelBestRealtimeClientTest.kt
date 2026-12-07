@@ -1,0 +1,188 @@
+package com.aqaraassistant.voice
+
+import java.util.Base64
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.takeWhile
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import okhttp3.OkHttpClient
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+
+class ModelBestRealtimeClientTest {
+
+    @Test
+    fun o5FcDuplexExecutesToolCallAndStreamsSpokenAudio(): Unit = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val receivedByServer = Channel<JsonObject>(Channel.UNLIMITED)
+            server.enqueue(
+                MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        webSocket.send("""{"type":"session.queue_done"}""")
+                    }
+
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        val obj = Json.parseToJsonElement(text).jsonObject
+                        receivedByServer.trySend(obj)
+                        when (obj["type"]?.jsonPrimitive?.content) {
+                            "session.init" -> {
+                                webSocket.send("""{"type":"session.created","session_id":"s1"}""")
+                            }
+                            "input.append" -> {
+                                webSocket.send(
+                                    """{"type":"response.tool_call.done","tool_call_id":"tc_01","call":{"name":"control_light","arguments":{"device_name":"客厅灯","action":"on"}}}"""
+                                )
+                            }
+                            "input.tool_result" -> {
+                                val f32 = ByteArray(16) // 4 个 float32 0.0 样本
+                                val b64 = Base64.getEncoder().encodeToString(f32)
+                                webSocket.send(
+                                    """{"type":"response.spoken.delta","steps":[{"kind":"text","text":"客厅灯已打开。"}],"audio":"$b64"}"""
+                                )
+                                webSocket.send(
+                                    """{"type":"response.spoken.end","reason":"turn_eos","full_text":"客厅灯已打开。"}"""
+                                )
+                            }
+                            "session.close" -> {
+                                webSocket.send("""{"type":"session.closed","reason":"client_closed"}""")
+                                webSocket.close(1000, "bye")
+                            }
+                        }
+                    }
+                }),
+            )
+
+            val client = ModelBestRealtimeClient(OkHttpClient(), { "mb-rt-key" })
+            val toolDef = buildJsonObject {
+                put("type", "function")
+                put("function", buildJsonObject { put("name", "control_light") })
+            }
+            val session = client.connect(
+                ModelBestRealtimeConfig(
+                    model = "minicpm-o5-realtime",
+                    fcDuplex = true,
+                    systemPrompt = "智能家居助手",
+                    tools = listOf(toolDef),
+                    endpointBaseUrl = server.url("/v1/realtime").toString().replaceFirst("http://", "ws://"),
+                    unitIntervalMs = 5_000L,
+                ),
+            )
+
+            val collected = mutableListOf<ModelBestRealtimeEvent>()
+            val collector = async {
+                withTimeout(5_000L) {
+                    session.events
+                        .takeWhile { it !is ModelBestRealtimeEvent.Closed }
+                        .toList()
+                        .also { collected.addAll(it) }
+                }
+            }
+
+            // 等待 session.init 被服务器收到
+            val initMsg = withTimeout(3_000L) { receivedByServer.receive() }
+            assertEquals("session.init", initMsg["type"]?.jsonPrimitive?.content)
+            assertEquals("true", initMsg["payload"]?.jsonObject?.get("fc_duplex")?.jsonPrimitive?.content)
+            assertEquals("5", initMsg["payload"]?.jsonObject?.get("protocol_version")?.jsonPrimitive?.content)
+
+            // 等待 Ready 后发送恰好 1 秒（16,000 samples = 32,000 字节）Int16 PCM 触发一个 unit
+            val pcm1s = ByteArray(16_000 * 2)
+            // 稍微轮询确认已进入 created（或等待片刻）
+            kotlinx.coroutines.delay(80L)
+            session.sendAudioPcm16k(pcm1s)
+
+            val appendMsg = withTimeout(3_000L) { receivedByServer.receive() }
+            assertEquals("input.append", appendMsg["type"]?.jsonPrimitive?.content)
+            assertEquals("unit_000000", appendMsg["input"]?.jsonObject?.get("input_id")?.jsonPrimitive?.content)
+
+            // 回传工具结果
+            session.sendToolResult("tc_01", "已确认客厅灯开启")
+            val resultMsg = withTimeout(3_000L) { receivedByServer.receive() }
+            assertEquals("input.tool_result", resultMsg["type"]?.jsonPrimitive?.content)
+            assertEquals("tc_01", resultMsg["tool_call_id"]?.jsonPrimitive?.content)
+
+            kotlinx.coroutines.delay(100L)
+            session.close()
+            collector.await()
+
+            assertTrue(collected.any { it is ModelBestRealtimeEvent.Ready })
+            assertTrue(collected.any { it is ModelBestRealtimeEvent.ToolCallRequested && it.name == "control_light" })
+            val spoken = collected.filterIsInstance<ModelBestRealtimeEvent.SpokenDelta>().first()
+            assertEquals("客厅灯已打开。", spoken.text)
+            assertEquals(8, spoken.pcm24k?.size) // 4 float32 -> 4 int16 (8 bytes)
+            assertTrue(collected.any { it is ModelBestRealtimeEvent.SpokenEnd && it.fullText == "客厅灯已打开。" })
+
+            val upgradeReq = server.takeRequest()
+            assertEquals("Bearer mb-rt-key", upgradeReq.getHeader("Authorization"))
+            assertTrue(upgradeReq.path.orEmpty().contains("model=minicpm-o5-realtime"))
+            assertTrue(upgradeReq.path.orEmpty().contains("mode=audio"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun o45SimpleDuplexSupportsInterruptForceListen(): Unit = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val receivedByServer = Channel<JsonObject>(Channel.UNLIMITED)
+            server.enqueue(
+                MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        webSocket.send("""{"type":"session.queue_done"}""")
+                    }
+
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        val obj = Json.parseToJsonElement(text).jsonObject
+                        receivedByServer.trySend(obj)
+                        when (obj["type"]?.jsonPrimitive?.content) {
+                            "session.init" -> webSocket.send("""{"type":"session.created"}""")
+                            "input.append" -> {
+                                webSocket.send("""{"type":"response.output_text.delta","text":"收到"}""")
+                                webSocket.send("""{"type":"response.done"}""")
+                            }
+                            "session.close" -> {
+                                webSocket.send("""{"type":"session.closed","reason":"client_closed"}""")
+                                webSocket.close(1000, "bye")
+                            }
+                        }
+                    }
+                }),
+            )
+
+            val client = ModelBestRealtimeClient(OkHttpClient(), { "mb-45-key" })
+            val session = client.connect(
+                ModelBestRealtimeConfig(
+                    model = "MiniCPM-o-4.5-Realtime",
+                    fcDuplex = false,
+                    endpointBaseUrl = server.url("/v1/realtime").toString().replaceFirst("http://", "ws://"),
+                ),
+            )
+            withTimeout(3_000L) { receivedByServer.receive() } // session.init
+            kotlinx.coroutines.delay(80L)
+            session.interrupt()
+            session.sendAudioPcm16k(byteArrayOf(10, 0, 20, 0))
+            val append = withTimeout(3_000L) { receivedByServer.receive() }
+            assertEquals("true", append["input"]?.jsonObject?.get("force_listen")?.jsonPrimitive?.content)
+            session.close()
+        } finally {
+            server.shutdown()
+        }
+    }
+}

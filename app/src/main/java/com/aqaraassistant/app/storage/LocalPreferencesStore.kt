@@ -9,6 +9,22 @@ import com.aqaraassistant.app.permissions.AppPermissionKind
 
 data class VoiceSpeakerOption(val id: String, val label: String)
 
+enum class VoiceSttProvider(val label: String) {
+    DOUBAO("豆包实时语音识别"),
+    ON_DEVICE("手机端侧语音识别（免费零配置）"),
+}
+
+enum class VoiceTtsProvider(val label: String) {
+    DOUBAO("豆包流式 TTS"),
+    MODELBEST("面壁 ModelBest TTS（VoxCPM2）"),
+}
+
+enum class VoiceCallProvider(val label: String) {
+    PIPELINE("标准对话管线（STT + 工作模型 + TTS，支持全量 MCP）"),
+    MODELBEST_REALTIME_O5("面壁 MiniCPM-o 5 FC 双工实时通话（超低延迟 + 控家）"),
+    MODELBEST_REALTIME_O45("面壁 MiniCPM-o 4.5 实时通话（端到端语音）"),
+}
+
 data class HiddenDeviceRecord(val stableId: String, val displayName: String)
 
 enum class ThemePreference(val label: String) {
@@ -38,14 +54,30 @@ data class VoicePreferences(
     /** Auto hang up / close when no valid speech during listen (seconds). */
     val listenIdleTimeoutSeconds: Int = DEFAULT_LISTEN_IDLE_TIMEOUT_SECONDS,
     val themeMode: ThemePreference = ThemePreference.System,
+    val sttProvider: VoiceSttProvider = VoiceSttProvider.DOUBAO,
+    val ttsProvider: VoiceTtsProvider = VoiceTtsProvider.DOUBAO,
+    val callProvider: VoiceCallProvider = VoiceCallProvider.PIPELINE,
+    val modelBestTtsModel: String = DEFAULT_MODELBEST_TTS_MODEL,
+    val modelBestTtsStyle: String = "",
+    val modelBestRealtimeModel: String = DEFAULT_MODELBEST_O5_MODEL,
+    val modelBestRealtimeO45Model: String = DEFAULT_MODELBEST_O45_MODEL,
 ) {
     companion object {
         const val DEFAULT_LISTEN_IDLE_TIMEOUT_SECONDS = 5
         const val DefaultSpeakerId = "zh_female_vv_uranus_bigtts"
+        const val DEFAULT_MODELBEST_TTS_MODEL = "VoxCPM2"
+        const val DEFAULT_MODELBEST_O5_MODEL = "minicpm-o5-realtime"
+        const val DEFAULT_MODELBEST_O45_MODEL = "MiniCPM-o-4.5-Realtime"
         val Speakers = listOf(
             VoiceSpeakerOption("zh_female_vv_uranus_bigtts", "甜美女声（默认）"),
             VoiceSpeakerOption("zh_male_M392_conversation_wvae_bigtts", "自然男声"),
             VoiceSpeakerOption("zh_female_cancan_mars_bigtts", "温柔女声"),
+        )
+        val ModelBestTtsStyles = listOf(
+            VoiceSpeakerOption("", "默认自然音色"),
+            VoiceSpeakerOption("(温柔、语速平缓)", "温柔舒缓女声"),
+            VoiceSpeakerOption("(清脆、自然热情)", "清脆活泼女声"),
+            VoiceSpeakerOption("(沉稳、自然男声)", "沉稳自然男声"),
         )
     }
 }
@@ -114,6 +146,22 @@ class LocalPreferencesStore(context: Context) {
         themeMode = prefs.getString(KEY_THEME_MODE, ThemePreference.System.name)
             ?.let { saved -> ThemePreference.entries.firstOrNull { it.name == saved } }
             ?: ThemePreference.System,
+        sttProvider = prefs.getString(KEY_VOICE_STT_PROVIDER, VoiceSttProvider.DOUBAO.name)
+            ?.let { saved -> VoiceSttProvider.entries.firstOrNull { it.name == saved } }
+            ?: VoiceSttProvider.DOUBAO,
+        ttsProvider = prefs.getString(KEY_VOICE_TTS_PROVIDER, VoiceTtsProvider.DOUBAO.name)
+            ?.let { saved -> VoiceTtsProvider.entries.firstOrNull { it.name == saved } }
+            ?: VoiceTtsProvider.DOUBAO,
+        callProvider = prefs.getString(KEY_VOICE_CALL_PROVIDER, VoiceCallProvider.PIPELINE.name)
+            ?.let { saved -> VoiceCallProvider.entries.firstOrNull { it.name == saved } }
+            ?: VoiceCallProvider.PIPELINE,
+        modelBestTtsModel = prefs.getString(KEY_MODELBEST_TTS_MODEL, VoicePreferences.DEFAULT_MODELBEST_TTS_MODEL)
+            ?.takeIf { it.isNotBlank() } ?: VoicePreferences.DEFAULT_MODELBEST_TTS_MODEL,
+        modelBestTtsStyle = prefs.getString(KEY_MODELBEST_TTS_STYLE, "") ?: "",
+        modelBestRealtimeModel = prefs.getString(KEY_MODELBEST_RT_O5_MODEL, VoicePreferences.DEFAULT_MODELBEST_O5_MODEL)
+            ?.takeIf { it.isNotBlank() } ?: VoicePreferences.DEFAULT_MODELBEST_O5_MODEL,
+        modelBestRealtimeO45Model = prefs.getString(KEY_MODELBEST_RT_O45_MODEL, VoicePreferences.DEFAULT_MODELBEST_O45_MODEL)
+            ?.takeIf { it.isNotBlank() } ?: VoicePreferences.DEFAULT_MODELBEST_O45_MODEL,
     )
 
     fun proactiveIntelligencePrefs(): ProactiveIntelligencePrefs = ProactiveIntelligencePrefs(
@@ -152,6 +200,13 @@ class LocalPreferencesStore(context: Context) {
             .putBoolean(KEY_ALLOW_INTERRUPT, updated.allowInterrupt)
             .putInt(KEY_LISTEN_IDLE_TIMEOUT_SEC, updated.listenIdleTimeoutSeconds.coerceIn(1, 120))
             .putString(KEY_THEME_MODE, updated.themeMode.name)
+            .putString(KEY_VOICE_STT_PROVIDER, updated.sttProvider.name)
+            .putString(KEY_VOICE_TTS_PROVIDER, updated.ttsProvider.name)
+            .putString(KEY_VOICE_CALL_PROVIDER, updated.callProvider.name)
+            .putString(KEY_MODELBEST_TTS_MODEL, updated.modelBestTtsModel)
+            .putString(KEY_MODELBEST_TTS_STYLE, updated.modelBestTtsStyle)
+            .putString(KEY_MODELBEST_RT_O5_MODEL, updated.modelBestRealtimeModel)
+            .putString(KEY_MODELBEST_RT_O45_MODEL, updated.modelBestRealtimeO45Model)
             .apply()
         return updated
     }
@@ -336,5 +391,12 @@ class LocalPreferencesStore(context: Context) {
         const val KEY_LOCAL_MODEL_MIRROR = "local_model_use_mirror_v1"
         const val KEY_LOCAL_MODEL_USE_GPU = "local_model_use_gpu_v2"
         const val KEY_LOCAL_MODEL_LOAD_PENDING = "local_model_load_pending_v1"
+        const val KEY_VOICE_STT_PROVIDER = "voice_stt_provider_v1"
+        const val KEY_VOICE_TTS_PROVIDER = "voice_tts_provider_v1"
+        const val KEY_VOICE_CALL_PROVIDER = "voice_call_provider_v1"
+        const val KEY_MODELBEST_TTS_MODEL = "voice_modelbest_tts_model_v1"
+        const val KEY_MODELBEST_TTS_STYLE = "voice_modelbest_tts_style_v1"
+        const val KEY_MODELBEST_RT_O5_MODEL = "voice_modelbest_rt_o5_model_v1"
+        const val KEY_MODELBEST_RT_O45_MODEL = "voice_modelbest_rt_o45_model_v1"
     }
 }
