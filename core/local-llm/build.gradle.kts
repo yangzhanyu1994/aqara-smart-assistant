@@ -13,45 +13,78 @@ val llamaCppSourceDir = providers.environmentVariable("LLAMA_CPP_DIR").orNull
     ?.let { File(it) }
     ?: file(".llama-cpp/$llamaCppTag")
 
+val vulkanHeadersTag = "v1.3.296"
+val vulkanHeadersDir = providers.environmentVariable("VULKAN_HEADERS_DIR").orNull
+    ?.takeIf { it.isNotBlank() }
+    ?.let { File(it) }
+    ?: file(".llama-cpp/vulkan-headers-1.3.296")
+
+fun downloadAndExtractTarGz(
+    urlStr: String,
+    archiveFile: File,
+    extractedDirName: String,
+    targetDir: File,
+    markerRelativePath: String,
+) {
+    if (File(targetDir, markerRelativePath).exists()) {
+        return
+    }
+    val parent = targetDir.parentFile ?: error("Invalid target dir: ${targetDir.absolutePath}")
+    parent.mkdirs()
+    URI(urlStr).toURL().openStream().use { input ->
+        archiveFile.outputStream().use { output -> input.copyTo(output) }
+    }
+    val tarExit = ProcessBuilder("tar", "-xzf", archiveFile.absolutePath, "-C", parent.absolutePath)
+        .inheritIO()
+        .start()
+        .waitFor()
+    check(tarExit == 0) { "tar extract failed with $tarExit for $urlStr" }
+    val extracted = File(parent, extractedDirName)
+    if (extracted.exists()) {
+        // Gradle outputs.dir 会预先创建空目录，必须先清理再移动解压目录
+        if (targetDir.exists() && !File(targetDir, markerRelativePath).exists()) {
+            targetDir.deleteRecursively()
+        }
+        if (!targetDir.exists()) {
+            check(extracted.renameTo(targetDir)) {
+                "Failed to move ${extracted.absolutePath} to ${targetDir.absolutePath}"
+            }
+        }
+    }
+    archiveFile.delete()
+    check(File(targetDir, markerRelativePath).exists()) {
+        "Failed to prepare $urlStr at ${targetDir.absolutePath}"
+    }
+}
+
 val prepareLlamaCppSource by tasks.registering {
     outputs.dir(llamaCppSourceDir)
     doLast {
-        if (File(llamaCppSourceDir, "include/llama.h").exists()) {
-            return@doLast
-        }
-        val parent = llamaCppSourceDir.parentFile ?: error("Invalid LLAMA_CPP_DIR")
-        parent.mkdirs()
-        val archive = File(parent, "$llamaCppTag.tar.gz")
-        val url = URI("https://github.com/ggml-org/llama.cpp/archive/refs/tags/$llamaCppTag.tar.gz").toURL()
-        url.openStream().use { input ->
-            archive.outputStream().use { output -> input.copyTo(output) }
-        }
-        val tarExit = ProcessBuilder("tar", "-xzf", archive.absolutePath, "-C", parent.absolutePath)
-            .inheritIO()
-            .start()
-            .waitFor()
-        check(tarExit == 0) { "tar extract failed with $tarExit" }
-        val extracted = File(parent, "llama.cpp-$llamaCppTag")
-        if (extracted.exists()) {
-            // Gradle outputs.dir 会预先创建空目录，必须先清理再移动解压目录
-            if (llamaCppSourceDir.exists() && !File(llamaCppSourceDir, "include/llama.h").exists()) {
-                llamaCppSourceDir.deleteRecursively()
-            }
-            if (!llamaCppSourceDir.exists()) {
-                check(extracted.renameTo(llamaCppSourceDir)) {
-                    "Failed to move ${extracted.absolutePath} to ${llamaCppSourceDir.absolutePath}"
-                }
-            }
-        }
-        archive.delete()
-        check(File(llamaCppSourceDir, "include/llama.h").exists()) {
-            "Failed to prepare llama.cpp $llamaCppTag at ${llamaCppSourceDir.absolutePath}"
-        }
+        downloadAndExtractTarGz(
+            urlStr = "https://github.com/ggml-org/llama.cpp/archive/refs/tags/$llamaCppTag.tar.gz",
+            archiveFile = File(llamaCppSourceDir.parentFile, "$llamaCppTag.tar.gz"),
+            extractedDirName = "llama.cpp-$llamaCppTag",
+            targetDir = llamaCppSourceDir,
+            markerRelativePath = "include/llama.h",
+        )
+    }
+}
+
+val prepareVulkanHeaders by tasks.registering {
+    outputs.dir(vulkanHeadersDir)
+    doLast {
+        downloadAndExtractTarGz(
+            urlStr = "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/$vulkanHeadersTag.tar.gz",
+            archiveFile = File(vulkanHeadersDir.parentFile, "vulkan-headers-$vulkanHeadersTag.tar.gz"),
+            extractedDirName = "Vulkan-Headers-${vulkanHeadersTag.removePrefix("v")}",
+            targetDir = vulkanHeadersDir,
+            markerRelativePath = "include/vulkan/vulkan.hpp",
+        )
     }
 }
 
 tasks.named("preBuild") {
-    dependsOn(prepareLlamaCppSource)
+    dependsOn(prepareLlamaCppSource, prepareVulkanHeaders)
 }
 
 android {
@@ -70,12 +103,14 @@ android {
                 arguments += listOf(
                     "-DCMAKE_BUILD_TYPE=Release",
                     "-DLLAMA_CPP_DIR=${llamaCppSourceDir.absolutePath}",
+                    "-DVULKAN_HEADERS_DIR=${vulkanHeadersDir.absolutePath}",
                     "-DBUILD_SHARED_LIBS=OFF",
                     "-DGGML_NATIVE=OFF",
                     "-DGGML_BACKEND_DL=OFF",
                     "-DGGML_CPU_ALL_VARIANTS=OFF",
                     "-DGGML_OPENMP=OFF",
-                    "-DGGML_LLAMAFILE=ON",
+                    "-DGGML_LLAMAFILE=OFF",
+                    "-DGGML_CPU_REPACK=ON",
                     "-DLLAMA_BUILD_TESTS=OFF",
                     "-DLLAMA_BUILD_EXAMPLES=OFF",
                     "-DLLAMA_BUILD_SERVER=OFF",

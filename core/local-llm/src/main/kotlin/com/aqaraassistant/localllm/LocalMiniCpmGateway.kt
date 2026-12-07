@@ -127,15 +127,23 @@ class LocalMiniCpmGateway(
 
         val generatedCount = result.getOrDefault(0)
         val totalMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
-        val ttftMs = (firstTokenAt ?: System.currentTimeMillis()) - startedAt
+        val ttftMs = ((firstTokenAt ?: System.currentTimeMillis()) - startedAt).coerceAtLeast(0L)
+        val decodeMs = (totalMs - ttftMs).coerceAtLeast(1L)
         val tps = generatedCount * 1000f / totalMs.toFloat()
+        val decodeTps = if (generatedCount > 1) {
+            (generatedCount - 1) * 1000f / decodeMs.toFloat()
+        } else {
+            tps
+        }
         onStatsRecorded(
             LocalInferenceStats(
                 modelId = modelSpec.id,
-                ttftMs = ttftMs.coerceAtLeast(0L),
+                ttftMs = ttftMs,
                 totalMs = totalMs,
                 generatedTokens = generatedCount,
                 tokensPerSecond = tps,
+                decodeTokensPerSecond = decodeTps,
+                backendInfo = engine.activeBackendSummary,
             ),
         )
 

@@ -145,6 +145,7 @@ data class V3SettingsUiState(
     val modelRunMode: ModelRunMode = ModelRunMode.CLOUD,
     val hybridAllowCloudFallback: Boolean = false,
     val localModelUseMirror: Boolean = true,
+    val localModelUseGpu: Boolean = true,
     val localModelsSnapshot: LocalModelsSnapshot = LocalModelsSnapshot(),
 )
 
@@ -221,6 +222,7 @@ fun V3SettingsScreen(
     onSetModelRunMode: (ModelRunMode) -> Unit = {},
     onToggleHybridCloudFallback: (Boolean) -> Unit = {},
     onToggleLocalModelMirror: (Boolean) -> Unit = {},
+    onToggleLocalModelUseGpu: (Boolean) -> Unit = {},
     onDownloadLocalModel: (String) -> Unit = {},
     onCancelLocalModelDownload: (String) -> Unit = {},
     onLoadLocalModel: (String) -> Unit = {},
@@ -471,12 +473,24 @@ fun V3SettingsScreen(
                                 localSnap.statusBanner?.let { banner ->
                                     SettingText(banner, 12, 17, color = palette.secondaryText)
                                 }
+                                localSnap.activeBackendSummary?.let { backend ->
+                                    SettingText("运行后端：$backend", 12, 17, color = Color(0xFF22C55E))
+                                }
                                 localSnap.lastInferenceStats?.let { st ->
+                                    val backendSuffix = st.backendInfo.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
                                     SettingText(
-                                        "最近端侧推理：首字 ${st.ttftMs}ms · 总耗时 ${st.totalMs}ms · ${"%.1f".format(st.tokensPerSecond)} tok/s（${st.generatedTokens} tokens）",
+                                        "最近端侧推理：首字 ${st.ttftMs}ms · 生成 ${"%.1f".format(st.decodeTokensPerSecond)} tok/s · 总耗时 ${st.totalMs}ms（${st.generatedTokens} tok）$backendSuffix",
                                         12, 17, color = Color(0xFF38BDF8),
                                     )
                                 }
+                                SettingRow(
+                                    "硬件加速引擎",
+                                    if (uiState.localModelUseGpu) {
+                                        "Vulkan GPU 优先（自动兜底 CPU 大核 + KleidiAI）· 点击切纯 CPU"
+                                    } else {
+                                        "纯 CPU 极速（骁龙大核绑核 + KleidiAI）· 点击开 Vulkan GPU"
+                                    },
+                                ) { onToggleLocalModelUseGpu(!uiState.localModelUseGpu) }
                                 SettingRow(
                                     "下载通道",
                                     if (uiState.localModelUseMirror) "国内高速镜像（hf-mirror）· 点击切换官方源" else "HuggingFace 官方源 · 点击切换国内镜像",

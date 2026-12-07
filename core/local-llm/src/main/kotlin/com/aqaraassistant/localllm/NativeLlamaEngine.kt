@@ -2,9 +2,11 @@ package com.aqaraassistant.localllm
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -24,9 +26,11 @@ class NativeLlamaEngine : LocalInferenceEngine {
     @Volatile private var handle: Long = 0L
     @Volatile private var currentPath: String? = null
     @Volatile private var nativeLoadError: String? = null
+    @Volatile private var backendSummary: String = ""
 
     override val isLoaded: Boolean get() = handle != 0L
     override val loadedModelPath: String? get() = currentPath
+    override val activeBackendSummary: String get() = backendSummary
 
     private fun ensureNativeLibraryLoaded(): Boolean {
         if (libraryLoaded) return true
@@ -47,6 +51,13 @@ class NativeLlamaEngine : LocalInferenceEngine {
         modelPath: String,
         contextTokens: Int,
         threads: Int,
+    ): Result<Unit> = loadModel(modelPath, contextTokens, threads, useGpu = true)
+
+    override suspend fun loadModel(
+        modelPath: String,
+        contextTokens: Int,
+        threads: Int,
+        useGpu: Boolean,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         if (!ensureNativeLibraryLoaded()) {
             return@withContext Result.failure(IllegalStateException(nativeLoadError ?: "原生库不可用"))
@@ -56,15 +67,17 @@ class NativeLlamaEngine : LocalInferenceEngine {
                 nativeUnloadModel(handle)
                 handle = 0L
                 currentPath = null
+                backendSummary = ""
             }
             val optimalThreads = threads.coerceIn(1, Runtime.getRuntime().availableProcessors().coerceIn(2, 6))
-            val newHandle = nativeLoadModel(modelPath, contextTokens, optimalThreads)
+            val newHandle = nativeLoadModel(modelPath, contextTokens, optimalThreads, useGpu)
             if (newHandle == 0L) {
                 val err = nativeGetLastError().ifBlank { "模型加载失败" }
                 return@withLock Result.failure(IllegalStateException(err))
             }
             handle = newHandle
             currentPath = modelPath
+            backendSummary = nativeGetBackendInfo(newHandle)
             Result.success(Unit)
         }
     }
@@ -78,7 +91,38 @@ class NativeLlamaEngine : LocalInferenceEngine {
                     nativeUnloadModel(handle)
                     handle = 0L
                     currentPath = null
+                    backendSummary = ""
                 }
+            }
+        }
+    }
+
+    override suspend fun warmupPrefix(prompt: String): Result<Unit> = withContext(Dispatchers.Default) {
+        if (prompt.isBlank()) return@withContext Result.success(Unit)
+        val hSnapshot = handle
+        if (hSnapshot == 0L) {
+            return@withContext Result.failure(IllegalStateException("本地模型尚未加载"))
+        }
+        val parentContext = currentCoroutineContext()
+        mutex.withLock {
+            val activeHandle = handle
+            if (activeHandle == 0L) {
+                return@withLock Result.failure(IllegalStateException("本地模型已卸载"))
+            }
+            parentContext.ensureActive()
+            val rc = nativeGenerate(
+                handle = activeHandle,
+                prompt = prompt,
+                maxTokens = 0,
+                temperature = 0f,
+                topP = 1f,
+                callback = NativeTokenCallback { parentContext.isActiveSafely() },
+            )
+            when {
+                rc >= 0 -> Result.success(Unit)
+                rc == -2 -> Result.failure(LocalContextExceededException())
+                rc == -3 -> throw CancellationException("Local warmup cancelled")
+                else -> Result.failure(IllegalStateException(nativeGetLastError().ifBlank { "预热失败 ($rc)" }))
             }
         }
     }
@@ -107,37 +151,52 @@ class NativeLlamaEngine : LocalInferenceEngine {
             }
             parentContext.ensureActive()
             val pendingUtf8 = ByteArrayOutputStream()
-            val count = nativeGenerate(
-                handle = activeHandle,
-                prompt = prompt,
-                maxTokens = config.maxTokens,
-                temperature = config.temperature,
-                topP = config.topP,
-                callback = NativeTokenCallback { bytes ->
-                    if (!parentContext.isActiveSafely()) {
-                        return@NativeTokenCallback false
+            val count = coroutineScope {
+                val pieceChannel = Channel<String>(Channel.UNLIMITED)
+                val consumerJob = launch {
+                    for (piece in pieceChannel) {
+                        onTokenPiece(piece)
                     }
-                    pendingUtf8.write(bytes)
-                    val all = pendingUtf8.toByteArray()
-                    val completeLen = completeUtf8PrefixLength(all)
-                    if (completeLen > 0) {
-                        val piece = String(all, 0, completeLen, Charsets.UTF_8)
-                        pendingUtf8.reset()
-                        if (completeLen < all.size) {
-                            pendingUtf8.write(all, completeLen, all.size - completeLen)
-                        }
-                        runBlocking {
-                            onTokenPiece(piece)
-                        }
-                    }
-                    parentContext.isActiveSafely()
-                },
-            )
-            if (pendingUtf8.size() > 0) {
-                val tail = pendingUtf8.toString(Charsets.UTF_8.name())
-                if (tail.isNotEmpty() && parentContext.isActiveSafely()) {
-                    onTokenPiece(tail)
                 }
+                val rc = try {
+                    nativeGenerate(
+                        handle = activeHandle,
+                        prompt = prompt,
+                        maxTokens = config.maxTokens,
+                        temperature = config.temperature,
+                        topP = config.topP,
+                        callback = NativeTokenCallback { bytes ->
+                            if (!parentContext.isActiveSafely() || consumerJob.isCancelled) {
+                                return@NativeTokenCallback false
+                            }
+                            pendingUtf8.write(bytes)
+                            val all = pendingUtf8.toByteArray()
+                            val completeLen = completeUtf8PrefixLength(all)
+                            if (completeLen > 0) {
+                                val piece = String(all, 0, completeLen, Charsets.UTF_8)
+                                pendingUtf8.reset()
+                                if (completeLen < all.size) {
+                                    pendingUtf8.write(all, completeLen, all.size - completeLen)
+                                }
+                                if (pieceChannel.trySend(piece).isFailure) {
+                                    return@NativeTokenCallback false
+                                }
+                            }
+                            parentContext.isActiveSafely() && !consumerJob.isCancelled
+                        },
+                    ).also { generatedRc ->
+                        if (generatedRc >= 0 && pendingUtf8.size() > 0 && parentContext.isActiveSafely()) {
+                            val tail = pendingUtf8.toString(Charsets.UTF_8.name())
+                            if (tail.isNotEmpty()) {
+                                pieceChannel.trySend(tail)
+                            }
+                        }
+                    }
+                } finally {
+                    pieceChannel.close()
+                }
+                consumerJob.join()
+                rc
             }
             when {
                 count >= 0 -> Result.success(count)
@@ -155,7 +214,13 @@ class NativeLlamaEngine : LocalInferenceEngine {
         false
     }
 
-    private external fun nativeLoadModel(modelPath: String, nCtx: Int, nThreads: Int): Long
+    private external fun nativeLoadModel(
+        modelPath: String,
+        nCtx: Int,
+        nThreads: Int,
+        useGpu: Boolean,
+    ): Long
+    private external fun nativeGetBackendInfo(handle: Long): String
     private external fun nativeUnloadModel(handle: Long)
     private external fun nativeCancel(handle: Long)
     private external fun nativeGenerate(

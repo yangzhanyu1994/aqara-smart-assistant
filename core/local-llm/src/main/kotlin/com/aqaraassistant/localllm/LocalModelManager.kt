@@ -58,6 +58,7 @@ data class DeviceResourceSnapshot(
 data class LocalModelsSnapshot(
     val entries: List<LocalModelEntry> = emptyList(),
     val activeLoadedModelId: String? = null,
+    val activeBackendSummary: String? = null,
     val lastInferenceStats: LocalInferenceStats? = null,
     val resources: DeviceResourceSnapshot = DeviceResourceSnapshot(),
     val statusBanner: String? = null,
@@ -171,6 +172,7 @@ class LocalModelManager internal constructor(
             it.copy(
                 entries = entries,
                 activeLoadedModelId = if (engine.isLoaded) activeModelId else null,
+                activeBackendSummary = if (engine.isLoaded) engine.activeBackendSummary.takeIf { s -> s.isNotBlank() } else null,
                 resources = resources,
                 statusBanner = banner,
             )
@@ -287,7 +289,11 @@ class LocalModelManager internal constructor(
         }
     }
 
-    suspend fun loadModel(modelId: String, contextTokens: Int = 0): Result<LocalModelSpec> = withContext(Dispatchers.IO) {
+    suspend fun loadModel(
+        modelId: String,
+        contextTokens: Int = 0,
+        useGpu: Boolean = true,
+    ): Result<LocalModelSpec> = withContext(Dispatchers.IO) {
         val spec = findSpec(modelId) ?: return@withContext Result.failure(IllegalArgumentException("未知模型：$modelId"))
         val file = File(modelsDir, spec.fileName)
         if (!file.exists() || !verifyGgufMagic(file)) {
@@ -311,12 +317,13 @@ class LocalModelManager internal constructor(
         }
         loadingModelId = modelId
         refreshSnapshot("正在加载 ${spec.displayName}…")
-        val loaded = engine.loadModel(file.absolutePath, contextTokens = targetContext)
+        val loaded = engine.loadModel(file.absolutePath, contextTokens = targetContext, useGpu = useGpu)
         loadingModelId = null
         if (loaded.isSuccess) {
             activeModelId = modelId
             activeContextTokens = targetContext
-            refreshSnapshot("✓ 端侧模型已就绪：${spec.displayName}")
+            val backendLabel = engine.activeBackendSummary.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+            refreshSnapshot("✓ 端侧模型已就绪：${spec.displayName}$backendLabel")
             Result.success(spec)
         } else {
             val errMsg = loaded.exceptionOrNull()?.message ?: "模型加载失败"
@@ -325,6 +332,13 @@ class LocalModelManager internal constructor(
             refreshSnapshot("加载失败：$errMsg")
             Result.failure(loaded.exceptionOrNull() ?: IllegalStateException(errMsg))
         }
+    }
+
+    /** 后台预热系统提示词 Prefix KV Cache，显著缩短首轮对话 TTFT。 */
+    suspend fun warmupSystemPrompt(systemPrompt: String) {
+        if (!engine.isLoaded || systemPrompt.isBlank()) return
+        val prefix = "<|im_start|>system\n${systemPrompt.trim()}<|im_end|>\n"
+        runCatching { engine.warmupPrefix(prefix) }
     }
 
     suspend fun unloadModel() {
