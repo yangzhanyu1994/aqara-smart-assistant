@@ -384,6 +384,11 @@ class LocalModelManager internal constructor(
             onStatsRecorded = { stats ->
                 mutableSnapshot.update { it.copy(lastInferenceStats = stats) }
             },
+            onErrorRecorded = { reason ->
+                if (reason.isNotBlank()) {
+                    refreshSnapshot("端侧推理失败：$reason")
+                }
+            },
         )
     }
 
