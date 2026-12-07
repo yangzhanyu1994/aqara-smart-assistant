@@ -18,6 +18,7 @@ data class AppReadinessInput(
     val voiceTts: V3CredentialStatus,
     val activeTextModelStatus: V3CredentialStatus,
     val hasActiveTextModel: Boolean,
+    val isLocalModelActiveAndLoaded: Boolean = false,
 )
 
 data class AppReadinessResult(
@@ -58,9 +59,11 @@ object AppSessionReadiness {
     fun credentialUsable(status: V3CredentialStatus): Boolean = status in usableCredentials
 
     fun evaluateVoiceAssist(input: AppReadinessInput): AppReadinessResult {
+        val modelReady = input.isLocalModelActiveAndLoaded ||
+            (input.hasActiveTextModel && credentialUsable(input.activeTextModelStatus))
         val gaps = buildList {
             if (!input.microphoneGranted) add(ReadinessGap.MICROPHONE)
-            if (!input.hasActiveTextModel || !credentialUsable(input.activeTextModelStatus)) {
+            if (!modelReady) {
                 add(ReadinessGap.TEXT_MODEL)
             }
             if (!credentialUsable(input.voiceStt)) add(ReadinessGap.VOICE_STT)
@@ -72,9 +75,11 @@ object AppSessionReadiness {
     fun evaluateTextChat(
         activeTextModelStatus: V3CredentialStatus,
         hasActiveTextModel: Boolean,
+        isLocalModelActiveAndLoaded: Boolean = false,
     ): AppReadinessResult {
+        val modelReady = isLocalModelActiveAndLoaded || (hasActiveTextModel && credentialUsable(activeTextModelStatus))
         val gaps = buildList {
-            if (!hasActiveTextModel || !credentialUsable(activeTextModelStatus)) {
+            if (!modelReady) {
                 add(ReadinessGap.TEXT_MODEL)
             }
         }

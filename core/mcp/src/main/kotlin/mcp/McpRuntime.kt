@@ -14,8 +14,14 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
 
 private val serverName = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 private val toolName = Regex("[A-Za-z0-9._-]{1,128}")
@@ -63,8 +69,110 @@ fun interface McpAuthorization {
     fun permits(id: ToolId, arguments: JsonObject): Boolean
 }
 
-data class McpAuditEvent(val serverId: String, val operation: String, val outcome: String)
+data class McpAuditEvent(
+    val serverId: String,
+    val operation: String,
+    val outcome: String,
+    val toolName: String? = null,
+    val riskLevel: String? = null,
+)
 class McpDiscoveryException(val failureCode: String) : IllegalStateException("MCP discovery failed: $failureCode")
+
+/** 运行时 MCP 参数 Schema 校验器，校验必填项、基础类型、数值上下界、枚举及字符串/数组长度上限。 */
+object McpArgumentValidator {
+    private const val MAX_STRING_CHARS = 8_192
+    private const val MAX_ARRAY_ITEMS = 256
+    private const val MAX_SCHEMA_DEPTH = 12
+
+    fun validate(arguments: JsonObject, schemaJson: String): String? {
+        if (schemaJson.isBlank()) return null
+        val schema = runCatching { Json.parseToJsonElement(schemaJson) as? JsonObject }.getOrNull() ?: return null
+        return validateObject(arguments, schema, depth = 0, fieldPath = "arguments")
+    }
+
+    private fun validateObject(obj: JsonObject, schema: JsonObject, depth: Int, fieldPath: String): String? {
+        if (depth > MAX_SCHEMA_DEPTH) return "$fieldPath nested depth exceeds limit"
+        val required = (schema["required"] as? JsonArray).orEmpty()
+            .mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
+        for (reqKey in required) {
+            val value = obj[reqKey]
+            if (value == null || value == JsonNull) {
+                return "Missing required parameter: $reqKey"
+            }
+        }
+        val properties = schema["properties"] as? JsonObject ?: return null
+        for ((key, value) in obj) {
+            val propSchema = properties[key] as? JsonObject ?: continue
+            validateValue(value, propSchema, depth + 1, "$fieldPath.$key")?.let { return it }
+        }
+        return null
+    }
+
+    private fun validateValue(value: JsonElement, schema: JsonObject, depth: Int, fieldPath: String): String? {
+        if (depth > MAX_SCHEMA_DEPTH) return "$fieldPath nested depth exceeds limit"
+        if (value == JsonNull) return null
+        val declaredType = (schema["type"] as? JsonPrimitive)?.content?.lowercase()
+        when (declaredType) {
+            "string" -> {
+                val p = value as? JsonPrimitive
+                if (p == null || !p.isString) return "$fieldPath must be string"
+                if (p.content.length > MAX_STRING_CHARS) return "$fieldPath exceeds max length"
+            }
+            "integer" -> {
+                val p = value as? JsonPrimitive
+                val n = p?.takeIf { !it.isString }?.intOrNull ?: p?.takeIf { !it.isString }?.content?.toLongOrNull()
+                if (n == null) return "$fieldPath must be integer"
+                val num = n.toDouble()
+                checkNumberBounds(num, schema, fieldPath)?.let { return it }
+            }
+            "number" -> {
+                val p = value as? JsonPrimitive
+                val num = p?.takeIf { !it.isString }?.doubleOrNull
+                if (num == null || num.isNaN() || num.isInfinite()) return "$fieldPath must be number"
+                checkNumberBounds(num, schema, fieldPath)?.let { return it }
+            }
+            "boolean" -> {
+                val p = value as? JsonPrimitive
+                if (p == null || p.isString || p.booleanOrNull == null) return "$fieldPath must be boolean"
+            }
+            "array" -> {
+                val arr = value as? JsonArray ?: return "$fieldPath must be array"
+                if (arr.size > MAX_ARRAY_ITEMS) return "$fieldPath array too large"
+                val minItems = (schema["minItems"] as? JsonPrimitive)?.intOrNull
+                val maxItems = (schema["maxItems"] as? JsonPrimitive)?.intOrNull
+                if (minItems != null && arr.size < minItems) return "$fieldPath requires at least $minItems items"
+                if (maxItems != null && arr.size > maxItems) return "$fieldPath allows at most $maxItems items"
+                val itemSchema = schema["items"] as? JsonObject
+                if (itemSchema != null) {
+                    arr.forEachIndexed { idx, item ->
+                        validateValue(item, itemSchema, depth + 1, "$fieldPath[$idx]")?.let { return it }
+                    }
+                }
+            }
+            "object" -> {
+                val sub = value as? JsonObject ?: return "$fieldPath must be object"
+                validateObject(sub, schema, depth + 1, fieldPath)?.let { return it }
+            }
+        }
+        val enumValues = schema["enum"] as? JsonArray
+        if (enumValues != null && enumValues.isNotEmpty()) {
+            val valStr = (value as? JsonPrimitive)?.content
+            val allowed = enumValues.mapNotNull { (it as? JsonPrimitive)?.content }.toSet()
+            if (valStr == null || valStr !in allowed) {
+                return "$fieldPath must be one of ${allowed.joinToString(",")}"
+            }
+        }
+        return null
+    }
+
+    private fun checkNumberBounds(num: Double, schema: JsonObject, fieldPath: String): String? {
+        val min = (schema["minimum"] as? JsonPrimitive)?.doubleOrNull
+        val max = (schema["maximum"] as? JsonPrimitive)?.doubleOrNull
+        if (min != null && num < min) return "$fieldPath below minimum $min"
+        if (max != null && num > max) return "$fieldPath above maximum $max"
+        return null
+    }
+}
 
 /**
  * Session state and discovery cache are independent per service. A tool success is a protocol
@@ -161,7 +269,7 @@ class McpRuntime(
                 false
             }
             if (!permitted) {
-                record(entry, "call", "not_authorized")
+                record(entry, "call", "not_authorized", id.name)
                 return@withLock fail("not_authorized")
             }
 
@@ -170,10 +278,13 @@ class McpRuntime(
                 val result = withTimeoutOrNull(timeoutMillis) {
                     val session = session(entry)
                     val tools = entry.tools ?: listAll(entry, session).also { entry.tools = it }
-                    if (id.name !in tools) {
+                    val descriptor = tools[id.name]
+                    if (descriptor == null) {
                         fail("unknown_tool")
                     } else if (!entry.enabled) {
                         fail("unknown_server")
+                    } else if (McpArgumentValidator.validate(arguments, descriptor.inputSchemaJson) != null) {
+                        fail("invalid_arguments")
                     } else {
                         attempted = true
                         val reply = session.callTool(id.name, arguments)
@@ -183,24 +294,24 @@ class McpRuntime(
                 if (result == null) {
                     invalidate(entry)
                     val code = if (attempted) "outcome_unknown" else "timeout"
-                    record(entry, "call", code)
+                    record(entry, "call", code, id.name)
                     fail(code)
                 } else {
-                    record(entry, "call", if (result is ToolResult.Failure) result.code else "success")
+                    record(entry, "call", if (result is ToolResult.Failure) result.code else "success", id.name)
                     result
                 }
             } catch (_: CancellationException) {
                 invalidate(entry)
-                record(entry, "call", if (attempted) "cancelled_outcome_unknown" else "cancelled")
+                record(entry, "call", if (attempted) "cancelled_outcome_unknown" else "cancelled", id.name)
                 throw CancellationException("MCP tool call cancelled")
             } catch (_: InvalidDiscovery) {
                 invalidate(entry)
-                record(entry, "call", "invalid_discovery")
+                record(entry, "call", "invalid_discovery", id.name)
                 fail("invalid_discovery")
             } catch (_: Exception) {
                 invalidate(entry)
                 val code = if (attempted) "outcome_unknown" else "transport_failure"
-                record(entry, "call", code)
+                record(entry, "call", code, id.name)
                 fail(code)
             }
         }
@@ -247,9 +358,9 @@ class McpRuntime(
         }
     }
 
-    private fun record(entry: Entry, operation: String, outcome: String) {
+    private fun record(entry: Entry, operation: String, outcome: String, toolName: String? = null) {
         try {
-            audit(McpAuditEvent(entry.config.serverId, operation, outcome))
+            audit(McpAuditEvent(entry.config.serverId, operation, outcome, toolName = toolName))
         } catch (_: Exception) {
             // Telemetry failures must not change tool results.
         }

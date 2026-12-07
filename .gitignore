@@ -1,5 +1,6 @@
 .gradle/
 **/build/
+**/.cxx/
 local.properties
 .idea/
 *.iml
@@ -8,3 +9,4 @@ local.properties
 !app/debug.keystore
 .env
 .env.*
+core/local-llm/.llama-cpp/

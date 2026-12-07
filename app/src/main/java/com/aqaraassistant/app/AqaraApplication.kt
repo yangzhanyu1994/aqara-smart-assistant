@@ -23,6 +23,15 @@ class AqaraApplication : Application(), ViewModelStoreOwner {
     private val prefs by lazy { LocalPreferencesStore(this) }
     @Volatile var backgroundUpdateMessage: String? = null
     @Volatile var backgroundUpdateManifest: com.aqaraassistant.app.update.AppUpdateManifest? = null
+    @Volatile var lowMemoryTrimHandler: (() -> Unit)? = null
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_CRITICAL || level >= TRIM_MEMORY_COMPLETE) {
+            lowMemoryTrimHandler?.invoke()
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()

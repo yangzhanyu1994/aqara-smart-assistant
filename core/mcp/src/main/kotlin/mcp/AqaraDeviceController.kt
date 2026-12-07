@@ -49,6 +49,25 @@ data class AqaraDeviceStatus(
     val attributes: Map<String, String> = emptyMap(),
 )
 
+/** 设备写入后的状态回读核查结果枚举。 */
+enum class DeviceVerifyOutcome {
+    /** 独立只读回读确认物理状态已与目标一致。 */
+    VERIFIED,
+    /** 指令已获服务端接受，但设备暂未上报可核查属性，无法确认最终状态。 */
+    SUBMITTED_UNCONFIRMED,
+    /** 多次限时只读回读后，真实状态仍与期望不一致。 */
+    STATE_MISMATCH,
+    /** 写入调用失败或未被服务端确认。 */
+    FAILED,
+}
+
+/** 单次受控设备操作与回读核查结果。 */
+data class VerifiedDeviceActionResult(
+    val outcome: DeviceVerifyOutcome,
+    val actualStatus: AqaraDeviceStatus?,
+    val message: String,
+)
+
 /**
  * Universal Aqara MCP device controller supporting:
  * - Discovering ALL device types (Light, Wall Switch H1, Outlet, Motion/Door/Cube sensors, etc.)
@@ -88,7 +107,20 @@ class AqaraDeviceController(
         UniversalReply.parseStatus(result.contentJson, endpointId)
     }
 
-    suspend fun setPower(endpointId: String, desired: AqaraPower): AqaraDeviceStatus? = mutex.withLock {
+    suspend fun setPower(endpointId: String, desired: AqaraPower): AqaraDeviceStatus? {
+        val verified = setPowerVerified(endpointId, desired)
+        return when (verified.outcome) {
+            DeviceVerifyOutcome.VERIFIED -> verified.actualStatus
+            DeviceVerifyOutcome.SUBMITTED_UNCONFIRMED -> verified.actualStatus
+            DeviceVerifyOutcome.STATE_MISMATCH, DeviceVerifyOutcome.FAILED -> null
+        }
+    }
+
+    /**
+     * 安全开关控制：只发送一次写指令，随后在有限次数与时间预算内执行纯只读状态回读。
+     * 绝不对结果未知写操作无条件重试，绝不在状态不匹配时伪造成功。
+     */
+    suspend fun setPowerVerified(endpointId: String, desired: AqaraPower): VerifiedDeviceActionResult = mutex.withLock {
         val args = JsonObject(
             mapOf(
                 "device_ids" to JsonArray(listOf(JsonPrimitive(endpointId))),
@@ -97,39 +129,65 @@ class AqaraDeviceController(
             ),
         )
         val readArgs = JsonObject(mapOf("device_ids" to JsonArray(listOf(JsonPrimitive(endpointId)))))
-        val fallbackSummary = if (desired == AqaraPower.ON) "已开启" else "已关闭"
-        val readDelaysMs = longArrayOf(450L, 900L, 1_350L)
-        var lastParsed: AqaraDeviceStatus? = null
-        var acknowledged = false
-        for (attempt in readDelaysMs.indices) {
-            val write = runtime.invoke(controlTool, args.toString()) as? ToolResult.Success ?: return@withLock null
-            if (!UniversalReply.acknowledged(write.contentJson)) return@withLock null
-            acknowledged = true
-            kotlinx.coroutines.delay(readDelaysMs[attempt])
-            val read = runtime.invoke(inquiryStatusTool, readArgs.toString()) as? ToolResult.Success
-            val parsed = read?.let { UniversalReply.parseStatus(it.contentJson, endpointId) }
-            lastParsed = parsed
-            if (parsed != null && parsed.power == desired) {
-                return@withLock parsed
-            }
-            if (parsed == null || parsed.power == null) {
-                return@withLock (parsed ?: AqaraDeviceStatus(online = true, power = desired, summary = fallbackSummary))
-                    .copy(power = desired, summary = fallbackSummary)
-            }
-        }
-        if (acknowledged) {
-            val base = lastParsed ?: AqaraDeviceStatus(online = true, summary = fallbackSummary)
-            return@withLock base.copy(
-                power = desired,
-                brightnessPercent = if (desired == AqaraPower.OFF) null else base.brightnessPercent,
-                colorTempKelvin = if (desired == AqaraPower.OFF) null else base.colorTempKelvin,
-                summary = fallbackSummary,
+        val desiredLabel = if (desired == AqaraPower.ON) "已开启" else "已关闭"
+        val write = runtime.invoke(controlTool, args.toString()) as? ToolResult.Success
+            ?: return@withLock VerifiedDeviceActionResult(
+                outcome = DeviceVerifyOutcome.FAILED,
+                actualStatus = null,
+                message = "控制指令未送达或返回协议失败",
+            )
+        if (!UniversalReply.acknowledged(write.contentJson)) {
+            return@withLock VerifiedDeviceActionResult(
+                outcome = DeviceVerifyOutcome.FAILED,
+                actualStatus = null,
+                message = "设备控制请求被服务拒绝或返回业务错误",
             )
         }
-        null
+        val readDelaysMs = longArrayOf(450L, 900L, 1_350L)
+        var lastParsed: AqaraDeviceStatus? = null
+        for (delayMs in readDelaysMs) {
+            kotlinx.coroutines.delay(delayMs)
+            val read = runtime.invoke(inquiryStatusTool, readArgs.toString()) as? ToolResult.Success
+            val parsed = read?.let { UniversalReply.parseStatus(it.contentJson, endpointId) }
+            if (parsed != null) lastParsed = parsed
+            if (parsed != null && parsed.power == desired) {
+                return@withLock VerifiedDeviceActionResult(
+                    outcome = DeviceVerifyOutcome.VERIFIED,
+                    actualStatus = parsed,
+                    message = desiredLabel,
+                )
+            }
+            if (parsed != null && parsed.power == null) {
+                // 设备不支持回读 on_off 字段，诚实标记为已提交待确认
+                return@withLock VerifiedDeviceActionResult(
+                    outcome = DeviceVerifyOutcome.SUBMITTED_UNCONFIRMED,
+                    actualStatus = parsed,
+                    message = "指令已提交，但该设备未上报开关状态，暂无法回读确认",
+                )
+            }
+        }
+        if (lastParsed == null) {
+            return@withLock VerifiedDeviceActionResult(
+                outcome = DeviceVerifyOutcome.SUBMITTED_UNCONFIRMED,
+                actualStatus = null,
+                message = "指令已提交，但状态回读查询无响应，暂无法确认设备是否$desiredLabel",
+            )
+        }
+        return@withLock VerifiedDeviceActionResult(
+            outcome = DeviceVerifyOutcome.STATE_MISMATCH,
+            actualStatus = lastParsed,
+            message = "已发送指令但回读显示设备状态仍为「${lastParsed.summary}」，未确认$desiredLabel",
+        )
     }
 
-    suspend fun setBrightness(endpointId: String, percent: Int): Boolean = mutex.withLock {
+    suspend fun setBrightness(endpointId: String, percent: Int): Boolean =
+        setBrightnessVerified(endpointId, percent).outcome in setOf(
+            DeviceVerifyOutcome.VERIFIED,
+            DeviceVerifyOutcome.SUBMITTED_UNCONFIRMED,
+        )
+
+    /** 单次调节亮度并执行有限只读回读核实。 */
+    suspend fun setBrightnessVerified(endpointId: String, percent: Int): VerifiedDeviceActionResult = mutex.withLock {
         val clamped = percent.coerceIn(1, 100)
         val args = JsonObject(
             mapOf(
@@ -139,11 +197,49 @@ class AqaraDeviceController(
                 "value" to JsonPrimitive(clamped.toString()),
             ),
         )
-        val write = runtime.invoke(controlTool, args.toString()) as? ToolResult.Success ?: return@withLock false
-        UniversalReply.acknowledged(write.contentJson)
+        val write = runtime.invoke(controlTool, args.toString()) as? ToolResult.Success
+            ?: return@withLock VerifiedDeviceActionResult(DeviceVerifyOutcome.FAILED, null, "亮度调节未送达")
+        if (!UniversalReply.acknowledged(write.contentJson)) {
+            return@withLock VerifiedDeviceActionResult(DeviceVerifyOutcome.FAILED, null, "亮度调节被拒绝")
+        }
+        val readArgs = JsonObject(mapOf("device_ids" to JsonArray(listOf(JsonPrimitive(endpointId)))))
+        var lastParsed: AqaraDeviceStatus? = null
+        for (delayMs in longArrayOf(400L, 800L)) {
+            kotlinx.coroutines.delay(delayMs)
+            val read = runtime.invoke(inquiryStatusTool, readArgs.toString()) as? ToolResult.Success
+            val parsed = read?.let { UniversalReply.parseStatus(it.contentJson, endpointId) }
+            if (parsed != null) lastParsed = parsed
+            val actualBrightness = parsed?.brightnessPercent
+            if (actualBrightness != null && kotlin.math.abs(actualBrightness - clamped) <= 2) {
+                return@withLock VerifiedDeviceActionResult(DeviceVerifyOutcome.VERIFIED, parsed, "亮度已调至 ${actualBrightness}%")
+            }
+            if (parsed != null && actualBrightness == null) {
+                return@withLock VerifiedDeviceActionResult(
+                    DeviceVerifyOutcome.SUBMITTED_UNCONFIRMED,
+                    parsed,
+                    "亮度调节指令已提交（目标是 ${clamped}%），但设备未返回亮度回读值",
+                )
+            }
+        }
+        return@withLock if (lastParsed == null) {
+            VerifiedDeviceActionResult(DeviceVerifyOutcome.SUBMITTED_UNCONFIRMED, null, "亮度调节已提交，暂无法回读确认")
+        } else {
+            VerifiedDeviceActionResult(
+                DeviceVerifyOutcome.STATE_MISMATCH,
+                lastParsed,
+                "亮度已下发 ${clamped}%，但回读仍为 ${lastParsed.brightnessPercent}%",
+            )
+        }
     }
 
-    suspend fun setColorTemperature(endpointId: String, kelvin: Int): Boolean = mutex.withLock {
+    suspend fun setColorTemperature(endpointId: String, kelvin: Int): Boolean =
+        setColorTemperatureVerified(endpointId, kelvin).outcome in setOf(
+            DeviceVerifyOutcome.VERIFIED,
+            DeviceVerifyOutcome.SUBMITTED_UNCONFIRMED,
+        )
+
+    /** 单次调节色温并执行有限只读回读核实。 */
+    suspend fun setColorTemperatureVerified(endpointId: String, kelvin: Int): VerifiedDeviceActionResult = mutex.withLock {
         val clamped = kelvin.coerceIn(2700, 6500)
         val args = JsonObject(
             mapOf(
@@ -153,8 +249,39 @@ class AqaraDeviceController(
                 "value" to JsonPrimitive(clamped.toString()),
             ),
         )
-        val write = runtime.invoke(controlTool, args.toString()) as? ToolResult.Success ?: return@withLock false
-        UniversalReply.acknowledged(write.contentJson)
+        val write = runtime.invoke(controlTool, args.toString()) as? ToolResult.Success
+            ?: return@withLock VerifiedDeviceActionResult(DeviceVerifyOutcome.FAILED, null, "色温调节未送达")
+        if (!UniversalReply.acknowledged(write.contentJson)) {
+            return@withLock VerifiedDeviceActionResult(DeviceVerifyOutcome.FAILED, null, "色温调节被拒绝")
+        }
+        val readArgs = JsonObject(mapOf("device_ids" to JsonArray(listOf(JsonPrimitive(endpointId)))))
+        var lastParsed: AqaraDeviceStatus? = null
+        for (delayMs in longArrayOf(400L, 800L)) {
+            kotlinx.coroutines.delay(delayMs)
+            val read = runtime.invoke(inquiryStatusTool, readArgs.toString()) as? ToolResult.Success
+            val parsed = read?.let { UniversalReply.parseStatus(it.contentJson, endpointId) }
+            if (parsed != null) lastParsed = parsed
+            val actualKelvin = parsed?.colorTempKelvin
+            if (actualKelvin != null && kotlin.math.abs(actualKelvin - clamped) <= 150) {
+                return@withLock VerifiedDeviceActionResult(DeviceVerifyOutcome.VERIFIED, parsed, "色温已调至 ${actualKelvin}K")
+            }
+            if (parsed != null && actualKelvin == null) {
+                return@withLock VerifiedDeviceActionResult(
+                    DeviceVerifyOutcome.SUBMITTED_UNCONFIRMED,
+                    parsed,
+                    "色温调节指令已提交（目标是 ${clamped}K），但设备未返回色温回读值",
+                )
+            }
+        }
+        return@withLock if (lastParsed == null) {
+            VerifiedDeviceActionResult(DeviceVerifyOutcome.SUBMITTED_UNCONFIRMED, null, "色温调节已提交，暂无法回读确认")
+        } else {
+            VerifiedDeviceActionResult(
+                DeviceVerifyOutcome.STATE_MISMATCH,
+                lastParsed,
+                "色温已下发 ${clamped}K，但回读仍为 ${lastParsed.colorTempKelvin}K",
+            )
+        }
     }
 
     suspend fun setColor(endpointId: String, colorValue: String, fallbackName: String? = null): Boolean = mutex.withLock {

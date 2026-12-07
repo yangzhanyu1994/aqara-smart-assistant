@@ -1,0 +1,2 @@
+-keep class com.aqaraassistant.localllm.NativeLlamaEngine { *; }
+-keep interface com.aqaraassistant.localllm.NativeTokenCallback { *; }

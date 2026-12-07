@@ -4,10 +4,10 @@
 
 ## 项目范围
 
-- 通过 API 接入多种大模型，理解智能家居控制意图。
-- 通过 MCP 接入智能家居设备与控制能力。
-- 支持实时语音识别，将语音转为文字。
-- 支持豆包流式语音合成与播报。
+- 端云双引擎架构：支持 **MiniCPM 端侧本地推理**（`llama.cpp` + 按需加载 `.gguf`）与多云端模型 API，支持端侧、云端、智能混合三种运行模式。
+- 通过统一智能体编排与安全策略（默认拒绝未知工具、高风险操作二次确认、状态回读防虚报）安全驱动智能家居设备。
+- 通过 Aqara MCP 与第三方 MCP 接入智能家居及外部工具能力，复用安全声明式 Agent Skills。
+- 支持实时语音识别、豆包流式语音合成播报与 Mika 风格系统级悬浮助手。
 
 ## 视觉基准
 
@@ -15,8 +15,12 @@
 
 ## 当前状态
 
-Android 优先的智能家居 AI Host v1.0.10。Kotlin + Jetpack Compose，minSdk 33。
+Android 优先的智能家居 AI Host v1.1.0（MiniCPM S2）。Kotlin + Jetpack Compose，minSdk 33，targetSdk 35，versionCode 13。
 
+- [v1.1.0 发行说明](RELEASE_NOTES_v1.1.0.md)
+- [MiniCPM S2 阶段一预研报告](docs/MINICPM_S2_PRE_RESEARCH.md)
+- [MiniCPM S2 部署与真机运行手册](docs/MINICPM_S2_DEPLOYMENT_AND_RUNBOOK.md)
+- [MiniCPM S2 架构安全与评测报告](docs/MINICPM_S2_EVAL_AND_SUBMISSION.md)
 - [架构](docs/ARCHITECTURE.md)
 - [构建](docs/BUILD.md)
 - [v1.0.6 发行说明](RELEASE_NOTES_v1.0.6.md)
@@ -24,6 +28,16 @@ Android 优先的智能家居 AI Host v1.0.10。Kotlin + Jetpack Compose，minSd
 - [v1.0.4 发行说明](RELEASE_NOTES_v1.0.4.md)
 - [v1.0.3 发行说明](RELEASE_NOTES_v1.0.3.md)
 - [v1.0.2 发行说明](RELEASE_NOTES_v1.0.2.md)
+
+## 必读（v1.1.0 MiniCPM S2 验证记录）
+
+| 项 | 内容 |
+| --- | --- |
+| 日期（UTC+8） | 2026-12-07 |
+| 分支与版本 | `feature/minicpm-s2`（基于 `origin/main` `7e09b122`），`v1.1.0` / `versionCode = 13` |
+| 测试与构建结果 | 本机通过：`scripts/check-android-manifest-permissions.py`（20/20）；`:core:host:test`、`:core:mcp:test`、`:core:llm:test`、`:core:agent:test`、`:core:local-llm:testDebugUnitTest`、`:core:voice:test`、`:core:skills:test`、`:app:testDebugUnitTest`（含 Paparazzi 与 `MiniCpmS2Benchmark30Test` 30/30 通过）、`:app:lintRelease`、`:app:assembleDebug`（`88,847,435` B，v2 签名通过）、`:app:assembleRelease`（`70,614,443` B） |
+| 原生库检查 | `arm64-v8a/libminicpm_llama.so`（`5,161,760` B）与 `x86_64/libminicpm_llama.so`（`5,774,024` B）内置，`llvm-nm -D` 验证 5 个 JNI 符号导出；APK 内无 `.gguf` 权重文件 |
+| 真机 | **真机未验证**（`adb devices -l` 为空，三星 W25 尚未连接到本机） |
 
 ## 必读（仓库公开与发版守卫调整）
 

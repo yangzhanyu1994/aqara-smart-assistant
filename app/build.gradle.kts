@@ -30,8 +30,8 @@ android {
         applicationId = "com.aqaraassistant.app"
         minSdk = 33
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.0.10"
+        versionCode = 13
+        versionName = "1.1.0"
     }
     signingConfigs {
         getByName("debug") {
@@ -74,6 +74,8 @@ dependencies {
     implementation(project(":core:mcp"))
     implementation(project(":designsystem"))
     implementation(project(":core:llm"))
+    implementation(project(":core:agent"))
+    implementation(project(":core:local-llm"))
     implementation(project(":core:voice"))
     implementation(project(":core:skills"))
     testImplementation(kotlin("test-junit"))

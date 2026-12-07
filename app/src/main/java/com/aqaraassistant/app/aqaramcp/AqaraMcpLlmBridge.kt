@@ -29,7 +29,8 @@ object AqaraMcpToolNaming {
 }
 
 object LlmToolAggregate {
-    const val MAX_TOTAL_LLM_TOOLS: Int = 56
+    // 对齐 OpenAiCompatibleGateway.MAX_TOOLS = 32，避免工具超限引发 INVALID_REQUEST
+    const val MAX_TOTAL_LLM_TOOLS: Int = 32
 
     fun truncateForModel(
         localTools: List<LlmToolDefinition>,
@@ -83,11 +84,12 @@ object AqaraMcpLlmBridge {
     ): List<LlmToolDefinition> {
         val defs = mutableListOf<LlmToolDefinition>()
         for (tool in discovered) {
+            val risk = AqaraMcpLlmAuthorization.classifyToolName(tool.name)
+            if (risk == McpToolRiskLevel.UNKNOWN_DENIED) continue
             val llmName = uniqueLlmName(tool.name)
-            val description = buildString {
-                append("Aqara 官方 MCP：")
-                append(tool.description.ifBlank { tool.name }.take(400))
-            }
+            val safeDesc = LlmToolSchemaSanitizer.sanitizeToolDescription(tool.description.ifBlank { tool.name }, 360)
+            val riskHint = if (risk == McpToolRiskLevel.HIGH_RISK) "【高风险需确认】" else ""
+            val description = "Aqara 官方 MCP${riskHint}：$safeDesc"
             val schema = LlmToolSchemaSanitizer.sanitize(protocol, tool.inputSchema)
             defs += LlmToolDefinition(name = llmName, description = description, inputSchema = schema)
         }
