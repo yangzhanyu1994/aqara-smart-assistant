@@ -67,10 +67,13 @@ object ToolSelector {
 
         if (queryOrCheckKeywords.any { lower.contains(it) }) {
             addIfPresent("list_home_devices")
-            addIfPresent("aqara__device_status_inquiry")
             addIfPresent("control_light")
-            addIfPresent("aqara__device_status_control")
-            addIfPresent("aqara__fuzzy_device_batch_control")
+            addIfPresent("aqara__device_status_inquiry")
+            addIfPresent("run_scene")
+            if ("control_light" !in picked) {
+                addIfPresent("aqara__device_status_control")
+                addIfPresent("aqara__fuzzy_device_batch_control")
+            }
         }
 
         if (sceneKeywords.any { lower.contains(it) }) {
@@ -122,6 +125,7 @@ object ToolSelector {
         }
 
         for (core in coreControlTools) {
+            if (core == "aqara__device_status_control" && "control_light" in picked) continue
             addIfPresent(core)
         }
         return picked.values.toList()

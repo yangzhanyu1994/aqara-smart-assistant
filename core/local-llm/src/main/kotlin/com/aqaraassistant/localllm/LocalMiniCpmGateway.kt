@@ -72,10 +72,16 @@ class LocalMiniCpmGateway(
         request: LlmRequest,
         useThinkingTemplate: Boolean,
     ): PassOutcome {
+        val toolSyntax = if (modelSpec.family.equals("MiniCPM-V", ignoreCase = true)) {
+            LocalToolSyntax.QWEN_XML_TOOL_CALL
+        } else {
+            LocalToolSyntax.MINICPM5_XML
+        }
         val prompt = MiniCpmPromptFormatter.format(
             request = request,
             enableThinking = false,
             useThinkingTemplate = useThinkingTemplate,
+            toolSyntax = toolSyntax,
         )
         val filter = MiniCpmStreamFilter()
         val startedAt = System.currentTimeMillis()

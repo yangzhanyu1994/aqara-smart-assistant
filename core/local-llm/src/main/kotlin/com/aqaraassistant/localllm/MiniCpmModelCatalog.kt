@@ -71,12 +71,12 @@ object MiniCpmModelCatalog {
             minRamMb = 3072,
             minStorageMb = 1200,
             license = "Apache-2.0",
-            supportsTools = false,
+            supportsTools = true,
             supportsVision = true,
             downloadUrl = "https://huggingface.co/openbmb/MiniCPM-V-4.7-1B-gguf/resolve/main/MiniCPM-V-4_7-1B-Q4_K_M.gguf",
             mirrorUrl = "https://hf-mirror.com/openbmb/MiniCPM-V-4.7-1B-gguf/resolve/main/MiniCPM-V-4_7-1B-Q4_K_M.gguf",
             recommended = false,
-            description = "轻量化多模态候选（文本基座已可预览，后续配合 mmproj 支持视觉感知）。",
+            description = "轻量化高速模型（支持原生工具调用与对话，后续配合 mmproj 支持视觉感知）。",
         ),
     )
 

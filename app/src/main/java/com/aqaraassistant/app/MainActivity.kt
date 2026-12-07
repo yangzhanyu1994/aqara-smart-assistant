@@ -1157,6 +1157,11 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private fun removeBlankBubble(id: Long) {
+        if (id <= 0L) return
+        chatMutable.update { list -> list.filterNot { it.id == id && it.text.isBlank() } }
+    }
+
     fun clearChat() {
         assistantTurn?.cancel()
         assistantTurn = null
@@ -1182,7 +1187,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             }
         val scenes = (syncedScenes.map { it.name } + aiScenesMutable.value.map { it.name }).distinct().take(12)
         return buildString {
-            append("你是家居AI助手，请简短中文回复。仅可依据工具真实结果回答，未执行成功严禁谎称完成。")
+            append("你是家居AI助手，请用简短纯文本中文回复（勿用**星号）。仅可依据工具真实结果回答，严禁未调用工具或工具失败时谎称已控制成功。")
+            append("\n开关/调亮度/调色温请直接调用 control_light（可同时传 action 和 brightness）；查询全屋灯具与设备状态请调用 list_home_devices。")
             if (devicesCompact.isNotBlank()) append("\n设备:$devicesCompact")
             if (scenes.isNotEmpty()) append("\n场景:${scenes.joinToString(",")}")
         }
@@ -1349,14 +1355,28 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         return listOf(
             LlmToolDefinition(
                 name = "control_light",
-                description = "控制家中灯具、灯带或开关（如客厅灯带、墙壁开关H1）的开关、亮度(1-100)、色温(2700-6500K)或颜色(RGB/英文色名)",
+                description = "按中文设备名控制灯具或开关，可一次同时设action(on/off)、brightness(1-100)、color_temperature(2700-6500)",
                 inputSchema = buildJsonObject {
                     put("type", "object")
                     putJsonObject("properties") {
                         putJsonObject("device_name") { put("type", "string"); put("description", "设备或灯具卡片名称，例如：客厅灯带、客厅主灯、墙壁开关H1") }
-                        putJsonObject("action") { put("type", "string"); put("description", "开关动作：on 或 off，可选") }
-                        putJsonObject("brightness") { put("type", "integer"); put("description", "亮度百分比 1 到 100，可选") }
-                        putJsonObject("color_temperature") { put("type", "integer"); put("description", "色温 2700 到 6500，可选") }
+                        putJsonObject("action") {
+                            put("type", "string")
+                            put("enum", buildJsonArray { add(JsonPrimitive("on")); add(JsonPrimitive("off")) })
+                            put("description", "开关动作：on 或 off，可选")
+                        }
+                        putJsonObject("brightness") {
+                            put("type", "integer")
+                            put("minimum", 1)
+                            put("maximum", 100)
+                            put("description", "亮度百分比 1 到 100，可选")
+                        }
+                        putJsonObject("color_temperature") {
+                            put("type", "integer")
+                            put("minimum", 2700)
+                            put("maximum", 6500)
+                            put("description", "色温 2700 到 6500，可选")
+                        }
                         putJsonObject("color") { put("type", "string"); put("description", "灯带或彩灯颜色，英文色名如 red/blue/purple 或 #RRGGBB，可选") }
                     }
                     put("required", buildJsonArray { add(JsonPrimitive("device_name")) })
@@ -1463,7 +1483,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private suspend fun executeSmartHomeTool(proposal: LlmToolProposal): String {
         val args = proposal.arguments
         return when (proposal.name) {
-            "list_home_devices" -> buildHomeContextPrompt()
+            "list_home_devices" -> {
+                appendChat(V3ChatRole.Tool, "🏠 已查询家中全部设备实时状态")
+                buildCompactLocalHomeContextPrompt()
+            }
             "get_current_location" -> formatCurrentLocationForLlm(force = true)
             LlmCurrentTime.TOOL_NAME -> LlmCurrentTime.executeTool()
             CalendarLlmTools.LIST_CALENDARS_TOOL -> withContext(Dispatchers.IO) {
@@ -1830,6 +1853,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 approvedConfirmationId = approvedConfirmationId,
                 onRoundStarting = { round, _ ->
                     currentRound = round
+                    removeBlankBubble(currentBubbleId)
                     if (isLocal && round == 1) {
                         mutable.update {
                             it.copy(
@@ -1848,6 +1872,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     mutable.update { it.copy(assistantText = fullText) }
                 },
                 onToolExecuting = { toolName ->
+                    if (!forVoice) {
+                        removeBlankBubble(currentBubbleId)
+                        currentBubbleId = -1L
+                    }
                     activeToolStatusMutable.value = "[$modelLabel] 正在执行 $toolName…"
                 },
             )
@@ -3318,7 +3346,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 arguments = proposal.arguments,
                 highRiskApproved = highRiskApproved,
             )
-            appendChat(V3ChatRole.Tool, "🏠 Aqara MCP · $remote：${result.take(96)}")
+            appendChat(V3ChatRole.Tool, formatAqaraToolBubble(remote, result))
             if (remote.contains("control", true) || remote.contains("scene_run", true)) {
                 homeNeedsStatusRefresh = true
                 // 对于直接通过 MCP 工具写入的设备，补充只读回读核实
@@ -3338,11 +3366,35 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 binding.remoteToolName,
                 proposal.arguments,
             )
-            val tag = "${binding.profile.displayName}：${result.take(96)}"
-            appendChat(V3ChatRole.Tool, "🔍 $tag")
+            appendChat(V3ChatRole.Tool, formatCustomToolBubble(binding.profile.displayName, result))
             return result
         }
         return executeSmartHomeTool(proposal)
+    }
+
+    private fun formatAqaraToolBubble(remoteToolName: String, rawResult: String): String {
+        val actionLabel = when (remoteToolName) {
+            "device_status_inquiry" -> "已查询 Aqara 设备实时状态"
+            "device_base_inquiry" -> "已获取 Aqara 设备目录"
+            "device_status_control", "fuzzy_device_batch_control" -> "已下发 Aqara 设备控制指令"
+            "scene_run" -> "已执行 Aqara 场景"
+            "automation_base_inquiry" -> "已查询自动化规则"
+            "device_log_inquiry" -> "已查询设备日志"
+            else -> "Aqara MCP · $remoteToolName"
+        }
+        return if (LlmDeviceControlPolicy.toolResultLooksLikeFailure(rawResult)) {
+            "⚠ $actionLabel 未确认成功"
+        } else {
+            "🏠 $actionLabel"
+        }
+    }
+
+    private fun formatCustomToolBubble(displayName: String, rawResult: String): String {
+        val cleaned = rawResult
+            .replace(Regex("</?untrusted_tool_data[^>]*>"), "")
+            .trim()
+            .take(64)
+        return "🔍 $displayName：$cleaned"
     }
 
     /** 通过只读 device_status_inquiry 核实 aqara__device_status_control 写入后的真实物理状态。 */

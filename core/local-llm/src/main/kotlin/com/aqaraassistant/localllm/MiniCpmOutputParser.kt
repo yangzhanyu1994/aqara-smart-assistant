@@ -28,6 +28,8 @@ object MiniCpmOutputParser {
     private val thinkBlockRegex = Regex("""<think>[\s\S]*?</think>""")
     private val functionRegex = Regex("""<function\s+name\s*=\s*["']([^"']+)["']\s*>([\s\S]*?)</function>""")
     private val paramRegex = Regex("""<param\s+name\s*=\s*["']([^"']+)["']\s*>([\s\S]*?)</param>""")
+    private val qwenFunctionRegex = Regex("""<function\s*=\s*([A-Za-z0-9_.-]+)\s*>([\s\S]*?)</function>""")
+    private val qwenParamRegex = Regex("""<parameter\s*=\s*([A-Za-z0-9_.-]+)\s*>([\s\S]*?)</parameter>""")
     private val toolCallJsonRegex = Regex("""<tool_call>\s*(\{[\s\S]*?\})\s*</tool_call>""")
 
     fun parse(
@@ -71,6 +73,29 @@ object MiniCpmOutputParser {
         }
         text = functionRegex.replace(text, "").trim()
 
+        // 1.5) Qwen3.5 / MiniCPM-V-4.7 原生 XML：<tool_call><function=name><parameter=k>v</parameter></function></tool_call>
+        for (match in qwenFunctionRegex.findAll(text)) {
+            val fnName = match.groupValues[1].trim()
+            if (fnName.isEmpty()) continue
+            val body = match.groupValues[2]
+            val propSchemas = (toolMap[fnName]?.inputSchema?.get("properties") as? JsonObject).orEmpty()
+            val args = buildJsonObject {
+                for (pm in qwenParamRegex.findAll(body)) {
+                    val pName = pm.groupValues[1].trim()
+                    if (pName.isEmpty()) continue
+                    val pRaw = unwrapCdata(pm.groupValues[2])
+                    val pSchema = propSchemas[pName] as? JsonObject
+                    put(pName, coerceJsonValue(pRaw, pSchema))
+                }
+            }
+            proposals += LlmToolProposal(
+                callId = "local_${callSeq.getAndIncrement()}",
+                name = fnName,
+                arguments = args,
+            )
+        }
+        text = qwenFunctionRegex.replace(text, "").trim()
+
         // 2) 回退兼容：<tool_call>{"name":..., "arguments":...}</tool_call>
         if (proposals.isEmpty()) {
             for (match in toolCallJsonRegex.findAll(text)) {
@@ -93,6 +118,7 @@ object MiniCpmOutputParser {
             }
             text = toolCallJsonRegex.replace(text, "").trim()
         }
+        text = text.replace("<tool_call>", "").replace("</tool_call>", "").trim()
 
         return ParsedMiniCpmOutput(visibleText = text, proposals = proposals)
     }

@@ -78,6 +78,47 @@ class SmartHomeAgentOrchestratorTest {
     }
 
     @Test
+    fun blocksFabricatedSuccessClaimWhenZeroToolsCalledButAllowsQuestions() = runBlocking {
+        // 1) 显式要求开灯调亮度，但模型未调用任何工具却口头宣称“已打开” -> 必须被拦截降级
+        val lyingGateway = object : LlmGateway {
+            override fun stream(request: LlmRequest): Flow<LlmEvent> = flow {
+                emit(LlmEvent.TextDelta("客厅主灯已打开，亮度调节至50%。"))
+                emit(LlmEvent.Finished(LlmFinishReason.STOP))
+            }
+        }
+        val orchestrator = SmartHomeAgentOrchestrator(
+            gateway = lyingGateway,
+            executor = AgentToolExecutor { _, _ -> ToolExecutionOutcome.Failed("should not run") },
+            config = AgentConfig(isLocalModel = true),
+        )
+        val blocked = orchestrator.run(
+            modelName = "minicpm-v-4.7-1b",
+            messages = listOf(LlmMessage.User("帮我打开客厅主灯，亮度调节到50%")),
+            selectedTools = emptyList(),
+        )
+        assertEquals(AgentExecutionStatus.FAILED, blocked.status)
+        assertTrue(blocked.reply.contains("未调用任何设备控制工具"))
+
+        // 2) 纯提问“哪些灯是开着的”或“你能帮我控制设备吗”不应被误拦截
+        val questionGateway = object : LlmGateway {
+            override fun stream(request: LlmRequest): Flow<LlmEvent> = flow {
+                emit(LlmEvent.TextDelta("客厅主灯当前是关闭状态。"))
+                emit(LlmEvent.Finished(LlmFinishReason.STOP))
+            }
+        }
+        val questionResult = SmartHomeAgentOrchestrator(
+            gateway = questionGateway,
+            executor = AgentToolExecutor { _, _ -> ToolExecutionOutcome.Failed("unused") },
+            config = AgentConfig(isLocalModel = true),
+        ).run(
+            modelName = "minicpm-v-4.7-1b",
+            messages = listOf(LlmMessage.User("看下家里哪些灯是开着的")),
+            selectedTools = sampleTools(),
+        )
+        assertEquals(AgentExecutionStatus.SUCCESS, questionResult.status)
+    }
+
+    @Test
     fun executesBedtimeCheckMultiStepLoopAndReportsVerifiedSuccess() = runBlocking {
         var turn = 0
         val gateway = object : LlmGateway {
