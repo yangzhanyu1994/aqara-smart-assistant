@@ -26,6 +26,7 @@ class LocalMiniCpmGateway(
     private val generationConfig: LocalGenerationConfig = LocalGenerationConfig(),
     private val contextTokens: Int = 4096,
     private val onStatsRecorded: (LocalInferenceStats) -> Unit = {},
+    private val onErrorRecorded: (String) -> Unit = {},
 ) : LlmGateway {
 
     override val capabilities: LlmCapabilities = LlmCapabilities(
@@ -115,6 +116,7 @@ class LocalMiniCpmGateway(
             if (err is LocalContextExceededException) {
                 throw LlmException(LlmFailure.CONTEXT_EXCEEDED)
             }
+            onErrorRecorded(err.message?.take(120).orEmpty())
             throw LlmException(LlmFailure.LOCAL_INFERENCE_FAILED)
         }
 

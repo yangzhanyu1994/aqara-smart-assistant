@@ -181,6 +181,34 @@ class LocalMiniCpmGatewayTest {
         assertEquals("你好，已就绪。", text)
     }
 
+    @Test
+    fun reportsUnderlyingFailureReasonBeforeThrowingLocalInferenceFailed() = runBlocking {
+        var recordedReason: String? = null
+        val failingEngine = object : LocalInferenceEngine {
+            override val isLoaded: Boolean = true
+            override val loadedModelPath: String = "/tmp/fake.gguf"
+            override suspend fun loadModel(modelPath: String, contextTokens: Int, threads: Int) = Result.success(Unit)
+            override suspend fun unloadModel() = Unit
+            override fun cancelGeneration() = Unit
+            override suspend fun generate(
+                prompt: String,
+                config: LocalGenerationConfig,
+                onTokenPiece: suspend (String) -> Unit,
+            ): Result<Int> = Result.failure(IllegalStateException("llama_decode failed during prompt prefill"))
+        }
+
+        val gw = LocalMiniCpmGateway(
+            modelSpec = sampleSpec,
+            engine = failingEngine,
+            onErrorRecorded = { recordedReason = it },
+        )
+        val ex = assertFailsWith<LlmException> {
+            gw.stream(LlmRequest("minicpm5-2b", listOf(LlmMessage.User("你好")))).toList()
+        }
+        assertEquals(LlmFailure.LOCAL_INFERENCE_FAILED, ex.failure)
+        assertEquals("llama_decode failed during prompt prefill", recordedReason)
+    }
+
     private class FakeLocalEngine(
         private var loaded: Boolean,
         private val pieces: List<String> = listOf("ok"),

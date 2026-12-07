@@ -23,8 +23,7 @@ namespace {
 struct MiniCpmSession {
     llama_model * model = nullptr;
     llama_context * ctx = nullptr;
-    ggml_threadpool * decode_pool = nullptr;
-    ggml_threadpool * batch_pool = nullptr;
+    ggml_threadpool * threadpool = nullptr;
     int32_t n_ctx = 2048;
     int32_t n_batch = 512;
     std::string backend_info;
@@ -76,14 +75,10 @@ void destroy_session(MiniCpmSession * s) {
         llama_free(s->ctx);
         s->ctx = nullptr;
     }
-    if (s->decode_pool) {
-        ggml_threadpool_free(s->decode_pool);
-        s->decode_pool = nullptr;
+    if (s->threadpool) {
+        ggml_threadpool_free(s->threadpool);
+        s->threadpool = nullptr;
     }
-    if (s->batch_pool && s->batch_pool != s->decode_pool) {
-        ggml_threadpool_free(s->batch_pool);
-    }
-    s->batch_pool = nullptr;
     if (s->model) {
         llama_model_free(s->model);
         s->model = nullptr;
@@ -182,6 +177,36 @@ struct ThreadpoolPauseGuard {
         }
     }
 };
+
+// 加载期执行 1-token 冒烟 decode 并清理记忆，提前拦截驱动/KV/线程池不兼容并在加载阶段完成降级
+bool probe_context_decode(llama_model * model, llama_context * ctx, ggml_threadpool * pool) {
+    if (!model || !ctx) return false;
+    const llama_vocab * vocab = llama_model_get_vocab(model);
+    if (!vocab) return false;
+    llama_token tok = llama_vocab_bos(vocab);
+    if (tok == LLAMA_TOKEN_NULL || tok < 0) {
+        tok = 0;
+    }
+    try {
+        ThreadpoolPauseGuard pause_guard{pool};
+        llama_memory_t mem = llama_get_memory(ctx);
+        if (mem) {
+            llama_memory_clear(mem, true);
+        }
+        llama_batch batch = llama_batch_get_one(&tok, 1);
+        const int32_t rc = llama_decode(ctx, batch);
+        if (mem) {
+            llama_memory_clear(mem, true);
+        }
+        return rc == 0;
+    } catch (const std::exception & e) {
+        LOGE("probe_context_decode exception: %s", e.what());
+        return false;
+    } catch (...) {
+        LOGE("probe_context_decode unknown exception");
+        return false;
+    }
+}
 
 std::string shorten_gpu_name(const std::string & raw) {
     if (raw.empty()) return "Vulkan";
@@ -293,7 +318,7 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeLoadModel(
             }
         }
 
-        auto try_init_ctx = [&](llama_model * model, int32_t dec_t, int32_t bat_t, bool q8_kv) -> llama_context * {
+        auto try_init_ctx = [&](llama_model * model, int32_t dec_t, int32_t bat_t, bool q8_kv, bool allow_gpu_offload) -> llama_context * {
             llama_context_params cparams = llama_context_default_params();
             cparams.n_ctx = static_cast<uint32_t>(safe_ctx);
             cparams.n_batch = static_cast<uint32_t>(safe_batch);
@@ -303,6 +328,8 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeLoadModel(
             cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
             cparams.type_k = q8_kv ? GGML_TYPE_Q8_0 : GGML_TYPE_F16;
             cparams.type_v = q8_kv ? GGML_TYPE_Q8_0 : GGML_TYPE_F16;
+            cparams.offload_kqv = allow_gpu_offload;
+            cparams.op_offload = allow_gpu_offload;
             return llama_init_from_model(model, cparams);
         };
 
@@ -318,9 +345,9 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeLoadModel(
                 session->model = llama_model_load_from_file(path.c_str(), mparams);
                 if (session->model) {
                     const int32_t aux_threads = std::min<int32_t>(std::max<int32_t>(big_count, 2), 4);
-                    // GPU 模式固定使用 F16 KV Cache，规避 Adreno Vulkan + Q8_0 KV Flash Attention 编译卡死
-                    session->ctx = try_init_ctx(session->model, aux_threads, aux_threads, false);
-                    if (session->ctx) {
+                    // GPU 模式固定使用 F16 KV Cache，并立即执行 1-token 自检，异常时无缝降级 CPU
+                    session->ctx = try_init_ctx(session->model, aux_threads, aux_threads, false, true);
+                    if (session->ctx && probe_context_decode(session->model, session->ctx, nullptr)) {
                         using_gpu = true;
                         using_q8_kv = false;
                     }
@@ -333,7 +360,7 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeLoadModel(
                 using_gpu = false;
             }
             if (!using_gpu) {
-                LOGE("Vulkan GPU initialization failed, seamlessly falling back to CPU");
+                LOGE("Vulkan GPU initialization or probe failed, seamlessly falling back to CPU");
                 if (session->ctx) {
                     llama_free(session->ctx);
                     session->ctx = nullptr;
@@ -346,7 +373,10 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeLoadModel(
         }
 
         if (!using_gpu) {
+            static ggml_backend_dev_t kCpuOnlyDevices[] = { nullptr };
             llama_model_params mparams = llama_model_default_params();
+            // 纯 CPU 模式显式清空设备列表并关闭 GPU 算子卸载，避免 llama.cpp 绑定 Vulkan 设备
+            mparams.devices = kCpuOnlyDevices;
             mparams.n_gpu_layers = 0;
             session->model = llama_model_load_from_file(path.c_str(), mparams);
             if (!session->model) {
@@ -354,15 +384,24 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeLoadModel(
                 destroy_session(session);
                 return 0L;
             }
-            session->ctx = try_init_ctx(session->model, cpu_threads, cpu_threads, true);
-            if (session->ctx) {
+            session->ctx = try_init_ctx(session->model, cpu_threads, cpu_threads, true, false);
+            if (session->ctx && probe_context_decode(session->model, session->ctx, nullptr)) {
                 using_q8_kv = true;
             } else {
-                session->ctx = try_init_ctx(session->model, cpu_threads, cpu_threads, false);
-                using_q8_kv = false;
+                if (session->ctx) {
+                    llama_free(session->ctx);
+                    session->ctx = nullptr;
+                }
+                session->ctx = try_init_ctx(session->model, cpu_threads, cpu_threads, false, false);
+                if (session->ctx && probe_context_decode(session->model, session->ctx, nullptr)) {
+                    using_q8_kv = false;
+                } else if (session->ctx) {
+                    llama_free(session->ctx);
+                    session->ctx = nullptr;
+                }
             }
             if (!session->ctx) {
-                set_last_error("Failed to initialize llama context (insufficient memory)");
+                set_last_error("Failed to initialize or verify llama context (CPU Q8/F16)");
                 destroy_session(session);
                 return 0L;
             }
@@ -372,15 +411,20 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeLoadModel(
             ? std::min<int32_t>(std::max<int32_t>(big_count, 2), 4)
             : cpu_threads;
         const uint32_t poll_level = 50u;
-        session->decode_pool = create_big_core_threadpool(
+        session->threadpool = create_big_core_threadpool(
             big_cores,
             pool_threads,
             poll_level,
-            GGML_SCHED_PRIO_HIGH
+            GGML_SCHED_PRIO_NORMAL
         );
-        session->batch_pool = session->decode_pool;
-        if (session->decode_pool) {
-            llama_attach_threadpool(session->ctx, session->decode_pool, session->batch_pool);
+        if (session->threadpool) {
+            llama_attach_threadpool(session->ctx, session->threadpool, session->threadpool);
+            if (!probe_context_decode(session->model, session->ctx, session->threadpool)) {
+                LOGE("Custom threadpool probe failed, falling back to default thread scheduling");
+                llama_detach_threadpool(session->ctx);
+                ggml_threadpool_free(session->threadpool);
+                session->threadpool = nullptr;
+            }
         }
 
 #ifdef GGML_USE_CPU_KLEIDIAI
@@ -515,7 +559,7 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeGenerate(
     }
 
     try {
-        ThreadpoolPauseGuard pause_guard{session->decode_pool};
+        ThreadpoolPauseGuard pause_guard{session->threadpool};
         // 1) Tokenize（parse_special=true 以识别 <|im_start|> 等控制标记）
         int32_t n_prompt_est = -llama_tokenize(
             vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
