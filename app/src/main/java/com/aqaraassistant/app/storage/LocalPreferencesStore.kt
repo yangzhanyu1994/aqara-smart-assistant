@@ -203,7 +203,7 @@ class LocalPreferencesStore(context: Context) {
         prefs.edit().putBoolean(KEY_LOCAL_MODEL_MIRROR, useMirror).apply()
     }
 
-    fun localModelUseGpu(): Boolean = prefs.getBoolean(KEY_LOCAL_MODEL_USE_GPU, true)
+    fun localModelUseGpu(): Boolean = prefs.getBoolean(KEY_LOCAL_MODEL_USE_GPU, false)
 
     fun setLocalModelUseGpu(useGpu: Boolean) {
         prefs.edit().putBoolean(KEY_LOCAL_MODEL_USE_GPU, useGpu).apply()
@@ -334,7 +334,7 @@ class LocalPreferencesStore(context: Context) {
         const val KEY_ACTIVE_LOCAL_MODEL = "active_local_model_id_v1"
         const val KEY_HYBRID_ALLOW_CLOUD = "hybrid_allow_cloud_fallback_v1"
         const val KEY_LOCAL_MODEL_MIRROR = "local_model_use_mirror_v1"
-        const val KEY_LOCAL_MODEL_USE_GPU = "local_model_use_gpu_v1"
+        const val KEY_LOCAL_MODEL_USE_GPU = "local_model_use_gpu_v2"
         const val KEY_LOCAL_MODEL_LOAD_PENDING = "local_model_load_pending_v1"
     }
 }

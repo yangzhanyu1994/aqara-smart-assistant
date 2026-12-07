@@ -280,7 +280,7 @@ data class V3LocalHomeState(
     val modelRunMode: ModelRunMode = ModelRunMode.CLOUD,
     val hybridAllowCloudFallback: Boolean = false,
     val localModelUseMirror: Boolean = true,
-    val localModelUseGpu: Boolean = true,
+    val localModelUseGpu: Boolean = false,
 ) {
     override fun toString() = "V3LocalHomeState(redacted)"
 }
@@ -364,6 +364,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     private var aqaraChange: Job? = null
     private var textModelChange: Job? = null
+    private var localModelLoadJob: Job? = null
     @Volatile private var voiceCallNeedsGreeting = false
     private var updateJob: Job? = null
     private var updateDownloadJob: Job? = null
@@ -1198,23 +1199,14 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     private suspend fun loadLocalModelSafely(
         modelId: String,
-        triggerWarmup: Boolean = true,
     ): Result<com.aqaraassistant.localllm.LocalModelSpec> {
         val useGpu = prefs.localModelUseGpu()
         prefs.markLocalModelLoadPending(modelId, useGpu)
-        val res = try {
+        return try {
             localModelManager.loadModel(modelId, useGpu = useGpu)
         } finally {
             prefs.clearLocalModelLoadPending()
         }
-        if (res.isSuccess && triggerWarmup) {
-            viewModelScope.launch {
-                runCatching {
-                    localModelManager.warmupSystemPrompt(buildCompactLocalHomeContextPrompt())
-                }
-            }
-        }
-        return res
     }
 
     private fun canAutoReloadSavedLocalModel(): String? {
@@ -1721,7 +1713,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     ): String {
         canAutoReloadSavedLocalModel()?.let { savedId ->
             mutable.update { it.copy(assistantHint = "正在自动恢复端侧模型…") }
-            loadLocalModelSafely(savedId, triggerWarmup = false)
+            loadLocalModelSafely(savedId)
         }
         val snap = state.value
         val activeProfile = activeTextProfile()
@@ -3021,8 +3013,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                         }
                     }
                     maybeCheckForUpdateOnForeground(force = false)
-                    // 检查上次端侧模型加载是否发生原生崩溃，若命中则熔断清理，绝不在冷启动自动触发二次崩溃
-                    prefs.pendingLocalModelLoad()?.let { crashedRecord ->
+                    // 检查上次端侧模型加载是否发生原生崩溃，若命中则熔断清理；否则延迟安全自动恢复上次已加载模型
+                    val crashedRecord = prefs.pendingLocalModelLoad()
+                    if (crashedRecord != null) {
                         prefs.clearLocalModelLoadPending()
                         prefs.setActiveLocalModelId(null)
                         val wasGpu = crashedRecord.endsWith("|gpu")
@@ -3036,6 +3029,15 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                             "检测到上次端侧模型加载异常，已安全跳过自动恢复以防闪退，请在设置页重新选择模型。"
                         }
                         localModelManager.reportStatusNotice(notice)
+                    } else {
+                        localModelLoadJob = viewModelScope.launch {
+                            delay(1200L)
+                            if (localModelsState.value.activeLoadedModelId == null) {
+                                canAutoReloadSavedLocalModel()?.let { savedId ->
+                                    loadLocalModelSafely(savedId)
+                                }
+                            }
+                        }
                     }
                 }
             } finally {
@@ -4364,8 +4366,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     fun loadLocalModel(modelId: String) {
-        viewModelScope.launch {
-            val res = loadLocalModelSafely(modelId, triggerWarmup = true)
+        localModelLoadJob?.cancel()
+        localModelManager.cancelActiveInference()
+        localModelLoadJob = viewModelScope.launch {
+            val res = loadLocalModelSafely(modelId)
             if (res.isSuccess) {
                 prefs.setActiveLocalModelId(modelId)
             }

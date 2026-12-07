@@ -30,7 +30,7 @@ interface LocalInferenceEngine {
         modelPath: String,
         contextTokens: Int = 4096,
         threads: Int = 4,
-        useGpu: Boolean = true,
+        useGpu: Boolean = false,
     ): Result<Unit> = loadModel(modelPath, contextTokens, threads)
     suspend fun unloadModel()
     suspend fun warmupPrefix(prompt: String): Result<Unit> = Result.success(Unit)

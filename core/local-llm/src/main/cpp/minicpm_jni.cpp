@@ -159,19 +159,29 @@ ggml_threadpool * create_big_core_threadpool(
     struct ggml_threadpool_params tpp = ggml_threadpool_params_default(n_threads);
     tpp.prio = prio;
     tpp.poll = poll_level;
+    // 默认以暂停态创建，仅在推理执行时唤醒，空闲时 0 功耗防后台被系统查杀
+    tpp.paused = true;
     if (!big_cores.empty()) {
         std::memset(tpp.cpumask, 0, sizeof(tpp.cpumask));
-        bool any_set = false;
         for (int cpu_id : big_cores) {
             if (cpu_id >= 0 && cpu_id < GGML_MAX_N_THREADS) {
                 tpp.cpumask[cpu_id] = true;
-                any_set = true;
             }
         }
-        tpp.strict_cpu = any_set;
+        // 允许全部线程自由调度至整组大核集群，避免单核硬绑引发 cpuset 节流
+        tpp.strict_cpu = false;
     }
     return ggml_threadpool_new(&tpp);
 }
+
+struct ThreadpoolPauseGuard {
+    ggml_threadpool * pool = nullptr;
+    ~ThreadpoolPauseGuard() {
+        if (pool) {
+            ggml_threadpool_pause(pool);
+        }
+    }
+};
 
 std::string shorten_gpu_name(const std::string & raw) {
     if (raw.empty()) return "Vulkan";
@@ -308,16 +318,11 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeLoadModel(
                 session->model = llama_model_load_from_file(path.c_str(), mparams);
                 if (session->model) {
                     const int32_t aux_threads = std::min<int32_t>(std::max<int32_t>(big_count, 2), 4);
-                    session->ctx = try_init_ctx(session->model, aux_threads, aux_threads, true);
+                    // GPU 模式固定使用 F16 KV Cache，规避 Adreno Vulkan + Q8_0 KV Flash Attention 编译卡死
+                    session->ctx = try_init_ctx(session->model, aux_threads, aux_threads, false);
                     if (session->ctx) {
                         using_gpu = true;
-                        using_q8_kv = true;
-                    } else {
-                        session->ctx = try_init_ctx(session->model, aux_threads, aux_threads, false);
-                        if (session->ctx) {
-                            using_gpu = true;
-                            using_q8_kv = false;
-                        }
+                        using_q8_kv = false;
                     }
                 }
             } catch (const std::exception & e) {
@@ -366,7 +371,7 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeLoadModel(
         const int32_t pool_threads = using_gpu
             ? std::min<int32_t>(std::max<int32_t>(big_count, 2), 4)
             : cpu_threads;
-        const uint32_t poll_level = using_gpu ? 50u : 100u;
+        const uint32_t poll_level = 50u;
         session->decode_pool = create_big_core_threadpool(
             big_cores,
             pool_threads,
@@ -510,6 +515,7 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeGenerate(
     }
 
     try {
+        ThreadpoolPauseGuard pause_guard{session->decode_pool};
         // 1) Tokenize（parse_special=true 以识别 <|im_start|> 等控制标记）
         int32_t n_prompt_est = -llama_tokenize(
             vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),

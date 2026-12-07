@@ -37,9 +37,10 @@ class LocalModelManagerTest {
             assertTrue(okImport.isSuccess)
             val importedSpec = okImport.getOrThrow()
 
-            // 加载成功并暴露 activeGatewayOrNull 与后端摘要
-            val loadRes = manager.loadModel(importedSpec.id, useGpu = false)
+            // 加载成功（默认 useGpu=false）会先 cancelGeneration() 防死锁，并暴露 activeGatewayOrNull 与后端摘要
+            val loadRes = manager.loadModel(importedSpec.id)
             assertTrue(loadRes.isSuccess)
+            assertEquals(1, fakeEngine.cancelCalls)
             assertEquals(false, fakeEngine.lastUseGpu)
             assertEquals("CPU 6大核·KleidiAI·Q8 KV", manager.snapshot.value.activeBackendSummary)
             assertEquals(importedSpec.id, manager.snapshot.value.activeLoadedModelId)
@@ -85,6 +86,8 @@ class LocalModelManagerTest {
             private set
         var lastWarmupPrompt: String? = null
             private set
+        var cancelCalls: Int = 0
+            private set
 
         override suspend fun loadModel(modelPath: String, contextTokens: Int, threads: Int): Result<Unit> =
             loadModel(modelPath, contextTokens, threads, useGpu = true)
@@ -119,6 +122,8 @@ class LocalModelManagerTest {
             onTokenPiece: suspend (String) -> Unit,
         ): Result<Int> = Result.success(0)
 
-        override fun cancelGeneration() = Unit
+        override fun cancelGeneration() {
+            cancelCalls++
+        }
     }
 }
