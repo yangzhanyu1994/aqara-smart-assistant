@@ -25,6 +25,16 @@ Android 优先的智能家居 AI Host v1.0.10。Kotlin + Jetpack Compose，minSd
 - [v1.0.3 发行说明](RELEASE_NOTES_v1.0.3.md)
 - [v1.0.2 发行说明](RELEASE_NOTES_v1.0.2.md)
 
+## 必读（仓库公开与发版守卫调整）
+
+| 项 | 内容 |
+| --- | --- |
+| 日期（UTC+8） | 2026-12-07 |
+| 更新人 | Grok Build |
+| 测试结果 | 工作流 YAML 校验 / PR CI build（忽略模拟器 smoke 失败）；无应用代码变更；**未真机验证** |
+| 来源 | 用户在 Grok Bot 对话中要求将仓库改为公开（2026-12-07 已公开）；同步去掉发版流程中 `visibility == private` 硬性检查，签名密钥仍只存放于 GitHub Environment `private-android-signing`；按用户要求暂不加开源许可 |
+| 真机 | **未真机验证**（无应用代码变更） |
+
 ## 必读（v1.0.10 Mika 式悬浮卡片验证记录）
 
 | 项 | 内容 |
@@ -96,4 +106,4 @@ Android 优先的智能家居 AI Host v1.0.10。Kotlin + Jetpack Compose，minSd
 
 ## 开源许可
 
-见 [LICENSE](LICENSE)。
+暂未添加开源许可（按用户要求先不加）。
