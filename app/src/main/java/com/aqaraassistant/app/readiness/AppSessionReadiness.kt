@@ -31,8 +31,8 @@ data class AppReadinessResult(
             when (gap) {
                 ReadinessGap.MICROPHONE -> "麦克风权限"
                 ReadinessGap.TEXT_MODEL -> "自定义工作模型"
-                ReadinessGap.VOICE_STT -> "语音识别（豆包 STT）"
-                ReadinessGap.VOICE_TTS -> "语音合成（豆包 TTS）"
+                ReadinessGap.VOICE_STT -> "语音识别（豆包或系统端侧 STT）"
+                ReadinessGap.VOICE_TTS -> "语音合成（豆包或面壁 TTS）"
             }
         }
         return "请先在「我的」完成：${labels.joinToString("、")}"

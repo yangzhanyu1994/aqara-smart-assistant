@@ -84,7 +84,10 @@ import com.aqaraassistant.app.storage.HiddenDeviceRecord
 import com.aqaraassistant.app.storage.MemoryGraphTriple
 import com.aqaraassistant.app.storage.ModelRunMode
 import com.aqaraassistant.app.storage.ThemePreference
+import com.aqaraassistant.app.storage.VoiceCallProvider
 import com.aqaraassistant.app.storage.VoicePreferences
+import com.aqaraassistant.app.storage.VoiceSttProvider
+import com.aqaraassistant.app.storage.VoiceTtsProvider
 import com.aqaraassistant.localllm.LocalModelInstallState
 import com.aqaraassistant.localllm.LocalModelsSnapshot
 import android.provider.OpenableColumns
@@ -128,6 +131,7 @@ data class V3SettingsUiState(
     val aqaraHomeChoices: List<AqaraCatalogHome> = emptyList(),
     val voiceStt: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val voiceTts: V3CredentialStatus = V3CredentialStatus.NotConfigured,
+    val voiceModelBest: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val voicePrefs: VoicePreferences = VoicePreferences(),
     val voiceTestHint: String? = null,
     val hiddenDevices: List<HiddenDeviceRecord> = emptyList(),
@@ -156,7 +160,10 @@ private enum class SettingsTab(val label: String, val semanticsLabel: String) {
 }
 
 private enum class Provider(val label: String) {
-    Aqara("Aqara MCP"), VoiceStt("豆包实时语音识别"), VoiceTts("豆包流式语音合成"),
+    Aqara("Aqara MCP"),
+    VoiceStt("豆包实时语音识别"),
+    VoiceTts("豆包流式语音合成"),
+    ModelBestVoice("面壁 ModelBest 语音 API Key"),
 }
 
 private val ExecutionTime = DateTimeFormatter.ofPattern("HH:mm")
@@ -193,6 +200,12 @@ fun V3SettingsScreen(
     onRemoveVoiceStt: () -> Unit,
     onSaveVoiceTts: (String) -> Unit,
     onRemoveVoiceTts: () -> Unit,
+    onSaveVoiceModelBest: (String) -> Unit = {},
+    onRemoveVoiceModelBest: () -> Unit = {},
+    onCycleVoiceSttProvider: () -> Unit = {},
+    onCycleVoiceTtsProvider: () -> Unit = {},
+    onCycleVoiceCallProvider: () -> Unit = {},
+    onCycleModelBestTtsStyle: () -> Unit = {},
     modifier: Modifier = Modifier,
     onTestAqara: (() -> Unit)? = null,
     onChooseAqaraHome: (AqaraCatalogHome) -> Unit = {},
@@ -316,8 +329,15 @@ fun V3SettingsScreen(
         hasActiveCloudProfile = hasActiveCloudProfile,
         hybridAllowCloudFallback = uiState.hybridAllowCloudFallback,
     )
-    val sttReady = uiState.voiceStt in UsableStatuses
-    val ttsReady = uiState.voiceTts in UsableStatuses
+    val realtimeCallSelected = uiState.voicePrefs.callProvider != VoiceCallProvider.PIPELINE
+    val sttReady = (realtimeCallSelected && uiState.voiceModelBest in UsableStatuses) ||
+        uiState.voicePrefs.sttProvider == VoiceSttProvider.ON_DEVICE ||
+        uiState.voiceStt in UsableStatuses
+    val ttsReady = if (realtimeCallSelected || uiState.voicePrefs.ttsProvider == VoiceTtsProvider.MODELBEST) {
+        uiState.voiceModelBest in UsableStatuses
+    } else {
+        uiState.voiceTts in UsableStatuses
+    }
     val mcpReady = uiState.aqara == V3CredentialStatus.Verified
     val missingItems = buildList {
         if (!workModelReady) add(stringResource(R.string.settings_missing_work_model))
@@ -635,9 +655,14 @@ fun V3SettingsScreen(
                                 state = fold,
                             ) {
                                 SettingRow(
-                                    "语音识别 STT",
-                                    "豆包实时语音 · ${uiState.voiceStt.label}",
+                                    "识别引擎（按下说话 / 语音栏）",
+                                    "${uiState.voicePrefs.sttProvider.label} · 点击切换",
                                     ready = sttReady,
+                                ) { onCycleVoiceSttProvider() }
+                                SettingRow(
+                                    "豆包实时识别凭据",
+                                    "豆包流式 ASR · ${uiState.voiceStt.label}",
+                                    ready = uiState.voiceStt in UsableStatuses,
                                 ) { editor = Provider.VoiceStt }
                             }
                             CollapsibleSettingsSection(
@@ -648,17 +673,41 @@ fun V3SettingsScreen(
                                 state = fold,
                             ) {
                                 SettingRow(
-                                    "豆包流式 TTS",
-                                    "语音播报与通话 · ${uiState.voiceTts.label}",
+                                    "实时语音交互模式",
+                                    "${uiState.voicePrefs.callProvider.label} · 点击切换",
+                                    ready = !realtimeCallSelected || uiState.voiceModelBest in UsableStatuses,
+                                ) { onCycleVoiceCallProvider() }
+                                SettingRow(
+                                    "语音合成（TTS）引擎",
+                                    "${uiState.voicePrefs.ttsProvider.label} · 点击切换",
                                     ready = ttsReady,
+                                ) { onCycleVoiceTtsProvider() }
+                                SettingRow(
+                                    "面壁 ModelBest 语音 Key",
+                                    "通用实时通话 / VoxCPM2 语音合成 · ${uiState.voiceModelBest.label}",
+                                    ready = uiState.voiceModelBest in UsableStatuses,
+                                ) { editor = Provider.ModelBestVoice }
+                                SettingRow(
+                                    "豆包流式 TTS 凭据",
+                                    "语音播报与通话 · ${uiState.voiceTts.label}",
+                                    ready = uiState.voiceTts in UsableStatuses,
                                 ) { editor = Provider.VoiceTts }
-                                val currentSpeaker = VoicePreferences.Speakers.firstOrNull {
-                                    it.id == uiState.voicePrefs.speakerId
-                                } ?: VoicePreferences.Speakers.first()
-                                SettingRow("播报音色", "${currentSpeaker.label} · 点击切换") {
-                                    val list = VoicePreferences.Speakers
-                                    val next = list[(list.indexOf(currentSpeaker) + 1) % list.size]
-                                    onSelectSpeaker(next.id)
+                                if (uiState.voicePrefs.ttsProvider == VoiceTtsProvider.MODELBEST) {
+                                    val currentStyle = VoicePreferences.ModelBestTtsStyles.firstOrNull {
+                                        it.id == uiState.voicePrefs.modelBestTtsStyle
+                                    } ?: VoicePreferences.ModelBestTtsStyles.first()
+                                    SettingRow("面壁 VoxCPM2 风格", "${currentStyle.label} · 点击切换") {
+                                        onCycleModelBestTtsStyle()
+                                    }
+                                } else {
+                                    val currentSpeaker = VoicePreferences.Speakers.firstOrNull {
+                                        it.id == uiState.voicePrefs.speakerId
+                                    } ?: VoicePreferences.Speakers.first()
+                                    SettingRow("豆包播报音色", "${currentSpeaker.label} · 点击切换") {
+                                        val list = VoicePreferences.Speakers
+                                        val next = list[(list.indexOf(currentSpeaker) + 1) % list.size]
+                                        onSelectSpeaker(next.id)
+                                    }
                                 }
                                 SettingRow(
                                     "连续语音通话",
@@ -680,9 +729,19 @@ fun V3SettingsScreen(
                                     ),
                                 ) { onCycleListenIdleTimeout() }
                                 uiState.voiceTestHint?.let { SettingText(it, 13, 18, color = palette.secondaryText) }
+                                val ttsTestTitle = if (uiState.voicePrefs.ttsProvider == VoiceTtsProvider.MODELBEST) {
+                                    "测试面壁 VoxCPM2 播报"
+                                } else {
+                                    "测试豆包播报"
+                                }
+                                val ttsTestHint = if (uiState.voicePrefs.ttsProvider == VoiceTtsProvider.MODELBEST) {
+                                    "请先保存面壁 ModelBest 语音 API Key"
+                                } else {
+                                    "请先保存豆包流式 TTS 凭据"
+                                }
                                 SettingAction(
-                                    "测试豆包播报",
-                                    "请先保存豆包流式 TTS 凭据",
+                                    ttsTestTitle,
+                                    ttsTestHint,
                                     onTestVoicePlayback.takeIf { ttsReady },
                                 )
                             }
@@ -1063,6 +1122,7 @@ fun V3SettingsScreen(
                 Provider.Aqara -> uiState.aqara
                 Provider.VoiceStt -> uiState.voiceStt
                 Provider.VoiceTts -> uiState.voiceTts
+                Provider.ModelBestVoice -> uiState.voiceModelBest
             },
             onDismiss = { editor = null },
             onSave = { endpoint, secret ->
@@ -1071,6 +1131,7 @@ fun V3SettingsScreen(
                     Provider.Aqara -> onSaveAqara(secret)
                     Provider.VoiceStt -> onSaveVoiceStt(secret)
                     Provider.VoiceTts -> onSaveVoiceTts(secret)
+                    Provider.ModelBestVoice -> onSaveVoiceModelBest(secret)
                 }
             },
             onRemove = {
@@ -1079,6 +1140,7 @@ fun V3SettingsScreen(
                     Provider.Aqara -> onRemoveAqara()
                     Provider.VoiceStt -> onRemoveVoiceStt()
                     Provider.VoiceTts -> onRemoveVoiceTts()
+                    Provider.ModelBestVoice -> onRemoveVoiceModelBest()
                 }
             },
         )
