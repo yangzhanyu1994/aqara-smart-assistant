@@ -15,15 +15,25 @@ data class LocalInferenceStats(
     val totalMs: Long,
     val generatedTokens: Int,
     val tokensPerSecond: Float,
+    val decodeTokensPerSecond: Float = tokensPerSecond,
+    val backendInfo: String = "",
 )
 
 /** 端侧推理底层引擎抽象（支持真实 JNI 实现与 JVM 测试替身）。 */
 interface LocalInferenceEngine {
     val isLoaded: Boolean
     val loadedModelPath: String?
+    val activeBackendSummary: String get() = ""
 
     suspend fun loadModel(modelPath: String, contextTokens: Int = 4096, threads: Int = 4): Result<Unit>
+    suspend fun loadModel(
+        modelPath: String,
+        contextTokens: Int = 4096,
+        threads: Int = 4,
+        useGpu: Boolean = true,
+    ): Result<Unit> = loadModel(modelPath, contextTokens, threads)
     suspend fun unloadModel()
+    suspend fun warmupPrefix(prompt: String): Result<Unit> = Result.success(Unit)
     suspend fun generate(
         prompt: String,
         config: LocalGenerationConfig,

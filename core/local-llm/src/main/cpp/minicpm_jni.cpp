@@ -3,11 +3,15 @@
 #include <atomic>
 #include <algorithm>
 #include <cstring>
+#include <fstream>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "llama.h"
+#include "ggml-backend.h"
+#include "ggml-cpu.h"
 
 #define LOG_TAG "MiniCpmLlamaJni"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
@@ -18,8 +22,11 @@ namespace {
 struct MiniCpmSession {
     llama_model * model = nullptr;
     llama_context * ctx = nullptr;
+    ggml_threadpool * decode_pool = nullptr;
+    ggml_threadpool * batch_pool = nullptr;
     int32_t n_ctx = 2048;
     int32_t n_batch = 512;
+    std::string backend_info;
     std::vector<llama_token> cached_tokens;
     std::atomic<bool> cancel_requested{false};
 };
@@ -43,14 +50,116 @@ void ensure_backend_initialized() {
 void destroy_session(MiniCpmSession * s) {
     if (!s) return;
     if (s->ctx) {
+        llama_detach_threadpool(s->ctx);
         llama_free(s->ctx);
         s->ctx = nullptr;
     }
+    if (s->decode_pool) {
+        ggml_threadpool_free(s->decode_pool);
+        s->decode_pool = nullptr;
+    }
+    if (s->batch_pool && s->batch_pool != s->decode_pool) {
+        ggml_threadpool_free(s->batch_pool);
+    }
+    s->batch_pool = nullptr;
     if (s->model) {
         llama_model_free(s->model);
         s->model = nullptr;
     }
     delete s;
+}
+
+// 探测 Android 异构芯片中最高频的大核/超大核 CPU 索引（避开 A520 等小核拖慢屏障同步）
+std::vector<int> detect_big_cores() {
+    struct CoreFreq {
+        int cpu_id;
+        long max_freq;
+    };
+    std::vector<CoreFreq> cores;
+    long min_freq = -1;
+    long max_freq = -1;
+
+    for (int cpu = 0; cpu < 16; ++cpu) {
+        std::string online_path = "/sys/devices/system/cpu/cpu" + std::to_string(cpu) + "/online";
+        std::ifstream online_file(online_path);
+        if (online_file.is_open()) {
+            int online_val = 1;
+            online_file >> online_val;
+            if (online_val == 0) continue;
+        }
+        std::string freq_path = "/sys/devices/system/cpu/cpu" + std::to_string(cpu) + "/cpufreq/cpuinfo_max_freq";
+        std::ifstream freq_file(freq_path);
+        if (!freq_file.is_open()) continue;
+        long freq = 0;
+        freq_file >> freq;
+        if (freq <= 0) continue;
+        cores.push_back({cpu, freq});
+        if (min_freq < 0 || freq < min_freq) min_freq = freq;
+        if (max_freq < 0 || freq > max_freq) max_freq = freq;
+    }
+
+    if (cores.empty()) return {};
+
+    std::sort(cores.begin(), cores.end(), [](const CoreFreq & a, const CoreFreq & b) {
+        if (a.max_freq != b.max_freq) return a.max_freq > b.max_freq;
+        return a.cpu_id < b.cpu_id;
+    });
+
+    std::vector<int> big_cores;
+    if (max_freq > min_freq) {
+        const long threshold = min_freq + (max_freq - min_freq) / 10;
+        for (const auto & c : cores) {
+            if (c.max_freq > threshold) {
+                big_cores.push_back(c.cpu_id);
+            }
+        }
+        if (big_cores.size() < 2) {
+            big_cores.clear();
+            const size_t limit = std::min<size_t>(cores.size(), 4);
+            for (size_t i = 0; i < limit; ++i) {
+                big_cores.push_back(cores[i].cpu_id);
+            }
+        }
+    } else {
+        for (const auto & c : cores) {
+            big_cores.push_back(c.cpu_id);
+        }
+    }
+    return big_cores;
+}
+
+ggml_threadpool * create_big_core_threadpool(
+    const std::vector<int> & big_cores,
+    int32_t n_threads,
+    uint32_t poll_level,
+    enum ggml_sched_priority prio
+) {
+    struct ggml_threadpool_params tpp = ggml_threadpool_params_default(n_threads);
+    tpp.prio = prio;
+    tpp.poll = poll_level;
+    if (!big_cores.empty()) {
+        std::memset(tpp.cpumask, 0, sizeof(tpp.cpumask));
+        bool any_set = false;
+        for (int cpu_id : big_cores) {
+            if (cpu_id >= 0 && cpu_id < GGML_MAX_N_THREADS) {
+                tpp.cpumask[cpu_id] = true;
+                any_set = true;
+            }
+        }
+        tpp.strict_cpu = any_set;
+    }
+    return ggml_threadpool_new(&tpp);
+}
+
+std::string shorten_gpu_name(const std::string & raw) {
+    if (raw.empty()) return "Vulkan";
+    if (raw.find("Adreno") != std::string::npos) {
+        size_t pos = raw.find("Adreno");
+        std::string sub = raw.substr(pos);
+        if (sub.size() > 22) sub.resize(22);
+        return sub;
+    }
+    return raw.size() > 22 ? raw.substr(0, 22) : raw;
 }
 
 // 返回值：1=继续，0=回调主动中止，-1=Java回调抛出异常
@@ -110,7 +219,8 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeLoadModel(
     jobject /* thiz */,
     jstring model_path,
     jint n_ctx,
-    jint n_threads
+    jint n_threads,
+    jboolean use_gpu
 ) {
     if (!model_path) {
         set_last_error("Model path is null");
@@ -126,41 +236,155 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeLoadModel(
     std::string path(c_path);
     env->ReleaseStringUTFChars(model_path, c_path);
 
-    auto * session = new MiniCpmSession();
-    llama_model_params mparams = llama_model_default_params();
-
-    session->model = llama_model_load_from_file(path.c_str(), mparams);
-    if (!session->model) {
-        set_last_error("Failed to load GGUF model file");
-        destroy_session(session);
-        return 0L;
-    }
-
     const int32_t safe_ctx = std::max<int32_t>(512, std::min<int32_t>(n_ctx, 16384));
-    const int32_t safe_threads = std::max<int32_t>(1, std::min<int32_t>(n_threads, 8));
     const int32_t safe_batch = std::min<int32_t>(512, safe_ctx);
-    const int32_t safe_batch_threads = std::max<int32_t>(safe_threads, std::min<int32_t>(6, safe_threads + 2));
+    const std::vector<int> big_cores = detect_big_cores();
+    const int32_t big_count = static_cast<int32_t>(big_cores.size());
+    const int32_t cpu_threads = (big_count >= 2)
+        ? std::min<int32_t>(big_count, 6)
+        : std::max<int32_t>(2, std::min<int32_t>(n_threads, 6));
 
-    llama_context_params cparams = llama_context_default_params();
-    cparams.n_ctx = static_cast<uint32_t>(safe_ctx);
-    cparams.n_batch = static_cast<uint32_t>(safe_batch);
-    cparams.n_ubatch = static_cast<uint32_t>(safe_batch);
-    cparams.n_threads = safe_threads;
-    cparams.n_threads_batch = safe_batch_threads;
-    cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
-
-    session->ctx = llama_init_from_model(session->model, cparams);
-    if (!session->ctx) {
-        set_last_error("Failed to initialize llama context (insufficient memory)");
-        destroy_session(session);
-        return 0L;
+    bool has_gpu = false;
+    std::string gpu_desc;
+    const size_t dev_count = ggml_backend_dev_count();
+    for (size_t i = 0; i < dev_count; ++i) {
+        ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+        if (dev && ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_GPU) {
+            has_gpu = true;
+            const char * desc = ggml_backend_dev_description(dev);
+            if (desc) gpu_desc = desc;
+            break;
+        }
     }
+
+    auto try_init_ctx = [&](llama_model * model, int32_t dec_t, int32_t bat_t, bool q8_kv) -> llama_context * {
+        llama_context_params cparams = llama_context_default_params();
+        cparams.n_ctx = static_cast<uint32_t>(safe_ctx);
+        cparams.n_batch = static_cast<uint32_t>(safe_batch);
+        cparams.n_ubatch = static_cast<uint32_t>(safe_batch);
+        cparams.n_threads = dec_t;
+        cparams.n_threads_batch = bat_t;
+        cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
+        cparams.type_k = q8_kv ? GGML_TYPE_Q8_0 : GGML_TYPE_F16;
+        cparams.type_v = q8_kv ? GGML_TYPE_Q8_0 : GGML_TYPE_F16;
+        return llama_init_from_model(model, cparams);
+    };
+
+    auto * session = new MiniCpmSession();
+    bool using_gpu = false;
+    bool using_q8_kv = false;
+    const bool want_gpu = (use_gpu == JNI_TRUE) && llama_supports_gpu_offload() && has_gpu;
+
+    if (want_gpu) {
+        llama_model_params mparams = llama_model_default_params();
+        mparams.n_gpu_layers = 99;
+        session->model = llama_model_load_from_file(path.c_str(), mparams);
+        if (session->model) {
+            const int32_t aux_threads = std::min<int32_t>(std::max<int32_t>(big_count, 2), 4);
+            session->ctx = try_init_ctx(session->model, aux_threads, aux_threads, true);
+            if (session->ctx) {
+                using_gpu = true;
+                using_q8_kv = true;
+            } else {
+                session->ctx = try_init_ctx(session->model, aux_threads, aux_threads, false);
+                if (session->ctx) {
+                    using_gpu = true;
+                    using_q8_kv = false;
+                }
+            }
+        }
+        if (!using_gpu) {
+            LOGE("Vulkan GPU initialization failed, seamlessly falling back to CPU");
+            if (session->ctx) {
+                llama_free(session->ctx);
+                session->ctx = nullptr;
+            }
+            if (session->model) {
+                llama_model_free(session->model);
+                session->model = nullptr;
+            }
+        }
+    }
+
+    if (!using_gpu) {
+        llama_model_params mparams = llama_model_default_params();
+        mparams.n_gpu_layers = 0;
+        session->model = llama_model_load_from_file(path.c_str(), mparams);
+        if (!session->model) {
+            set_last_error("Failed to load GGUF model file");
+            destroy_session(session);
+            return 0L;
+        }
+        session->ctx = try_init_ctx(session->model, cpu_threads, cpu_threads, true);
+        if (session->ctx) {
+            using_q8_kv = true;
+        } else {
+            session->ctx = try_init_ctx(session->model, cpu_threads, cpu_threads, false);
+            using_q8_kv = false;
+        }
+        if (!session->ctx) {
+            set_last_error("Failed to initialize llama context (insufficient memory)");
+            destroy_session(session);
+            return 0L;
+        }
+    }
+
+    const int32_t pool_threads = using_gpu
+        ? std::min<int32_t>(std::max<int32_t>(big_count, 2), 4)
+        : cpu_threads;
+    const uint32_t poll_level = using_gpu ? 50u : 100u;
+    session->decode_pool = create_big_core_threadpool(
+        big_cores,
+        pool_threads,
+        poll_level,
+        GGML_SCHED_PRIO_HIGH
+    );
+    session->batch_pool = session->decode_pool;
+    if (session->decode_pool) {
+        llama_attach_threadpool(session->ctx, session->decode_pool, session->batch_pool);
+    }
+
+#ifdef GGML_USE_CPU_KLEIDIAI
+    const bool has_kleidiai = true;
+#else
+    const bool has_kleidiai = false;
+#endif
+    if (using_gpu) {
+        session->backend_info = "Vulkan GPU (" + shorten_gpu_name(gpu_desc) + ")";
+    } else {
+        session->backend_info = "CPU " + std::to_string(cpu_threads) +
+            (big_count >= 2 ? "大核" : "线程") +
+            (has_kleidiai ? "·KleidiAI" : "");
+    }
+    if (using_q8_kv) {
+        session->backend_info += "·Q8 KV";
+    }
+
     session->n_ctx = safe_ctx;
     session->n_batch = safe_batch;
     session->cached_tokens.clear();
     set_last_error("");
-    LOGI("Loaded GGUF model (n_ctx=%d, threads=%d, batch_threads=%d, flash_attn=1)", safe_ctx, safe_threads, safe_batch_threads);
+    LOGI(
+        "Loaded GGUF model (%s, n_ctx=%d, big_cores=%d, pool_threads=%d)",
+        session->backend_info.c_str(),
+        safe_ctx,
+        big_count,
+        pool_threads
+    );
     return reinterpret_cast<jlong>(session);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeGetBackendInfo(
+    JNIEnv * env,
+    jobject /* thiz */,
+    jlong handle
+) {
+    if (handle == 0L) {
+        return env->NewStringUTF("");
+    }
+    auto * session = reinterpret_cast<MiniCpmSession *>(handle);
+    return env->NewStringUTF(session->backend_info.c_str());
 }
 
 JNIEXPORT void JNICALL
@@ -255,10 +479,12 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeGenerate(
         return -2; // CONTEXT_EXCEEDED
     }
 
-    // 1.5) 计算 Prefix KV Cache 公共前缀，至少保留最后 1 个 token 重新 decode 以产生采样 logits
+    const bool warmup_only = (max_tokens <= 0);
+    // 1.5) 计算 Prefix KV Cache 公共前缀；非预热模式至少保留最后 1 个 token 重新 decode 以产生 logits
+    const size_t min_tail_keep = warmup_only ? 0 : 1;
     const size_t max_common = std::min(
         session->cached_tokens.size(),
-        prompt_tokens.size() > 1 ? prompt_tokens.size() - 1 : static_cast<size_t>(0)
+        prompt_tokens.size() > min_tail_keep ? prompt_tokens.size() - min_tail_keep : static_cast<size_t>(0)
     );
     size_t common_prefix = 0;
     while (common_prefix < max_common && session->cached_tokens[common_prefix] == prompt_tokens[common_prefix]) {
@@ -267,11 +493,14 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeGenerate(
 
     llama_memory_t mem = llama_get_memory(session->ctx);
     if (common_prefix > 0) {
-        if (!llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(common_prefix), -1)) {
-            // 部分混合注意力模型（如 qwen35）不支持局部删除，安全回退至全量重算
-            llama_memory_clear(mem, true);
-            common_prefix = 0;
+        if (common_prefix < session->cached_tokens.size()) {
+            if (!llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(common_prefix), -1)) {
+                // 部分混合注意力模型（如 qwen35）仅在严格前缀追加时免清缓存，回退至全量重算
+                llama_memory_clear(mem, true);
+                common_prefix = 0;
+            }
         }
+        // common_prefix == cached_tokens.size() 时直接追加增量 Prefill，无需 seq_rm
     } else {
         llama_memory_clear(mem, true);
     }
@@ -289,6 +518,12 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeGenerate(
             set_last_error("llama_decode failed during prompt prefill");
             return -4;
         }
+    }
+
+    if (warmup_only) {
+        session->cached_tokens = std::move(prompt_tokens);
+        set_last_error("");
+        return 0;
     }
 
     std::vector<llama_token> new_cached_tokens = prompt_tokens;

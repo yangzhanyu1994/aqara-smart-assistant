@@ -280,6 +280,7 @@ data class V3LocalHomeState(
     val modelRunMode: ModelRunMode = ModelRunMode.CLOUD,
     val hybridAllowCloudFallback: Boolean = false,
     val localModelUseMirror: Boolean = true,
+    val localModelUseGpu: Boolean = true,
 ) {
     override fun toString() = "V3LocalHomeState(redacted)"
 }
@@ -334,6 +335,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             modelRunMode = prefs.modelRunMode(),
             hybridAllowCloudFallback = prefs.hybridAllowCloudFallback(),
             localModelUseMirror = prefs.localModelUseMirror(),
+            localModelUseGpu = prefs.localModelUseGpu(),
         ),
     )
     val state = mutable.asStateFlow()
@@ -1698,7 +1700,12 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     ): String {
         canAutoReloadSavedLocalModel()?.let { savedId ->
             mutable.update { it.copy(assistantHint = "正在自动恢复端侧模型…") }
-            localModelManager.loadModel(savedId)
+            val reloadRes = localModelManager.loadModel(savedId, useGpu = prefs.localModelUseGpu())
+            if (reloadRes.isSuccess) {
+                viewModelScope.launch {
+                    localModelManager.warmupSystemPrompt(buildCompactLocalHomeContextPrompt())
+                }
+            }
         }
         val snap = state.value
         val activeProfile = activeTextProfile()
@@ -3000,7 +3007,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     maybeCheckForUpdateOnForeground(force = false)
                     canAutoReloadSavedLocalModel()?.let { savedId ->
                         viewModelScope.launch {
-                            localModelManager.loadModel(savedId)
+                            val res = localModelManager.loadModel(savedId, useGpu = prefs.localModelUseGpu())
+                            if (res.isSuccess) {
+                                localModelManager.warmupSystemPrompt(buildCompactLocalHomeContextPrompt())
+                            }
                         }
                     }
                 }
@@ -4244,8 +4254,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 val newLocalStats = localModelsState.value.lastInferenceStats
                 val statsHint = if (newLocalStats != null && newLocalStats !== prevLocalStats) {
                     val ttftSec = String.format(java.util.Locale.US, "%.1fs", newLocalStats.ttftMs / 1000.0)
-                    val tpsStr = String.format(java.util.Locale.US, "%.1f tok/s", newLocalStats.tokensPerSecond)
-                    "端侧完成 · 首字 $ttftSec · $tpsStr · ${newLocalStats.generatedTokens} tok"
+                    val tpsStr = String.format(java.util.Locale.US, "%.1f tok/s", newLocalStats.decodeTokensPerSecond)
+                    val backendTag = newLocalStats.backendInfo.substringBefore('(').trim()
+                        .takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                    "端侧完成 · 首字 $ttftSec · 生成 $tpsStr · ${newLocalStats.generatedTokens} tok$backendTag"
                 } else {
                     null
                 }
@@ -4310,6 +4322,15 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         mutable.update { it.copy(localModelUseMirror = useMirror) }
     }
 
+    fun setLocalModelUseGpu(useGpu: Boolean) {
+        prefs.setLocalModelUseGpu(useGpu)
+        mutable.update { it.copy(localModelUseGpu = useGpu) }
+        val loadedId = localModelsState.value.activeLoadedModelId
+        if (!loadedId.isNullOrBlank()) {
+            loadLocalModel(loadedId)
+        }
+    }
+
     fun downloadLocalModel(modelId: String) {
         localModelManager.startDownload(modelId, useMirror = state.value.localModelUseMirror)
     }
@@ -4320,9 +4341,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     fun loadLocalModel(modelId: String) {
         viewModelScope.launch {
-            val res = localModelManager.loadModel(modelId)
+            val res = localModelManager.loadModel(modelId, useGpu = prefs.localModelUseGpu())
             if (res.isSuccess) {
                 prefs.setActiveLocalModelId(modelId)
+                localModelManager.warmupSystemPrompt(buildCompactLocalHomeContextPrompt())
             }
         }
     }
@@ -4831,6 +4853,7 @@ class MainActivity : ComponentActivity() {
                             modelRunMode = screen.modelRunMode,
                             hybridAllowCloudFallback = screen.hybridAllowCloudFallback,
                             localModelUseMirror = screen.localModelUseMirror,
+                            localModelUseGpu = screen.localModelUseGpu,
                             localModelsSnapshot = localModelsSnapshot,
                         ),
                         onSelectDestination = navigate,
@@ -4882,6 +4905,7 @@ class MainActivity : ComponentActivity() {
                         onSetModelRunMode = model::setModelRunMode,
                         onToggleHybridCloudFallback = model::setHybridAllowCloudFallback,
                         onToggleLocalModelMirror = model::setLocalModelUseMirror,
+                        onToggleLocalModelUseGpu = model::setLocalModelUseGpu,
                         onDownloadLocalModel = model::downloadLocalModel,
                         onCancelLocalModelDownload = model::cancelLocalModelDownload,
                         onLoadLocalModel = model::loadLocalModel,

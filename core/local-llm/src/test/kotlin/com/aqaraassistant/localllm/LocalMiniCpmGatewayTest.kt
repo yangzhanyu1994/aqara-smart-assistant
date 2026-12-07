@@ -72,6 +72,8 @@ class LocalMiniCpmGatewayTest {
         assertEquals("off", (proposed.proposal.arguments["action"] as JsonPrimitive).content)
         assertEquals(LlmFinishReason.TOOL_CALLS, finished.reason)
         assertNotNull(recordedStats)
+        assertEquals("FakeGPU·Q8 KV", recordedStats?.backendInfo)
+        assertTrue((recordedStats?.decodeTokensPerSecond ?: 0f) > 0f)
         assertTrue(gw.capabilities.isLocal)
     }
 
@@ -189,6 +191,7 @@ class LocalMiniCpmGatewayTest {
 
         override val isLoaded: Boolean get() = loaded
         override val loadedModelPath: String? get() = if (loaded) "/tmp/fake.gguf" else null
+        override val activeBackendSummary: String = "FakeGPU·Q8 KV"
 
         override suspend fun loadModel(modelPath: String, contextTokens: Int, threads: Int): Result<Unit> {
             loaded = true

@@ -37,15 +37,22 @@ class LocalModelManagerTest {
             assertTrue(okImport.isSuccess)
             val importedSpec = okImport.getOrThrow()
 
-            // 加载成功并暴露 activeGatewayOrNull
-            val loadRes = manager.loadModel(importedSpec.id)
+            // 加载成功并暴露 activeGatewayOrNull 与后端摘要
+            val loadRes = manager.loadModel(importedSpec.id, useGpu = false)
             assertTrue(loadRes.isSuccess)
+            assertEquals(false, fakeEngine.lastUseGpu)
+            assertEquals("CPU 6大核·KleidiAI·Q8 KV", manager.snapshot.value.activeBackendSummary)
             assertEquals(importedSpec.id, manager.snapshot.value.activeLoadedModelId)
             assertNotNull(manager.activeGatewayOrNull())
+
+            // 系统提示词后台预热可正确透传给引擎
+            manager.warmupSystemPrompt("客厅有主灯")
+            assertTrue(fakeEngine.lastWarmupPrompt.orEmpty().contains("<|im_start|>system\n客厅有主灯<|im_end|>"))
 
             // 卸载释放内存
             manager.unloadModel()
             assertNull(manager.snapshot.value.activeLoadedModelId)
+            assertNull(manager.snapshot.value.activeBackendSummary)
             assertNull(manager.activeGatewayOrNull())
 
             // 删除模型释放磁盘空间
@@ -70,16 +77,38 @@ class LocalModelManagerTest {
             private set
         override var loadedModelPath: String? = null
             private set
+        override var activeBackendSummary: String = ""
+            private set
+        var lastUseGpu: Boolean? = null
+            private set
+        var lastWarmupPrompt: String? = null
+            private set
 
-        override suspend fun loadModel(modelPath: String, contextTokens: Int, threads: Int): Result<Unit> {
+        override suspend fun loadModel(modelPath: String, contextTokens: Int, threads: Int): Result<Unit> =
+            loadModel(modelPath, contextTokens, threads, useGpu = true)
+
+        override suspend fun loadModel(
+            modelPath: String,
+            contextTokens: Int,
+            threads: Int,
+            useGpu: Boolean,
+        ): Result<Unit> {
             isLoaded = true
             loadedModelPath = modelPath
+            lastUseGpu = useGpu
+            activeBackendSummary = if (useGpu) "Vulkan GPU·Q8 KV" else "CPU 6大核·KleidiAI·Q8 KV"
+            return Result.success(Unit)
+        }
+
+        override suspend fun warmupPrefix(prompt: String): Result<Unit> {
+            lastWarmupPrompt = prompt
             return Result.success(Unit)
         }
 
         override suspend fun unloadModel() {
             isLoaded = false
             loadedModelPath = null
+            activeBackendSummary = ""
         }
 
         override suspend fun generate(
