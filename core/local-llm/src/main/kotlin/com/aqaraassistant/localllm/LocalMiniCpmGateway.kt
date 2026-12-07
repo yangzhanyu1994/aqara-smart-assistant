@@ -9,6 +9,7 @@ import com.aqaraassistant.llm.LlmGateway
 import com.aqaraassistant.llm.LlmMessage
 import com.aqaraassistant.llm.LlmRequest
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.withTimeoutOrNull
@@ -42,7 +43,35 @@ class LocalMiniCpmGateway(
         if (hasImages && !capabilities.supportsVision) {
             throw LlmException(LlmFailure.INVALID_REQUEST)
         }
-        val useThinkingTemplate = !modelSpec.family.equals("MiniCPM-V", ignoreCase = true)
+        val preferThinkingTemplate = !modelSpec.family.equals("MiniCPM-V", ignoreCase = true)
+        var parsed = runSinglePass(request, useThinkingTemplate = preferThinkingTemplate)
+        if (preferThinkingTemplate && parsed.generatedCount == 0 &&
+            parsed.visibleText.isEmpty() && parsed.proposals.isEmpty()
+        ) {
+            // 部分量化模型在注入空 <think> 块时会直接吐出 EOG，自动退回无 <think> 模板重试一次
+            parsed = runSinglePass(request, useThinkingTemplate = false)
+        }
+
+        if (parsed.proposals.isNotEmpty()) {
+            for (proposal in parsed.proposals) {
+                send(LlmEvent.ToolProposed(proposal))
+            }
+            send(LlmEvent.Finished(LlmFinishReason.TOOL_CALLS))
+        } else {
+            send(LlmEvent.Finished(LlmFinishReason.STOP))
+        }
+    }
+
+    private data class PassOutcome(
+        val generatedCount: Int,
+        val visibleText: String,
+        val proposals: List<com.aqaraassistant.llm.LlmToolProposal>,
+    )
+
+    private suspend fun ProducerScope<LlmEvent>.runSinglePass(
+        request: LlmRequest,
+        useThinkingTemplate: Boolean,
+    ): PassOutcome {
         val prompt = MiniCpmPromptFormatter.format(
             request = request,
             enableThinking = false,
@@ -108,13 +137,10 @@ class LocalMiniCpmGateway(
         if (parsed.proposals.isEmpty() && emittedVisibleChars == 0 && parsed.visibleText.isNotEmpty()) {
             send(LlmEvent.TextDelta(parsed.visibleText))
         }
-        if (parsed.proposals.isNotEmpty()) {
-            for (proposal in parsed.proposals) {
-                send(LlmEvent.ToolProposed(proposal))
-            }
-            send(LlmEvent.Finished(LlmFinishReason.TOOL_CALLS))
-        } else {
-            send(LlmEvent.Finished(LlmFinishReason.STOP))
-        }
+        return PassOutcome(
+            generatedCount = generatedCount,
+            visibleText = parsed.visibleText,
+            proposals = parsed.proposals,
+        )
     }
 }

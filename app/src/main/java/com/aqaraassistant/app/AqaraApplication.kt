@@ -28,7 +28,9 @@ class AqaraApplication : Application(), ViewModelStoreOwner {
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= TRIM_MEMORY_RUNNING_CRITICAL || level >= TRIM_MEMORY_COMPLETE) {
+        // TRIM_MEMORY_UI_HIDDEN (20) 和 TRIM_MEMORY_BACKGROUND (40) 数值大于 RUNNING_CRITICAL (15)，
+        // 仅在真正极端低内存告警时卸载端侧模型，防止切后台或息屏误卸载。
+        if (level == TRIM_MEMORY_RUNNING_CRITICAL || level >= TRIM_MEMORY_COMPLETE) {
             lowMemoryTrimHandler?.invoke()
         }
     }

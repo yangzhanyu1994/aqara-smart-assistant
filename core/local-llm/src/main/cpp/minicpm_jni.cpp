@@ -18,8 +18,9 @@ namespace {
 struct MiniCpmSession {
     llama_model * model = nullptr;
     llama_context * ctx = nullptr;
-    int32_t n_ctx = 4096;
+    int32_t n_ctx = 2048;
     int32_t n_batch = 512;
+    std::vector<llama_token> cached_tokens;
     std::atomic<bool> cancel_requested{false};
 };
 
@@ -119,13 +120,15 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeLoadModel(
     const int32_t safe_ctx = std::max<int32_t>(512, std::min<int32_t>(n_ctx, 16384));
     const int32_t safe_threads = std::max<int32_t>(1, std::min<int32_t>(n_threads, 8));
     const int32_t safe_batch = std::min<int32_t>(512, safe_ctx);
+    const int32_t safe_batch_threads = std::max<int32_t>(safe_threads, std::min<int32_t>(6, safe_threads + 2));
 
     llama_context_params cparams = llama_context_default_params();
     cparams.n_ctx = static_cast<uint32_t>(safe_ctx);
     cparams.n_batch = static_cast<uint32_t>(safe_batch);
-    cparams.n_ubatch = static_cast<uint32_t>(std::min<int32_t>(256, safe_batch));
+    cparams.n_ubatch = static_cast<uint32_t>(safe_batch);
     cparams.n_threads = safe_threads;
-    cparams.n_threads_batch = safe_threads;
+    cparams.n_threads_batch = safe_batch_threads;
+    cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
 
     session->ctx = llama_init_from_model(session->model, cparams);
     if (!session->ctx) {
@@ -135,8 +138,9 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeLoadModel(
     }
     session->n_ctx = safe_ctx;
     session->n_batch = safe_batch;
+    session->cached_tokens.clear();
     set_last_error("");
-    LOGI("Loaded GGUF model (n_ctx=%d, threads=%d)", safe_ctx, safe_threads);
+    LOGI("Loaded GGUF model (n_ctx=%d, threads=%d, batch_threads=%d, flash_attn=1)", safe_ctx, safe_threads, safe_batch_threads);
     return reinterpret_cast<jlong>(session);
 }
 
@@ -207,9 +211,6 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeGenerate(
         return -1;
     }
 
-    // 清空上一轮 KV Cache，保证上下文状态完全由 Kotlin 编排层精确控制
-    llama_memory_clear(llama_get_memory(session->ctx), true);
-
     // 1) Tokenize（parse_special=true 以识别 <|im_start|> 等控制标记）
     int32_t n_prompt_est = -llama_tokenize(
         vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
@@ -231,22 +232,47 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeGenerate(
     prompt_tokens.resize(static_cast<size_t>(n_prompt));
 
     if (n_prompt >= session->n_ctx - 32) {
-        set_last_error("Prompt exceeds local context window");
+        set_last_error("Prompt exceeds local context window (" + std::to_string(n_prompt) + "/" + std::to_string(session->n_ctx) + ")");
         return -2; // CONTEXT_EXCEEDED
     }
 
-    // 2) 分批 Prefill
-    for (int32_t offset = 0; offset < n_prompt; offset += session->n_batch) {
+    // 1.5) 计算 Prefix KV Cache 公共前缀，至少保留最后 1 个 token 重新 decode 以产生采样 logits
+    const size_t max_common = std::min(
+        session->cached_tokens.size(),
+        prompt_tokens.size() > 1 ? prompt_tokens.size() - 1 : static_cast<size_t>(0)
+    );
+    size_t common_prefix = 0;
+    while (common_prefix < max_common && session->cached_tokens[common_prefix] == prompt_tokens[common_prefix]) {
+        ++common_prefix;
+    }
+
+    llama_memory_t mem = llama_get_memory(session->ctx);
+    if (common_prefix > 0) {
+        if (!llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(common_prefix), -1)) {
+            // 部分混合注意力模型（如 qwen35）不支持局部删除，安全回退至全量重算
+            llama_memory_clear(mem, true);
+            common_prefix = 0;
+        }
+    } else {
+        llama_memory_clear(mem, true);
+    }
+
+    // 2) 分批增量 Prefill（跳过已命中的 Prefix KV Cache）
+    for (int32_t offset = static_cast<int32_t>(common_prefix); offset < n_prompt; offset += session->n_batch) {
         if (session->cancel_requested.load(std::memory_order_acquire)) {
+            session->cached_tokens.clear();
             return -3; // CANCELLED
         }
         int32_t chunk = std::min<int32_t>(session->n_batch, n_prompt - offset);
         llama_batch batch = llama_batch_get_one(prompt_tokens.data() + offset, chunk);
         if (llama_decode(session->ctx, batch) != 0) {
+            session->cached_tokens.clear();
             set_last_error("llama_decode failed during prompt prefill");
             return -4;
         }
     }
+
+    std::vector<llama_token> new_cached_tokens = prompt_tokens;
 
     // 3) 配置 Sampler Chain
     auto sparams = llama_sampler_chain_default_params();
@@ -267,6 +293,7 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeGenerate(
 
     for (int32_t step = 0; step < max_new; ++step) {
         if (session->cancel_requested.load(std::memory_order_acquire)) {
+            session->cached_tokens.clear();
             llama_sampler_free(sampler);
             return -3;
         }
@@ -292,6 +319,7 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeGenerate(
             if (stop_pos > 0) {
                 int rc = emit_bytes(env, callback, on_bytes, accumulated_tail.data(), stop_pos);
                 if (rc < 0) {
+                    session->cached_tokens.clear();
                     llama_sampler_free(sampler);
                     return -5;
                 }
@@ -304,10 +332,12 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeGenerate(
             size_t flush_len = accumulated_tail.size() - 14;
             int rc = emit_bytes(env, callback, on_bytes, accumulated_tail.data(), flush_len);
             if (rc < 0) {
+                session->cached_tokens.clear();
                 llama_sampler_free(sampler);
                 return -5;
             }
             if (rc == 0) {
+                session->cached_tokens.clear();
                 llama_sampler_free(sampler);
                 return -3;
             }
@@ -317,10 +347,12 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeGenerate(
         generated++;
         llama_batch next_batch = llama_batch_get_one(&next_tok, 1);
         if (llama_decode(session->ctx, next_batch) != 0) {
+            session->cached_tokens.clear();
             set_last_error("llama_decode failed during token generation");
             llama_sampler_free(sampler);
             return -4;
         }
+        new_cached_tokens.push_back(next_tok);
     }
 
     if (!accumulated_tail.empty()) {
@@ -329,12 +361,17 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeGenerate(
         if (final_len > 0) {
             int rc = emit_bytes(env, callback, on_bytes, accumulated_tail.data(), final_len);
             if (rc < 0) {
+                session->cached_tokens.clear();
                 llama_sampler_free(sampler);
                 return -5;
             }
         }
     }
 
+    session->cached_tokens = std::move(new_cached_tokens);
+    if (generated == 0) {
+        set_last_error("Model emitted EOG immediately (0 tokens, n_prompt=" + std::to_string(n_prompt) + ")");
+    }
     llama_sampler_free(sampler);
     return generated;
 }

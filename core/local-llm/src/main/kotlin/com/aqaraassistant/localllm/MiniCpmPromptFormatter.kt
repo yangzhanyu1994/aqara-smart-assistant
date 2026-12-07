@@ -4,6 +4,8 @@ import com.aqaraassistant.llm.LlmMessage
 import com.aqaraassistant.llm.LlmRequest
 import com.aqaraassistant.llm.LlmToolDefinition
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -101,8 +103,8 @@ object MiniCpmPromptFormatter {
                     "function",
                     buildJsonObject {
                         put("name", tool.name)
-                        put("description", tool.description)
-                        put("parameters", tool.inputSchema)
+                        put("description", tool.description.take(64))
+                        put("parameters", compactSchema(tool.inputSchema))
                     },
                 )
             }
@@ -115,6 +117,20 @@ object MiniCpmPromptFormatter {
                 "<function name=\"function-name\"><param name=\"param-name\">param-value</param></function>\n" +
                 "- param-value may be multi-line. If it contains <, & or newline characters, wrap it in a CDATA block: <param name=\"param-name\"><![CDATA[...multi-line value...]]></param>",
         )
+    }
+
+    /** 剥离工具参数中冗长的说明文本，保留 type / properties / enum / required 等关键约束以压缩端侧 Token。 */
+    private fun compactSchema(schema: JsonObject): JsonObject = buildJsonObject {
+        for ((k, v) in schema) {
+            if (k == "description" || k == "title" || k == "examples") continue
+            put(k, compactElement(v))
+        }
+    }
+
+    private fun compactElement(element: JsonElement): JsonElement = when (element) {
+        is JsonObject -> compactSchema(element)
+        is JsonArray -> JsonArray(element.map(::compactElement))
+        else -> element
     }
 
     private fun renderFunctionCallXml(name: String, args: JsonObject): String = buildString {

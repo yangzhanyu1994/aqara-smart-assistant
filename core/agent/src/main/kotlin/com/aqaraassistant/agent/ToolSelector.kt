@@ -21,6 +21,9 @@ object ToolSelector {
     private val queryOrCheckKeywords = listOf(
         "睡", "检查", "状态", "开着", "没关", "多少", "哪些", "全部", "家里", "看", "查", "传感器",
         "温度", "湿度", "门窗", "人体", "关掉", "关闭所有", "全部关", "电影", "影院", "观影", "窗帘",
+        "打开", "开启", "关闭", "开灯", "关灯", "亮一点", "暗一点", "暖一点", "冷一点",
+        "灯", "亮度", "色温", "空调", "风扇", "插座", "开关", "门锁", "安防", "设备",
+        "客厅", "卧室", "主卧", "次卧", "书房", "餐厅", "阳台", "玄关", "厨房", "走廊", "卫生间", "全屋",
     )
     private val sceneKeywords = listOf(
         "场景", "模式", "会客", "观影", "电影", "回家", "离家", "睡眠", "创建场景", "设置",
@@ -29,10 +32,11 @@ object ToolSelector {
         "定时", "每天", "点叫我", "闹钟", "分钟后", "自动化", "蓝牙", "围栏", "wifi", "触发",
     )
     private val calendarTimeKeywords = listOf(
-        "时间", "几点", "日期", "星期", "日程", "日历", "会议", "提醒", "安排", "今天", "明天",
+        "时间", "几点", "日期", "星期", "几号", "周几", "日程", "日历", "会议", "提醒", "安排",
+        "今天有什么", "今天日程", "今天安排", "明天有什么", "明天日程", "明天安排",
     )
     private val locationKeywords = listOf(
-        "位置", "哪里", "城市", "天气", "定位", "区",
+        "位置", "哪里", "城市", "天气", "定位", "区域", "所在区", "市区",
     )
     private val memoryKeywords = listOf(
         "记住", "偏好", "习惯", "喜欢", "记忆",
@@ -103,10 +107,6 @@ object ToolSelector {
             addIfPresent("aqara__device_log_inquiry")
         }
 
-        for (core in coreControlTools) {
-            addIfPresent(core)
-        }
-
         if (picked.size < maxLocalTools && (lower.contains("搜索") || lower.contains("查一下") || lower.contains("联网"))) {
             for (tool in allTools) {
                 if (picked.size >= maxLocalTools) break
@@ -117,7 +117,12 @@ object ToolSelector {
         }
 
         if (picked.isEmpty()) {
-            return allTools.take(maxLocalTools)
+            // 纯闲聊/问候等无任何家居与功能意图的指令，不向端侧模型注入冗长工具 Schema
+            return emptyList()
+        }
+
+        for (core in coreControlTools) {
+            addIfPresent(core)
         }
         return picked.values.toList()
     }

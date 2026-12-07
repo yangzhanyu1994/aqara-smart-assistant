@@ -119,6 +119,7 @@ class LocalModelManager internal constructor(
     private val sha256Cache = mutableMapOf<String, String>()
     @Volatile private var loadingModelId: String? = null
     @Volatile private var activeModelId: String? = null
+    @Volatile private var activeContextTokens: Int = 2048
 
     private val mutableSnapshot = MutableStateFlow(LocalModelsSnapshot())
     val snapshot: StateFlow<LocalModelsSnapshot> = mutableSnapshot.asStateFlow()
@@ -286,13 +287,20 @@ class LocalModelManager internal constructor(
         }
     }
 
-    suspend fun loadModel(modelId: String, contextTokens: Int = 4096): Result<LocalModelSpec> = withContext(Dispatchers.IO) {
+    suspend fun loadModel(modelId: String, contextTokens: Int = 0): Result<LocalModelSpec> = withContext(Dispatchers.IO) {
         val spec = findSpec(modelId) ?: return@withContext Result.failure(IllegalArgumentException("未知模型：$modelId"))
         val file = File(modelsDir, spec.fileName)
         if (!file.exists() || !verifyGgufMagic(file)) {
             errorById[modelId] = "模型文件缺失或格式损坏"
             refreshSnapshot()
             return@withContext Result.failure(IllegalStateException("模型文件缺失或校验失败"))
+        }
+        val targetContext = if (contextTokens > 0) {
+            contextTokens
+        } else if (spec.sizeBytes < 1_000_000_000L) {
+            2048
+        } else {
+            3072
         }
         val resources = resourceReader()
         if (resources.availableRamMb in 1 until (spec.minRamMb / 2L)) {
@@ -303,10 +311,11 @@ class LocalModelManager internal constructor(
         }
         loadingModelId = modelId
         refreshSnapshot("正在加载 ${spec.displayName}…")
-        val loaded = engine.loadModel(file.absolutePath, contextTokens = contextTokens)
+        val loaded = engine.loadModel(file.absolutePath, contextTokens = targetContext)
         loadingModelId = null
         if (loaded.isSuccess) {
             activeModelId = modelId
+            activeContextTokens = targetContext
             refreshSnapshot("✓ 端侧模型已就绪：${spec.displayName}")
             Result.success(spec)
         } else {
@@ -322,6 +331,7 @@ class LocalModelManager internal constructor(
         engine.cancelGeneration()
         engine.unloadModel()
         activeModelId = null
+        activeContextTokens = 2048
         refreshSnapshot("已卸载本地模型并释放内存")
     }
 
@@ -348,7 +358,7 @@ class LocalModelManager internal constructor(
     }
 
     /** 若当前模型已加载则创建统一网关实例。 */
-    fun activeGatewayOrNull(contextTokens: Int = 4096): LocalMiniCpmGateway? {
+    fun activeGatewayOrNull(contextTokens: Int = activeContextTokens): LocalMiniCpmGateway? {
         val id = activeModelId ?: return null
         if (!engine.isLoaded) return null
         val spec = findSpec(id) ?: return null
