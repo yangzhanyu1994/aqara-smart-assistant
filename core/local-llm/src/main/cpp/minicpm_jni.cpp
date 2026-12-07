@@ -81,6 +81,25 @@ size_t find_stop_marker(const std::string & text) {
     return std::min(p1, p2);
 }
 
+// 检测最近生成的 token 序列是否陷入长度为 1..8 的连续重复周期（>= 5 次），防止小模型复读刷屏
+bool has_repetition_loop(const std::vector<llama_token> & tokens) {
+    const size_t total = tokens.size();
+    for (size_t period = 1; period <= 8; ++period) {
+        const size_t need = period * 5;
+        if (total < need) continue;
+        bool matched = true;
+        const size_t start = total - need;
+        for (size_t i = 0; i < need - period; ++i) {
+            if (tokens[start + i] != tokens[start + i + period]) {
+                matched = false;
+                break;
+            }
+        }
+        if (matched) return true;
+    }
+    return false;
+}
+
 } // namespace
 
 extern "C" {
@@ -128,7 +147,7 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeLoadModel(
     cparams.n_ubatch = static_cast<uint32_t>(safe_batch);
     cparams.n_threads = safe_threads;
     cparams.n_threads_batch = safe_batch_threads;
-    cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+    cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
 
     session->ctx = llama_init_from_model(session->model, cparams);
     if (!session->ctx) {
@@ -274,13 +293,18 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeGenerate(
 
     std::vector<llama_token> new_cached_tokens = prompt_tokens;
 
-    // 3) 配置 Sampler Chain
+    // 3) 配置 Sampler Chain（补齐 top_k + 重复惩罚，抑制 1B 小模型复读退化）
     auto sparams = llama_sampler_chain_default_params();
     llama_sampler * sampler = llama_sampler_chain_init(sparams);
     if (temperature <= 0.01f) {
         llama_sampler_chain_add(sampler, llama_sampler_init_greedy());
     } else {
+        llama_sampler_chain_add(sampler, llama_sampler_init_top_k(40));
         llama_sampler_chain_add(sampler, llama_sampler_init_top_p(top_p, 1));
+        llama_sampler_chain_add(
+            sampler,
+            llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 64, 1.15f, 0.05f, 0.0f)
+        );
         llama_sampler_chain_add(sampler, llama_sampler_init_temp(temperature));
         llama_sampler_chain_add(sampler, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
     }
@@ -289,6 +313,7 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeGenerate(
     const int32_t max_new = std::max<int32_t>(1, std::min<int32_t>(max_tokens, session->n_ctx - n_prompt));
     int32_t generated = 0;
     std::string accumulated_tail;
+    std::vector<llama_token> recent_generated_tokens;
     char piece_buf[256];
 
     for (int32_t step = 0; step < max_new; ++step) {
@@ -299,6 +324,11 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeGenerate(
         }
         llama_token next_tok = llama_sampler_sample(sampler, session->ctx, -1);
         if (llama_vocab_is_eog(vocab, next_tok)) {
+            break;
+        }
+        recent_generated_tokens.push_back(next_tok);
+        if (has_repetition_loop(recent_generated_tokens)) {
+            LOGE("Repetition loop detected at step=%d, stopping early", step);
             break;
         }
         // special=true 保证 <function>/<param>/<think> 等 XML/结构标签不被静默吞掉

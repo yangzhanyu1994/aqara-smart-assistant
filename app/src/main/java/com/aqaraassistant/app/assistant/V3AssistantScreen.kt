@@ -32,7 +32,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import com.aqaraassistant.app.R
 import com.aqaraassistant.app.home.FlowVoiceInputChatField
 import com.aqaraassistant.app.home.FlowVoiceInputIdleHint
@@ -416,8 +420,13 @@ private fun V3ChatSurface(
                             )
                         }
                         !state.textEntryEnabled -> {
+                            val disabledHint = when {
+                                state.mode == V3AssistantMode.Processing -> "正在推理思考中…"
+                                state.connectionLabel?.contains("端侧") == true -> "请先在「我的」加载端侧模型"
+                                else -> "请先在「我的」配置 API Key"
+                            }
                             FlowVoiceInputIdleHint(
-                                hint = "请先在「我的」配置 API Key",
+                                hint = disabledHint,
                                 hintColor = palette.secondaryText,
                             )
                         }
@@ -470,8 +479,9 @@ private fun ChatBubble(
                 .border(0.8.dp, glassBorder, shape)
                 .padding(horizontal = 14.dp, vertical = 10.dp),
         ) {
+            val displayRaw = message.text.ifBlank { if (message.streaming || pending) "…" else "" }
             Text(
-                text = message.text.ifBlank { if (message.streaming || pending) "…" else "" },
+                text = formatBoldMarkdown(displayRaw),
                 color = when {
                     message.role == V3ChatRole.Tool -> Color(0xFFA8F0D8)
                     pending -> Color.White.copy(alpha = 0.82f)
@@ -480,6 +490,27 @@ private fun ChatBubble(
                 fontSize = if (message.role == V3ChatRole.Tool) 13.sp else 15.sp,
                 lineHeight = if (message.role == V3ChatRole.Tool) 18.sp else 22.sp,
             )
+        }
+    }
+}
+
+private val boldMarkdownRegex = Regex("""\*\*(.+?)\*\*""")
+
+private fun formatBoldMarkdown(raw: String): AnnotatedString {
+    if (!raw.contains("**")) return AnnotatedString(raw)
+    return buildAnnotatedString {
+        var cursor = 0
+        for (match in boldMarkdownRegex.findAll(raw)) {
+            if (match.range.first > cursor) {
+                append(raw.substring(cursor, match.range.first))
+            }
+            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                append(match.groupValues[1])
+            }
+            cursor = match.range.last + 1
+        }
+        if (cursor < raw.length) {
+            append(raw.substring(cursor))
         }
     }
 }

@@ -116,4 +116,49 @@ class MiniCpmPromptAndParserTest {
         assertFalse(prompt.contains("<think>"))
         assertTrue(prompt.endsWith("<|im_start|>assistant\n"))
     }
+
+    @Test
+    fun formatsAndParsesQwenXmlToolCallSyntaxForMiniCpmV47() {
+        val req = LlmRequest(
+            model = "minicpm-v-4.7-1b",
+            messages = listOf(
+                LlmMessage.System("你是家居助手"),
+                LlmMessage.User("打开客厅主灯调到50%"),
+            ),
+            tools = listOf(controlLightTool),
+        )
+        val prompt = MiniCpmPromptFormatter.format(
+            req,
+            enableThinking = false,
+            useThinkingTemplate = false,
+            toolSyntax = LocalToolSyntax.QWEN_XML_TOOL_CALL,
+        )
+        assertTrue(prompt.contains("<tool_call>"))
+        assertTrue(prompt.contains("<function=example_function_name>"))
+        assertTrue(prompt.contains("<parameter=example_parameter_1>"))
+
+        val qwenOutput = """
+            <tool_call>
+            <function=control_light>
+            <parameter=device_name>
+            客厅主灯
+            </parameter>
+            <parameter=action>
+            on
+            </parameter>
+            <parameter=brightness>
+            50
+            </parameter>
+            </function>
+            </tool_call>
+        """.trimIndent()
+        val parsed = MiniCpmOutputParser.parse(qwenOutput, listOf(controlLightTool))
+        assertEquals("", parsed.visibleText)
+        assertEquals(1, parsed.proposals.size)
+        val prop = parsed.proposals.single()
+        assertEquals("control_light", prop.name)
+        assertEquals("客厅主灯", (prop.arguments["device_name"] as JsonPrimitive).content)
+        assertEquals("on", (prop.arguments["action"] as JsonPrimitive).content)
+        assertEquals(50, (prop.arguments["brightness"] as JsonPrimitive).intOrNull)
+    }
 }

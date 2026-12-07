@@ -494,10 +494,18 @@ fun V3SettingsScreen(
                                         LocalModelInstallState.LOADED -> "● 当前运行中（${sizeMb}MB）"
                                         LocalModelInstallState.ERROR -> "错误：${entry.errorMessage ?: "请重试"}"
                                     }
+                                    val (badgeText, badgeColor) = when (entry.state) {
+                                        LocalModelInstallState.LOADED -> "运行中" to Color(0xFF22C55E)
+                                        LocalModelInstallState.DOWNLOADED -> "已下载" to Color(0xFF38BDF8)
+                                        LocalModelInstallState.DOWNLOADING, LocalModelInstallState.LOADING -> "处理中" to Color(0xFF38BDF8)
+                                        LocalModelInstallState.NOT_INSTALLED -> "未下载" to Color(0xFF94A3B8)
+                                        LocalModelInstallState.ERROR -> "异常" to Color(0xFFEF4444)
+                                    }
                                     SettingRow(
                                         entry.spec.displayName + if (entry.spec.recommended) " · 推荐" else "",
                                         subtitle,
-                                        ready = entry.state == LocalModelInstallState.LOADED,
+                                        badgeText = badgeText,
+                                        badgeColor = badgeColor,
                                     )
                                     when (entry.state) {
                                         LocalModelInstallState.NOT_INSTALLED, LocalModelInstallState.ERROR -> {
@@ -1132,6 +1140,8 @@ internal fun SettingRow(
     title: String,
     subtitle: String,
     ready: Boolean? = null,
+    badgeText: String? = null,
+    badgeColor: Color? = null,
     onClick: (() -> Unit)? = null,
 ) {
     val palette = LocalV3Glass.current
@@ -1144,15 +1154,17 @@ internal fun SettingRow(
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SettingText(title, 15, 21)
-                if (ready != null) {
+                if (ready != null || badgeText != null) {
+                    val resolvedText = badgeText ?: if (ready == true) "已配置成功" else "待配置"
+                    val resolvedColor = badgeColor ?: if (ready == true) Color(0xFF22C55E) else Color(0xFFEF4444)
                     Box(
                         Modifier.clip(RoundedCornerShape(9.dp))
-                            .background(if (ready) Color(0x3322C55E) else Color(0x33EF4444))
+                            .background(resolvedColor.copy(alpha = 0.2f))
                             .padding(horizontal = 7.dp, vertical = 2.dp),
                     ) {
                         Text(
-                            if (ready) "已配置成功" else "待配置",
-                            color = if (ready) Color(0xFF22C55E) else Color(0xFFEF4444),
+                            resolvedText,
+                            color = resolvedColor,
                             fontSize = 11.sp,
                         )
                     }

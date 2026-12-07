@@ -192,6 +192,21 @@ class SmartHomeAgentOrchestrator(
 
                 lastReply = buffer.toString().trim()
                 if (finish == LlmFinishReason.STOP && lastReply.isNotBlank()) {
+                    val lastUserPrompt = history.lastOrNull { it is LlmMessage.User }
+                        ?.let { (it as LlmMessage.User).text }
+                        .orEmpty()
+                    if (totalToolCalls == 0 && !anyWriteVerified &&
+                        isExplicitControlRequest(lastUserPrompt) &&
+                        looksLikeClaimedDeviceAction(lastReply)
+                    ) {
+                        return@withTimeoutOrNull AgentTurnResult(
+                            reply = "本次未调用任何设备控制工具，无法确认家中设备状态已变更，请重试或切换支持工具调用的模型。",
+                            status = AgentExecutionStatus.FAILED,
+                            traces = traces.toList(),
+                            metrics = buildMetrics(modelName, startedAt, firstTokenAt, totalToolCalls, selectedTools.size),
+                            credentialVerified = false,
+                        )
+                    }
                     credentialVerified = true
                     val finalReply = buildHonestGuardSummary(
                         baseReply = lastReply,
@@ -298,6 +313,24 @@ class SmartHomeAgentOrchestrator(
     )
 
     companion object {
+        private val questionIndicators = listOf("?", "？", "吗", "哪些", "是不是", "有没有", "怎么", "为什么", "能帮我", "可以吗")
+        private val explicitControlRegex = Regex(
+            "(打开|开启|关闭|关掉|熄灭|调到|调至|调节|设为|设置|调亮|调暗|调暖|调冷|开灯|关灯|执行|运行|启动).*(灯|灯带|射灯|台灯|吸顶灯|吊灯|开关|窗帘|空调|风扇|插座|设备|亮度|色温|模式|场景)|(把|将).*(打开|关闭|关掉|调到|调至|设为)",
+        )
+        private val claimedActionRegex = Regex(
+            "(已打开|已开启|已关闭|已关好|已调至|已调节|已设为|已激活|均已开启|均已关闭|已成功打开|已成功关闭|已为您执行|已启用)",
+        )
+
+        internal fun isExplicitControlRequest(prompt: String): Boolean {
+            val clean = prompt.trim()
+            if (clean.isEmpty()) return false
+            if (questionIndicators.any { clean.contains(it) }) return false
+            return explicitControlRegex.containsMatchIn(clean)
+        }
+
+        internal fun looksLikeClaimedDeviceAction(reply: String): Boolean =
+            claimedActionRegex.containsMatchIn(reply)
+
         private fun defaultIsWriteTool(name: String): Boolean =
             name in setOf("control_light", "run_scene", "create_ai_scene", "create_automation") ||
                 name.startsWith("aqara__") && (
