@@ -12,7 +12,7 @@ name: Private Android release
         type: string
         required: true
       acceptance_url:
-        description: 'Private GitHub issue comment recording completed design verification for this commit'
+        description: 'GitHub issue comment recording completed design verification for this commit'
         type: string
         required: true
       design_accepted:
@@ -37,7 +37,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Require main, private visibility and explicit acceptance input
+      - name: Require main and explicit acceptance input
         env:
           GH_TOKEN: ${{ github.token }}
           ACCEPTED: ${{ inputs.design_accepted }}
@@ -55,7 +55,6 @@ jobs:
           prefix="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/issues/"
           [[ "$ACCEPTANCE_URL" == "$prefix"* ]]
           [[ "${ACCEPTANCE_URL#"$prefix"}" =~ ^[1-9][0-9]*#issuecomment-[1-9][0-9]*$ ]]
-          [[ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)" == private ]]
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
 
   build:
@@ -246,7 +245,7 @@ jobs:
         with:
           name: private-release-assets-${{ github.run_id }}-${{ github.run_attempt }}
           path: release-assets
-      - name: Publish verified APK and checksum to the private repository
+      - name: Publish verified APK and checksum to the repository
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
@@ -268,11 +267,10 @@ jobs:
           [[ "$(sha256sum -- "$apk")" == "$(cat -- "$checksum")" ]]
           apk_digest="$(sha256sum -- "$apk" | cut -d' ' -f1)"
           checksum_digest="$(sha256sum -- "$checksum" | cut -d' ' -f1)"
-          verify_private_main() {
-            [[ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)" == private ]] &&
-              [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
+          verify_main() {
+            [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
           }
-          verify_private_main
+          verify_main
           # Fail on any API error except a confirmed missing release.
           status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
             --header "Authorization: Bearer $GH_TOKEN" \
@@ -282,7 +280,7 @@ jobs:
           # Atomic create: an existing tag causes the request to fail; never move it.
           gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
             -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" --silent
-          printf 'Private Android APK\n\nCommit: %s\n\nVersion code: %s\n\nDesign acceptance: %s\n' \
+          printf 'Android APK\n\nCommit: %s\n\nVersion code: %s\n\nDesign acceptance: %s\n' \
             "$GITHUB_SHA" "$VERSION_CODE" "$ACCEPTANCE_URL" > "$RUNNER_TEMP/release-notes.md"
           gh release create "$tag" "$apk" "$checksum" --repo "$GITHUB_REPOSITORY" \
             --draft --verify-tag --title "Aqara Smart Assistant $tag" --notes-file "$RUNNER_TEMP/release-notes.md"
@@ -306,6 +304,6 @@ jobs:
                and ((.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))
                     or (.user.type == "Bot" and .performed_via_github_app != null))
                and (.body | split("\n") | map(rtrimstr("\r")) | index($marker) != null)' >/dev/null
-          verify_private_main
+          verify_main
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false
