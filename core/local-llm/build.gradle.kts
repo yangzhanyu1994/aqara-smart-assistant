@@ -75,7 +75,7 @@ android {
                     "-DGGML_BACKEND_DL=OFF",
                     "-DGGML_CPU_ALL_VARIANTS=OFF",
                     "-DGGML_OPENMP=OFF",
-                    "-DGGML_LLAMAFILE=OFF",
+                    "-DGGML_LLAMAFILE=ON",
                     "-DLLAMA_BUILD_TESTS=OFF",
                     "-DLLAMA_BUILD_EXAMPLES=OFF",
                     "-DLLAMA_BUILD_SERVER=OFF",

@@ -2,7 +2,7 @@ package com.aqaraassistant.localllm
 
 /** 单次推理采样与上下文参数。 */
 data class LocalGenerationConfig(
-    val maxTokens: Int = 768,
+    val maxTokens: Int = 512,
     val temperature: Float = 0.25f,
     val topP: Float = 0.9f,
     val timeoutMs: Long = 90_000L,

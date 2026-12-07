@@ -58,6 +58,26 @@ class SmartHomeAgentOrchestratorTest {
     }
 
     @Test
+    fun toolSelectorReturnsZeroToolsForSmallTalkAndSubsetsControlIntents() {
+        val smallTalk = ToolSelector.selectToolsForPrompt(
+            prompt = "你好，今天过得怎么样？",
+            allTools = sampleTools(),
+            isLocalModel = true,
+            maxLocalTools = 4,
+        )
+        assertTrue(smallTalk.isEmpty())
+
+        val control = ToolSelector.selectToolsForPrompt(
+            prompt = "打开客厅主灯",
+            allTools = sampleTools(),
+            isLocalModel = true,
+            maxLocalTools = 4,
+        )
+        assertTrue(control.size in 1..4)
+        assertTrue(control.any { it.name == "control_light" || it.name == "aqara__device_status_control" })
+    }
+
+    @Test
     fun executesBedtimeCheckMultiStepLoopAndReportsVerifiedSuccess() = runBlocking {
         var turn = 0
         val gateway = object : LlmGateway {

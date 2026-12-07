@@ -142,6 +142,43 @@ class LocalMiniCpmGatewayTest {
         assertTrue(!crossThreadEngine.capturedPrompt.contains("<think>"))
     }
 
+    @Test
+    fun retriesWithoutThinkingTemplateWhenThinkingPassEmitsZeroTokens() = runBlocking {
+        val prompts = mutableListOf<String>()
+        val retryEngine = object : LocalInferenceEngine {
+            override val isLoaded: Boolean = true
+            override val loadedModelPath: String = "/tmp/fake.gguf"
+
+            override suspend fun loadModel(modelPath: String, contextTokens: Int, threads: Int) = Result.success(Unit)
+            override suspend fun unloadModel() = Unit
+            override fun cancelGeneration() = Unit
+
+            override suspend fun generate(
+                prompt: String,
+                config: LocalGenerationConfig,
+                onTokenPiece: suspend (String) -> Unit,
+            ): Result<Int> {
+                prompts += prompt
+                return if (prompt.contains("<think>")) {
+                    // 模拟首 token 直接 EOG 无输出
+                    Result.success(0)
+                } else {
+                    onTokenPiece("你好，")
+                    onTokenPiece("已就绪。")
+                    Result.success(4)
+                }
+            }
+        }
+
+        val gw = LocalMiniCpmGateway(sampleSpec, retryEngine)
+        val events = gw.stream(LlmRequest("minicpm5-2b", listOf(LlmMessage.User("你好")))).toList()
+        val text = events.filterIsInstance<LlmEvent.TextDelta>().joinToString("") { it.text }
+        assertEquals(2, prompts.size)
+        assertTrue(prompts[0].contains("<think>"))
+        assertTrue(!prompts[1].contains("<think>"))
+        assertEquals("你好，已就绪。", text)
+    }
+
     private class FakeLocalEngine(
         private var loaded: Boolean,
         private val pieces: List<String> = listOf("ok"),

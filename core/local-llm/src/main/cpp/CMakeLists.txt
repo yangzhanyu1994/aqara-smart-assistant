@@ -12,9 +12,10 @@ if(NOT DEFINED LLAMA_CPP_DIR OR NOT EXISTS "${LLAMA_CPP_DIR}/CMakeLists.txt")
 endif()
 
 if(ANDROID_ABI STREQUAL "arm64-v8a")
-    # 兼容 Android ARMv8.2-A + dotprod + fp16（适配三星 W25 等骁龙终端）
-    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O3 -ffunction-sections -fdata-sections -march=armv8.2-a+dotprod+fp16")
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -ffunction-sections -fdata-sections -march=armv8.2-a+dotprod+fp16")
+    # 兼容 Android ARMv8.2-A + dotprod + fp16 + i8mm（适配三星 W25 骁龙终端矩阵加速）
+    set(GGML_CPU_ARM_ARCH "armv8.2-a+dotprod+fp16+i8mm" CACHE STRING "" FORCE)
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O3 -ffunction-sections -fdata-sections -march=armv8.2-a+dotprod+fp16+i8mm")
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -ffunction-sections -fdata-sections -march=armv8.2-a+dotprod+fp16+i8mm")
 elseif(ANDROID_ABI STREQUAL "x86_64")
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O3 -ffunction-sections -fdata-sections")
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -ffunction-sections -fdata-sections")

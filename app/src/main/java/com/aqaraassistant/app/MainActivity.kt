@@ -118,6 +118,7 @@ import com.aqaraassistant.app.model.hydrateTextModelProfiles
 import com.aqaraassistant.app.model.openTextModelGateway
 import com.aqaraassistant.app.model.textModelSupportsTools
 import com.aqaraassistant.app.storage.ModelRunMode
+import com.aqaraassistant.localllm.LocalModelInstallState
 import com.aqaraassistant.localllm.LocalModelManager
 import com.aqaraassistant.app.location.HomeLocationChip
 import com.aqaraassistant.app.location.HomeLocationResolver
@@ -1168,6 +1169,36 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         return if (ep.isNotEmpty() && !ep.startsWith("lumi.", ignoreCase = true)) ep else deviceName.trim()
     }
 
+    private fun buildCompactLocalHomeContextPrompt(): String {
+        val customNames = prefs.customNames()
+        val hiddenIds = prefs.hiddenIds()
+        val devicesCompact = deviceBindings.values
+            .filter { it.stableId !in hiddenIds }
+            .take(24)
+            .joinToString(";") { binding ->
+                val display = customNames[binding.stableId] ?: defaultCardName(binding.endpointName, binding.deviceName)
+                val st = deviceStatusesByKey[binding.key]?.summary ?: "未知"
+                "${binding.roomName}:$display[$st]"
+            }
+        val scenes = (syncedScenes.map { it.name } + aiScenesMutable.value.map { it.name }).distinct().take(12)
+        return buildString {
+            append("你是家居AI助手，请简短中文回复。仅可依据工具真实结果回答，未执行成功严禁谎称完成。")
+            if (devicesCompact.isNotBlank()) append("\n设备:$devicesCompact")
+            if (scenes.isNotEmpty()) append("\n场景:${scenes.joinToString(",")}")
+        }
+    }
+
+    private fun canAutoReloadSavedLocalModel(): String? {
+        val mode = state.value.modelRunMode
+        if (mode != ModelRunMode.ON_DEVICE && mode != ModelRunMode.HYBRID) return null
+        if (localModelsState.value.activeLoadedModelId != null) return null
+        val savedId = prefs.activeLocalModelId()?.takeIf { it.isNotBlank() } ?: return null
+        val downloaded = localModelsState.value.entries.any {
+            it.spec.id == savedId && (it.state == LocalModelInstallState.DOWNLOADED || it.state == LocalModelInstallState.LOADED)
+        }
+        return if (downloaded) savedId else null
+    }
+
     private fun buildHomeContextPrompt(): String {
         val customNames = prefs.customNames()
         val hiddenIds = prefs.hiddenIds()
@@ -1642,6 +1673,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         forVoice: Boolean,
         approvedConfirmationId: String? = null,
     ): String {
+        canAutoReloadSavedLocalModel()?.let { savedId ->
+            mutable.update { it.copy(assistantHint = "正在自动恢复端侧模型…") }
+            localModelManager.loadModel(savedId)
+        }
         val snap = state.value
         val activeProfile = activeTextProfile()
         val activeCloudStatus = activeProfile?.let { snap.textModelStatusById[it.id] } ?: V3CredentialStatus.NotConfigured
@@ -1719,27 +1754,35 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 it.copy(assistantHint = "第三方 MCP 工具过多（$enabledCustomCount），建议减少启用数量。")
             }
         }
+        val isLocalClient = client.capabilities.isLocal
         val historyMessages = mutableListOf<LlmMessage>(
             LlmMessage.System(
-                buildString {
-                    append(buildHomeContextPrompt())
-                    toolsLimitNote?.let { append(" ").append(it) }
-                    append(
-                        if (customTools.isNotEmpty()) {
-                            " 第三方 MCP 工具仅用于检索与数据处理，不得用于操控家中设备。"
-                        } else {
-                            ""
-                        },
-                    )
-                    if (forVoice) {
-                        append(" 请用自然口语化的简短中文回复，适合语音对话朗读。")
-                        append(" ")
-                        append(LlmDeviceControlPolicy.SYSTEM_TOOL_DISCIPLINE)
+                if (isLocalClient) {
+                    buildString {
+                        append(buildCompactLocalHomeContextPrompt())
+                        if (forVoice) append(" 适合语音简短播报。")
+                    }
+                } else {
+                    buildString {
+                        append(buildHomeContextPrompt())
+                        toolsLimitNote?.let { append(" ").append(it) }
+                        append(
+                            if (customTools.isNotEmpty()) {
+                                " 第三方 MCP 工具仅用于检索与数据处理，不得用于操控家中设备。"
+                            } else {
+                                ""
+                            },
+                        )
+                        if (forVoice) {
+                            append(" 请用自然口语化的简短中文回复，适合语音对话朗读。")
+                            append(" ")
+                            append(LlmDeviceControlPolicy.SYSTEM_TOOL_DISCIPLINE)
+                        }
                     }
                 },
             ),
         )
-        val recent = chatMessages.value.dropLast(1).takeLast(8)
+        val recent = chatMessages.value.dropLast(1).takeLast(if (isLocalClient) 4 else 8)
         for (m in recent) {
             when (m.role) {
                 V3ChatRole.User -> historyMessages += LlmMessage.User(m.text)
@@ -1752,13 +1795,13 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         val owned: AutoCloseable? = client as? AutoCloseable
         var currentBubbleId = -1L
         try {
-            val isLocal = client.capabilities.isLocal
+            val isLocal = isLocalClient
             val selectedTools = if (toolsEnabled && client.capabilities.supportsTools) {
                 ToolSelector.selectToolsForPrompt(
                     prompt = prompt,
                     allTools = mergedTools,
                     isLocalModel = isLocal,
-                    maxLocalTools = 8,
+                    maxLocalTools = 4,
                     maxCloudTools = LlmToolAggregate.MAX_TOTAL_LLM_TOOLS,
                 )
             } else {
@@ -1787,6 +1830,13 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 approvedConfirmationId = approvedConfirmationId,
                 onRoundStarting = { round, _ ->
                     currentRound = round
+                    if (isLocal && round == 1) {
+                        mutable.update {
+                            it.copy(
+                                assistantHint = "本地推理中（$modelLabel，工具 ${selectedTools.size} 个）…",
+                            )
+                        }
+                    }
                     if (!forVoice) {
                         currentBubbleId = appendChat(V3ChatRole.Assistant, "", streaming = true)
                     }
@@ -2920,6 +2970,11 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                         }
                     }
                     maybeCheckForUpdateOnForeground(force = false)
+                    canAutoReloadSavedLocalModel()?.let { savedId ->
+                        viewModelScope.launch {
+                            localModelManager.loadModel(savedId)
+                        }
+                    }
                 }
             } finally {
                 sessionHydration.complete(Unit)
@@ -4114,7 +4169,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         if (!foreground || assistantTurn?.isActive == true || voiceState.value.isVoiceRunning() ||
             voicePrepare?.isActive == true
         ) return
-        val localLoaded = localModelsState.value.activeLoadedModelId != null
+        val localLoaded = localModelsState.value.activeLoadedModelId != null || canAutoReloadSavedLocalModel() != null
         if (!state.value.isWorkModelReady(localLoaded) || textModelChange?.isActive == true) return
         showVoice.value = false
         if (prompt.isBlank() || prompt.length > 2000 ||
@@ -4127,13 +4182,22 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         appendChat(V3ChatRole.User, prompt)
         autoSpeakJob?.cancel()
         val profileLabel = currentModelBadgeLabel()
+        val prevLocalStats = localModelsState.value.lastInferenceStats
         assistantTurn = viewModelScope.launch {
             mutable.update { it.copy(assistantMode = V3AssistantMode.Processing, assistantText = null,
                 assistantHint = "$profileLabel 正在思考…") }
             try {
                 val reply = executeLlmWithHomeTools(prompt, forVoice = false)
                 ensureActive()
-                mutable.update { it.copy(assistantMode = V3AssistantMode.Idle, assistantText = reply, assistantHint = null) }
+                val newLocalStats = localModelsState.value.lastInferenceStats
+                val statsHint = if (newLocalStats != null && newLocalStats !== prevLocalStats) {
+                    val ttftSec = String.format(java.util.Locale.US, "%.1fs", newLocalStats.ttftMs / 1000.0)
+                    val tpsStr = String.format(java.util.Locale.US, "%.1f tok/s", newLocalStats.tokensPerSecond)
+                    "端侧完成 · 首字 $ttftSec · $tpsStr · ${newLocalStats.generatedTokens} tok"
+                } else {
+                    null
+                }
+                mutable.update { it.copy(assistantMode = V3AssistantMode.Idle, assistantText = reply, assistantHint = statsHint) }
                 speakTextReplyIfEnabled(reply)
             } finally {
                 mutable.update { cur ->
@@ -4213,6 +4277,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     fun unloadLocalModel() {
         viewModelScope.launch {
+            prefs.setActiveLocalModelId(null)
             localModelManager.unloadModel()
         }
     }
