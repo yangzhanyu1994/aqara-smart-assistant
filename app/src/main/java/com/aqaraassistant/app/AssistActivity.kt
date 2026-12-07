@@ -50,6 +50,8 @@ class AssistActivity : ComponentActivity() {
             val phase by model.assistPhase.collectAsState()
             val caption by model.assistCaption.collectAsState()
             val reply by model.assistReply.collectAsState()
+            val toolStatus by model.activeToolStatus.collectAsState()
+            val localSnap by model.localModelsState.collectAsState()
             var micGranted by remember { mutableStateOf(model.hasMicrophonePermission()) }
             val shouldClose by model.assistShouldClose.collectAsState()
             val greeting = stringResource(R.string.voice_greeting)
@@ -80,12 +82,19 @@ class AssistActivity : ComponentActivity() {
             }
             val palette = if (useDark) V3GlassPalette.Night else V3GlassPalette.Day
 
+            val activeBadge = remember(screen.modelRunMode, localSnap.activeLoadedModelId, screen.activeTextModelId) {
+                model.currentModelBadgeLabel()
+            }
             CompositionLocalProvider(LocalV3Glass provides palette) {
                 AssistFloatingOverlay(
                     phase = phase,
                     caption = caption,
                     reply = reply,
                     hintLine = if (phase == AssistVoicePhase.Idle) caption else null,
+                    modelBadge = activeBadge,
+                    toolStatus = toolStatus,
+                    canAbort = phase == AssistVoicePhase.Processing,
+                    onAbortTask = { model.abortCurrentAgentTask() },
                     onDismissOverlay = {
                         model.stopAssistFloatingVoice()
                         finish()

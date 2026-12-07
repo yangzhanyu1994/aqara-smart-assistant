@@ -92,6 +92,7 @@ import com.aqaraassistant.app.home.action
 import com.aqaraassistant.app.home.opposite
 import com.aqaraassistant.app.home.reading
 import com.aqaraassistant.app.model.TextModelProfile
+import com.aqaraassistant.app.model.TextModelProtocol
 import com.aqaraassistant.app.calendar.CalendarLlmTools
 import com.aqaraassistant.app.calendar.DeviceCalendarReader
 import com.aqaraassistant.app.time.LlmCurrentTime
@@ -100,10 +101,24 @@ import com.aqaraassistant.app.aqaramcp.AqaraMcpToolNaming
 import com.aqaraassistant.app.aqaramcp.LocalOperationLogTool
 import com.aqaraassistant.app.aqaramcp.LlmDeviceControlPolicy
 import com.aqaraassistant.app.aqaramcp.LlmToolAggregate
+import com.aqaraassistant.app.aqaramcp.McpToolRiskLevel
+import com.aqaraassistant.agent.AgentConfig
+import com.aqaraassistant.agent.AgentExecutionStatus
+import com.aqaraassistant.agent.AgentStepTrace
+import com.aqaraassistant.agent.AgentToolExecutor
+import com.aqaraassistant.agent.PendingConfirmation
+import com.aqaraassistant.agent.SmartHomeAgentOrchestrator
+import com.aqaraassistant.agent.ToolExecutionOutcome
+import com.aqaraassistant.agent.ToolSelector
+import mcp.DeviceVerifyOutcome
 import com.aqaraassistant.app.model.TextModelBuiltinProfiles
+import com.aqaraassistant.app.model.ModelRouteDecision
+import com.aqaraassistant.app.model.ModelRunModePolicy
 import com.aqaraassistant.app.model.hydrateTextModelProfiles
 import com.aqaraassistant.app.model.openTextModelGateway
 import com.aqaraassistant.app.model.textModelSupportsTools
+import com.aqaraassistant.app.storage.ModelRunMode
+import com.aqaraassistant.localllm.LocalModelManager
 import com.aqaraassistant.app.location.HomeLocationChip
 import com.aqaraassistant.app.location.HomeLocationResolver
 import com.aqaraassistant.app.permissions.AppPermissionKind
@@ -261,6 +276,9 @@ data class V3LocalHomeState(
     val customMcpSecretConfigured: Set<String> = emptySet(),
     val updateBannerDismissed: Boolean = false,
     val updateFlow: AppUpdateFlowUiState = AppUpdateFlowUiState.Idle,
+    val modelRunMode: ModelRunMode = ModelRunMode.CLOUD,
+    val hybridAllowCloudFallback: Boolean = false,
+    val localModelUseMirror: Boolean = true,
 ) {
     override fun toString() = "V3LocalHomeState(redacted)"
 }
@@ -312,9 +330,14 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             voicePrefs = prefs.voicePreferences(),
             proactivePrefs = prefs.proactiveIntelligencePrefs(),
             hiddenDevices = prefs.hiddenDevices(),
+            modelRunMode = prefs.modelRunMode(),
+            hybridAllowCloudFallback = prefs.hybridAllowCloudFallback(),
+            localModelUseMirror = prefs.localModelUseMirror(),
         ),
     )
     val state = mutable.asStateFlow()
+    private val localModelManager = LocalModelManager(application)
+    internal val localModelsState = localModelManager.snapshot
 
     private var latestSnapshot: AqaraCatalogSnapshot? = null
     private var syncedScenes: List<AqaraCatalogScene> = emptyList()
@@ -442,6 +465,12 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private val customMcpSchemaMap = mutableMapOf<String, kotlinx.serialization.json.JsonObject>()
     private val aqaraMcpChatRuntime = AqaraMcpChatRuntime()
     private var customMcpJob: Job? = null
+    private val pendingToolConfirmationMutable = MutableStateFlow<PendingConfirmation?>(null)
+    internal val pendingToolConfirmation = pendingToolConfirmationMutable.asStateFlow()
+    private val activeToolStatusMutable = MutableStateFlow<String?>(null)
+    internal val activeToolStatus = activeToolStatusMutable.asStateFlow()
+    private val lastAgentTracesMutable = MutableStateFlow<List<AgentStepTrace>>(emptyList())
+    internal val lastAgentTraces = lastAgentTracesMutable.asStateFlow()
 
     private data class DeviceBinding(
         val key: String,
@@ -490,16 +519,27 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     private fun readinessInput(): AppReadinessInput {
         val snapshot = state.value
+        val localLoaded = localModelsState.value.activeLoadedModelId != null
+        val cloudStatus = AppSessionReadiness.activeTextStatus(
+            snapshot.activeTextModelId,
+            snapshot.textModelStatusById,
+        )
+        val hasCloud = snapshot.activeTextModelId != null &&
+            snapshot.textModelProfiles.any { it.id == snapshot.activeTextModelId }
+        val modeReady = ModelRunModePolicy.isTextModelReadyForMode(
+            mode = snapshot.modelRunMode,
+            localModelLoaded = localLoaded,
+            activeCloudStatus = cloudStatus,
+            hasActiveCloudProfile = hasCloud,
+            hybridAllowCloudFallback = snapshot.hybridAllowCloudFallback,
+        )
         return AppReadinessInput(
             microphoneGranted = hasMicrophonePermission(),
             voiceStt = snapshot.voiceStt,
             voiceTts = snapshot.voiceTts,
-            activeTextModelStatus = AppSessionReadiness.activeTextStatus(
-                snapshot.activeTextModelId,
-                snapshot.textModelStatusById,
-            ),
-            hasActiveTextModel = snapshot.activeTextModelId != null &&
-                snapshot.textModelProfiles.any { it.id == snapshot.activeTextModelId },
+            activeTextModelStatus = cloudStatus,
+            hasActiveTextModel = hasCloud,
+            isLocalModelActiveAndLoaded = modeReady,
         )
     }
 
@@ -903,7 +943,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     internal fun startHomeHoldToTalk() {
         if (!foreground || !hasMicrophonePermission()) return
-        if (state.value.voiceStt !in usableVoiceCredentials || state.value.activeTextCredential() !in usableVoiceCredentials) {
+        if (state.value.voiceStt !in usableVoiceCredentials ||
+            !state.value.isWorkModelReady(localModelsState.value.activeLoadedModelId != null)
+        ) {
             homeBarStatusMutable.value = "请先在「我的」配置模型与语音识别"
             return
         }
@@ -1072,7 +1114,11 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onCleared() {
-        kotlinx.coroutines.runBlocking { aqaraMcpChatRuntime.shutdown() }
+        kotlinx.coroutines.runBlocking {
+            aqaraMcpChatRuntime.shutdown()
+            localModelManager.unloadModel()
+        }
+        (getApplication<Application>() as? AqaraApplication)?.lowMemoryTrimHandler = null
         stopHomeVoiceBar()
         azVoice.interrupt()
         azPlayback.close()
@@ -1591,32 +1637,70 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         return if (bestScore >= 32) best else null
     }
 
-    private suspend fun executeLlmWithHomeTools(prompt: String, forVoice: Boolean): String {
-        val profile = activeTextProfile()
-        if (profile == null) {
-            return "请先到「我的」→「模型配置」填写 DeepSeek API Key（内置 DeepSeek 已就绪，仅需粘贴 Key）。"
-        }
-        val stored = withContext(Dispatchers.IO) { secrets.load(profile.secretStorageKey()) }
-        coroutineContext.ensureActive()
-        val secret = (stored as? ProviderSecretStore.ReadResult.Available)?.value
-        if (secret == null) {
-            return if (profile.id == TextModelBuiltinProfiles.DEEPSEEK_ID) {
-                "请在「我的」→「模型配置」→ DeepSeek 中填写 API Key。"
-            } else {
-                "请先到「我的」配置 ${profile.name} 的 API Key。"
+    private suspend fun executeLlmWithHomeTools(
+        prompt: String,
+        forVoice: Boolean,
+        approvedConfirmationId: String? = null,
+    ): String {
+        val snap = state.value
+        val activeProfile = activeTextProfile()
+        val activeCloudStatus = activeProfile?.let { snap.textModelStatusById[it.id] } ?: V3CredentialStatus.NotConfigured
+        val localSpec = localModelManager.activeModelSpec()
+        val routeDecision = ModelRunModePolicy.decide(
+            mode = snap.modelRunMode,
+            localModelLoaded = localSpec != null && localModelsState.value.activeLoadedModelId != null,
+            loadedLocalModelId = localModelsState.value.activeLoadedModelId,
+            loadedLocalModelName = localSpec?.displayName,
+            activeCloudProfile = activeProfile,
+            activeCloudStatus = activeCloudStatus,
+            hybridAllowCloudFallback = snap.hybridAllowCloudFallback,
+        )
+
+        var client: LlmGateway
+        var modelName: String
+        var modelLabel: String
+        var toolsEnabled: Boolean
+        var toolProtocol = TextModelProtocol.OPENAI_COMPATIBLE
+        var isHybridFallback = false
+        var activeCloudProfileUsed: TextModelProfile? = null
+
+        when (routeDecision) {
+            is ModelRouteDecision.Unavailable -> return routeDecision.reason
+            is ModelRouteDecision.UseLocal -> {
+                val localGateway = localModelManager.activeGatewayOrNull()
+                    ?: return "本地 MiniCPM 模型已卸载或不可用，请重新加载。"
+                client = localGateway
+                modelName = routeDecision.modelId
+                modelLabel = routeDecision.modelDisplayName
+                toolsEnabled = localGateway.capabilities.supportsTools
+            }
+            is ModelRouteDecision.UseCloud -> {
+                val profile = routeDecision.profile
+                val stored = withContext(Dispatchers.IO) { secrets.load(profile.secretStorageKey()) }
+                coroutineContext.ensureActive()
+                val secret = (stored as? ProviderSecretStore.ReadResult.Available)?.value
+                    ?: return "请先到「我的」配置 ${profile.name} 的 API Key。"
+                client = openTextModelGateway(profile) { secret }
+                modelName = profile.model
+                modelLabel = profile.name
+                toolsEnabled = textModelSupportsTools(profile)
+                toolProtocol = profile.protocol
+                isHybridFallback = routeDecision.isHybridFallback
+                activeCloudProfileUsed = profile
             }
         }
+
         val homeTools = smartHomeToolDefinitions()
-        val aqaraTools = if (textModelSupportsTools(profile) &&
+        val aqaraTools = if (toolsEnabled &&
             com.aqaraassistant.app.readiness.AppSessionReadiness.credentialUsable(state.value.aqara)
         ) {
             withContext(Dispatchers.IO) {
-                aqaraMcpChatRuntime.loadLlmToolDefinitions(secrets, profile.protocol)
+                aqaraMcpChatRuntime.loadLlmToolDefinitions(secrets, toolProtocol)
             }
         } else {
             emptyList()
         }
-        val customTools = if (textModelSupportsTools(profile)) {
+        val customTools = if (toolsEnabled) {
             com.aqaraassistant.app.custommcp.CustomMcpLlmBridge.toLlmDefinitions(
                 state.value.customMcpServers,
                 customMcpSchemaMap,
@@ -1624,7 +1708,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         } else {
             emptyList()
         }
-        val (tools, toolsLimitNote) = if (textModelSupportsTools(profile)) {
+        val (mergedTools, toolsLimitNote) = if (toolsEnabled) {
             LlmToolAggregate.truncateForModel(homeTools, aqaraTools, customTools)
         } else {
             emptyList<LlmToolDefinition>() to null
@@ -1665,69 +1749,105 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
         historyMessages += LlmMessage.User(prompt)
 
-        var owned: AutoCloseable? = null
+        val owned: AutoCloseable? = client as? AutoCloseable
         try {
-            val client = openTextModelGateway(profile) { secret }
-            owned = client as? AutoCloseable
-            val modelName = profile.model
-            var finalReply = ""
-            repeat(3) {
-                val buffer = StringBuilder()
-                val proposals = mutableListOf<LlmToolProposal>()
-                var finish: LlmFinishReason? = null
-                val bubbleId = if (!forVoice) appendChat(V3ChatRole.Assistant, "", streaming = true) else -1L
-                client.stream(LlmRequest(model = modelName, messages = historyMessages, tools = tools)).collect { event ->
-                    when (event) {
-                        is LlmEvent.TextDelta -> {
-                            val remaining = 4000 - buffer.length
-                            if (remaining > 0) buffer.append(event.text.take(remaining))
-                            val text = buffer.toString()
-                            if (!forVoice) updateChat(bubbleId, text, streaming = true)
-                            mutable.update { it.copy(assistantText = text) }
-                        }
-                        is LlmEvent.ToolProposed -> proposals += event.proposal
-                        is LlmEvent.Finished -> finish = event.reason
-                    }
-                }
-                coroutineContext.ensureActive()
-                if (finish == LlmFinishReason.TOOL_CALLS && proposals.isNotEmpty()) {
-                    if (!forVoice && buffer.isBlank()) {
-                        chatMutable.update { list -> list.filterNot { it.id == bubbleId } }
-                    } else if (!forVoice) {
-                        updateChat(bubbleId, buffer.toString(), streaming = false)
-                    }
-                    historyMessages += LlmMessage.Assistant(buffer.toString().ifBlank { null }, proposals)
-                    for (proposal in proposals) {
-                        val toolResult = try {
-                            executeChatTool(proposal)
-                        } catch (c: CancellationException) {
-                            throw c
-                        } catch (_: Exception) {
-                            "工具执行遇到参数异常，请重新说明你的指令。"
-                        }
-                        historyMessages += LlmMessage.ToolResult(proposal.callId, toolResult)
-                    }
-                    return@repeat
-                }
-                finalReply = buffer.toString().trim()
-                if (!forVoice) {
-                    if (finalReply.isNotBlank()) updateChat(bubbleId, finalReply, streaming = false)
-                    else chatMutable.update { list -> list.filterNot { it.id == bubbleId } }
-                }
-                if (finish == LlmFinishReason.STOP && finalReply.isNotBlank()) {
-                    mutable.update {
-                        val statuses = it.textModelStatusById.toMutableMap()
-                        statuses[profile.id] = V3CredentialStatus.Verified
-                        it.copy(textModelStatusById = statuses)
-                    }
-                    return finalReply
-                }
-                return if (finish == LlmFinishReason.FILTERED) "模型未返回可显示的回复。" else finalReply.ifBlank { "模型回复未完整结束，请重试。" }
+            val isLocal = client.capabilities.isLocal
+            val selectedTools = if (toolsEnabled && client.capabilities.supportsTools) {
+                ToolSelector.selectToolsForPrompt(
+                    prompt = prompt,
+                    allTools = mergedTools,
+                    isLocalModel = isLocal,
+                    maxLocalTools = 8,
+                    maxCloudTools = LlmToolAggregate.MAX_TOTAL_LLM_TOOLS,
+                )
+            } else {
+                emptyList()
             }
-            return finalReply.ifBlank { "已完成操作。" }
+            val orchestrator = SmartHomeAgentOrchestrator(
+                gateway = client,
+                executor = AgentToolExecutor { proposal, approvedId ->
+                    executeChatToolWithVerification(proposal, prompt, approvedId)
+                },
+                config = AgentConfig(
+                    maxRounds = if (isLocal) 5 else 6,
+                    maxToolCalls = 8,
+                    singleToolTimeoutMs = 20_000L,
+                    overallTimeoutMs = if (isLocal) 180_000L else 120_000L,
+                    isLocalModel = isLocal,
+                ),
+                writeToolPredicate = { LlmDeviceControlPolicy.isDeviceWriteTool(it) },
+            )
+
+            var currentBubbleId = -1L
+            var currentRound = 0
+            val result = orchestrator.run(
+                modelName = modelName,
+                messages = historyMessages,
+                selectedTools = selectedTools,
+                approvedConfirmationId = approvedConfirmationId,
+                onRoundStarting = { round, _ ->
+                    currentRound = round
+                    if (!forVoice) {
+                        currentBubbleId = appendChat(V3ChatRole.Assistant, "", streaming = true)
+                    }
+                },
+                onTextDelta = { round, fullText ->
+                    if (!forVoice && round == currentRound && currentBubbleId > 0L) {
+                        updateChat(currentBubbleId, fullText, streaming = true)
+                    }
+                    mutable.update { it.copy(assistantText = fullText) }
+                },
+                onToolExecuting = { toolName ->
+                    activeToolStatusMutable.value = "[$modelLabel] 正在执行 $toolName…"
+                },
+            )
+            activeToolStatusMutable.value = null
+            lastAgentTracesMutable.value = result.traces
+
+            val displayReply = if (isHybridFallback && result.reply.isNotBlank()) {
+                "${result.reply}\n\n（由混合模式授权云端回退：$modelLabel）"
+            } else {
+                result.reply
+            }
+
+            if (!forVoice && currentBubbleId > 0L) {
+                if (displayReply.isNotBlank() && result.status != AgentExecutionStatus.NEEDS_CONFIRMATION) {
+                    updateChat(currentBubbleId, displayReply, streaming = false)
+                } else {
+                    chatMutable.update { list -> list.filterNot { it.id == currentBubbleId } }
+                }
+            }
+
+            if (result.status == AgentExecutionStatus.NEEDS_CONFIRMATION && result.pendingConfirmation != null) {
+                pendingToolConfirmationMutable.value = result.pendingConfirmation
+                if (!forVoice) {
+                    appendChat(V3ChatRole.Tool, "⚠ 高风险操作需确认：${result.pendingConfirmation!!.summary}")
+                }
+                return displayReply
+            }
+
+            if (result.credentialVerified && activeCloudProfileUsed != null) {
+                mutable.update {
+                    val statuses = it.textModelStatusById.toMutableMap()
+                    statuses[activeCloudProfileUsed.id] = V3CredentialStatus.Verified
+                    it.copy(textModelStatusById = statuses)
+                }
+            }
+            return displayReply
         } catch (e: CancellationException) {
+            activeToolStatusMutable.value = null
+            if (client.capabilities.isLocal) localModelManager.cancelActiveInference()
             throw e
         } catch (e: LlmException) {
+            activeToolStatusMutable.value = null
+            if (client.capabilities.isLocal) {
+                return when (e.failure) {
+                    com.aqaraassistant.llm.LlmFailure.MODEL_NOT_READY -> "本地 MiniCPM 模型未就绪，请先在设置中加载。"
+                    com.aqaraassistant.llm.LlmFailure.CONTEXT_EXCEEDED -> "输入内容超出端侧模型上下文长度，请缩短指令后重试。"
+                    com.aqaraassistant.llm.LlmFailure.TIMEOUT -> "端侧推理超时，已安全中止。"
+                    else -> "端侧 MiniCPM 本地推理失败，请尝试重新加载模型或切换云端模式。"
+                }
+            }
             if (forVoice) {
                 throw when (e.httpStatus) {
                     401, 403 -> VoiceResolutionException(VoiceResolutionFailure.LLM_AUTH, cause = e)
@@ -1736,15 +1856,17 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 }
             }
             return when (e.httpStatus) {
-                401, 403 -> "${profile.name} 未接受这枚 Key，请检查本机配置。"
-                402 -> "${profile.name} 提示额度不足。"
-                429 -> "${profile.name} 请求受限，请稍后重试。"
+                401, 403 -> "$modelLabel 未接受这枚 Key，请检查本机配置。"
+                402 -> "$modelLabel 提示额度不足。"
+                429 -> "$modelLabel 请求受限，请稍后重试。"
                 else -> "模型回复未完成，请检查连接和模型名称后重试。"
             }
         } catch (_: Exception) {
+            activeToolStatusMutable.value = null
             if (forVoice) throw VoiceResolutionException(VoiceResolutionFailure.LLM_ERROR)
             return "模型回复未完成，请检查网络后重试。"
         } finally {
+            activeToolStatusMutable.value = null
             owned?.close()
         }
     }
@@ -1841,39 +1963,53 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         try {
             val epId = resolveEndpointId(controller, binding) ?: return "未匹配到设备端点"
             attempt = LocalExecutionAttempt.DELIVERY_UNKNOWN
-            val updated = controller.setPower(epId, desired)
-            return if (updated != null) {
-                attempt = LocalExecutionAttempt.READBACK_VERIFIED
-                val displayed = deviceStatusesByKey[binding.key]
-                val merged = DevicePowerStateMerge.mergeAfterCommand(displayed, updated, desired)
-                deviceStatusesByKey[binding.key] = merged
-                if (merged.power == desired) clearPendingPower(binding.key, desired)
-                rebuildHomeFromSnapshot()
-                if (prefs.proactiveIntelligencePrefs().enabled) {
-                    com.aqaraassistant.app.proactive.ProactiveOperationLogger.logDeviceControl(
-                        getApplication(),
-                        AiSceneAction(
-                            deviceQuery = binding.deviceName,
-                            roomName = binding.roomName,
-                            power = if (desired == AqaraPower.ON) "on" else "off",
-                        ),
-                    )
-                }
-                if (desired == AqaraPower.ON) "已开启" else "已关闭"
-            } else {
-                controller.readStatus(epId)?.let { actual ->
-                    val displayed = deviceStatusesByKey[binding.key]
-                    deviceStatusesByKey[binding.key] = DevicePowerStateMerge.mergeAfterCommand(
-                        displayed,
-                        actual,
-                        pendingPowerWriteByKey[binding.key]?.first ?: desired,
-                    )
-                    rebuildHomeFromSnapshot()
-                }
-                if (deviceStatusesByKey[binding.key]?.power == desired) {
+            val verified = controller.setPowerVerified(epId, desired)
+            val updated = verified.actualStatus
+            return when (verified.outcome) {
+                DeviceVerifyOutcome.VERIFIED -> {
+                    attempt = LocalExecutionAttempt.READBACK_VERIFIED
+                    if (updated != null) {
+                        val displayed = deviceStatusesByKey[binding.key]
+                        val merged = DevicePowerStateMerge.mergeAfterCommand(displayed, updated, desired)
+                        deviceStatusesByKey[binding.key] = merged
+                        if (merged.power == desired) clearPendingPower(binding.key, desired)
+                        rebuildHomeFromSnapshot()
+                    }
+                    if (prefs.proactiveIntelligencePrefs().enabled) {
+                        com.aqaraassistant.app.proactive.ProactiveOperationLogger.logDeviceControl(
+                            getApplication(),
+                            AiSceneAction(
+                                deviceQuery = binding.deviceName,
+                                roomName = binding.roomName,
+                                power = if (desired == AqaraPower.ON) "on" else "off",
+                            ),
+                        )
+                    }
                     if (desired == AqaraPower.ON) "已开启" else "已关闭"
-                } else {
-                    "已发送指令但核实设备状态未改变，请重试"
+                }
+                DeviceVerifyOutcome.SUBMITTED_UNCONFIRMED -> {
+                    if (updated != null) {
+                        val displayed = deviceStatusesByKey[binding.key]
+                        deviceStatusesByKey[binding.key] = DevicePowerStateMerge.mergeAfterCommand(
+                            displayed,
+                            updated,
+                            desired,
+                        )
+                        rebuildHomeFromSnapshot()
+                    }
+                    verified.message
+                }
+                DeviceVerifyOutcome.STATE_MISMATCH, DeviceVerifyOutcome.FAILED -> {
+                    if (updated != null) {
+                        val displayed = deviceStatusesByKey[binding.key]
+                        deviceStatusesByKey[binding.key] = DevicePowerStateMerge.mergeAfterCommand(
+                            displayed,
+                            updated,
+                            pendingPowerWriteByKey[binding.key]?.first ?: desired,
+                        )
+                        rebuildHomeFromSnapshot()
+                    }
+                    verified.message
                 }
             }
         } catch (c: CancellationException) {
@@ -2680,6 +2816,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     init {
+        (application as? AqaraApplication)?.lowMemoryTrimHandler = { localModelManager.onLowMemoryTrim() }
         AutomationRuntimeBridge.handler = object : AutomationRuntimeHandler {
             override suspend fun executeRule(rule: LocalAutomationRule): String =
                 executeLocalAutomationRule(rule, applyExecuteOnce = true)
@@ -3014,7 +3151,76 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         com.aqaraassistant.app.custommcp.CustomMcpLlmBridge.bindings(state.value.customMcpServers)
             .firstOrNull { it.llmToolName == llmToolName }
 
-    private suspend fun executeChatTool(proposal: LlmToolProposal): String {
+    /**
+     * 安全工具执行适配器：
+     * 1) 前置参数范围与设备归属校验；
+     * 2) 高风险操作（门锁、安防、固件升级、切换家庭）必须人工弹窗确认；
+     * 3) Aqara 控制写入后强制执行独立只读回读核实；
+     * 4) 返回结构化 ToolExecutionOutcome 供 AgentOrchestrator 判断。
+     */
+    private suspend fun executeChatToolWithVerification(
+        proposal: LlmToolProposal,
+        originalPrompt: String,
+        approvedConfirmationId: String?,
+    ): ToolExecutionOutcome {
+        val knownEndpointIds = endpointIdByKey.values.toSet()
+        LlmDeviceControlPolicy.validateDeviceControlArguments(
+            llmToolName = proposal.name,
+            arguments = proposal.arguments,
+            knownEndpointIds = knownEndpointIds,
+        )?.let { err ->
+            return ToolExecutionOutcome.Failed("参数校验未通过：$err")
+        }
+
+        val targetBinding = if (proposal.name == "control_light") {
+            val q = (proposal.arguments["device_name"] as? JsonPrimitive)?.content?.trim().orEmpty()
+            findDeviceBindingByQuery(q, preferSwitchable = true)
+        } else null
+
+        val risk = LlmDeviceControlPolicy.classifyRisk(
+            llmToolName = proposal.name,
+            arguments = proposal.arguments,
+            targetDeviceName = targetBinding?.deviceName,
+            targetDeviceType = targetBinding?.deviceType,
+        )
+        if (risk == McpToolRiskLevel.UNKNOWN_DENIED) {
+            return ToolExecutionOutcome.Failed("工具「${proposal.name}」未在安全白名单内，默认拒绝执行。")
+        }
+        val expectedConfirmId = "${proposal.name}:${proposal.arguments.toString().hashCode()}"
+        if (risk == McpToolRiskLevel.HIGH_RISK && approvedConfirmationId != expectedConfirmId) {
+            val summary = buildString {
+                append(proposal.name)
+                targetBinding?.let { append("（${it.deviceName}）") }
+            }
+            return ToolExecutionOutcome.NeedsConfirmation(
+                PendingConfirmation(
+                    confirmationId = expectedConfirmId,
+                    toolName = proposal.name,
+                    summary = summary,
+                    reason = "涉及门锁、安防、固件升级或家庭切换等高风险操作，需经您本人确认后方可执行。",
+                    arguments = proposal.arguments,
+                    originalPrompt = originalPrompt,
+                ),
+            )
+        }
+
+        val highRiskApproved = risk == McpToolRiskLevel.HIGH_RISK && approvedConfirmationId == expectedConfirmId
+        val rawResult = executeChatTool(proposal, highRiskApproved = highRiskApproved)
+        return when {
+            rawResult.contains("【结果未知】") || rawResult.contains("outcome_unknown", ignoreCase = true) ->
+                ToolExecutionOutcome.OutcomeUnknown(rawResult)
+            rawResult.contains("暂无法确认") || rawResult.contains("暂无法回读确认") ->
+                ToolExecutionOutcome.SubmittedUnconfirmed(rawResult)
+            LlmDeviceControlPolicy.toolResultLooksLikeFailure(rawResult) ||
+                rawResult.startsWith("【已拒绝】") ||
+                rawResult.startsWith("【参数校验失败】") ||
+                rawResult.startsWith("【需要用户确认】") ->
+                ToolExecutionOutcome.Failed(rawResult)
+            else -> ToolExecutionOutcome.Success(rawResult, verified = true)
+        }
+    }
+
+    private suspend fun executeChatTool(proposal: LlmToolProposal, highRiskApproved: Boolean = false): String {
         when (proposal.name) {
             AqaraMcpToolNaming.LIST_RESOURCES_TOOL -> {
                 val result = aqaraMcpChatRuntime.listResourcesForLlm(secrets)
@@ -3030,10 +3236,22 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             }
         }
         AqaraMcpToolNaming.parseRemoteToolName(proposal.name)?.let { remote ->
-            val result = aqaraMcpChatRuntime.invokeTool(secrets, remote, proposal.arguments)
+            val result = aqaraMcpChatRuntime.invokeTool(
+                secrets = secrets,
+                remoteToolName = remote,
+                arguments = proposal.arguments,
+                highRiskApproved = highRiskApproved,
+            )
             appendChat(V3ChatRole.Tool, "🏠 Aqara MCP · $remote：${result.take(96)}")
             if (remote.contains("control", true) || remote.contains("scene_run", true)) {
                 homeNeedsStatusRefresh = true
+                // 对于直接通过 MCP 工具写入的设备，补充只读回读核实
+                if (remote == "device_status_control" && !LlmDeviceControlPolicy.toolResultLooksLikeFailure(result)) {
+                    val readbackSummary = verifyDeviceIdsStatusAfterControl(proposal.arguments)
+                    if (readbackSummary != null) {
+                        return "$result\n$readbackSummary"
+                    }
+                }
             }
             return result
         }
@@ -3049,6 +3267,58 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             return result
         }
         return executeSmartHomeTool(proposal)
+    }
+
+    /** 通过只读 device_status_inquiry 核实 aqara__device_status_control 写入后的真实物理状态。 */
+    private suspend fun verifyDeviceIdsStatusAfterControl(arguments: JsonObject): String? {
+        val ids = (arguments["device_ids"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content?.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.take(6)
+            .orEmpty()
+        if (ids.isEmpty()) return null
+        kotlinx.coroutines.delay(500L)
+        val readback = aqaraMcpChatRuntime.invokeTool(
+            secrets = secrets,
+            remoteToolName = "device_status_inquiry",
+            arguments = buildJsonObject {
+                put("device_ids", buildJsonArray { ids.forEach { add(JsonPrimitive(it)) } })
+            },
+        )
+        return "【独立回读核实】$readback"
+    }
+
+    fun approvePendingToolConfirmation() {
+        val pending = pendingToolConfirmationMutable.value ?: return
+        pendingToolConfirmationMutable.value = null
+        if (!foreground || assistantTurn?.isActive == true) return
+        val profileLabel = activeTextProfile()?.name ?: "AI"
+        assistantTurn = viewModelScope.launch {
+            mutable.update {
+                it.copy(
+                    assistantMode = V3AssistantMode.Processing,
+                    assistantText = null,
+                    assistantHint = "$profileLabel 正在执行已确认操作…",
+                )
+            }
+            val reply = executeLlmWithHomeTools(
+                prompt = pending.originalPrompt,
+                forVoice = false,
+                approvedConfirmationId = pending.confirmationId,
+            )
+            ensureActive()
+            mutable.update {
+                it.copy(assistantMode = V3AssistantMode.Idle, assistantText = reply, assistantHint = null)
+            }
+            speakTextReplyIfEnabled(reply)
+        }
+    }
+
+    fun rejectPendingToolConfirmation() {
+        val pending = pendingToolConfirmationMutable.value ?: return
+        pendingToolConfirmationMutable.value = null
+        val msg = "已取消高风险操作「${pending.summary}」，未对设备执行任何变更。"
+        appendChat(V3ChatRole.Assistant, msg)
     }
 
     private suspend fun reloadTextModelState() {
@@ -3823,9 +4093,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         if (!foreground || assistantTurn?.isActive == true || voiceState.value.isVoiceRunning() ||
             voicePrepare?.isActive == true
         ) return
-        if (state.value.activeTextCredential() !in usableVoiceCredentials ||
-            textModelChange?.isActive == true
-        ) return
+        val localLoaded = localModelsState.value.activeLoadedModelId != null
+        if (!state.value.isWorkModelReady(localLoaded) || textModelChange?.isActive == true) return
         showVoice.value = false
         if (prompt.isBlank() || prompt.length > 2000 ||
             Regex("(?i)(sk-[a-z0-9_-]{12,}|AIza[a-z0-9_-]{20,})").containsMatchIn(prompt)
@@ -3836,8 +4105,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
         appendChat(V3ChatRole.User, prompt)
         autoSpeakJob?.cancel()
-        val profileLabel = state.value.textModelProfiles
-            .firstOrNull { it.id == state.value.activeTextModelId }?.name ?: "文字模型"
+        val profileLabel = currentModelBadgeLabel()
         assistantTurn = viewModelScope.launch {
             mutable.update { it.copy(assistantMode = V3AssistantMode.Processing, assistantText = null,
                 assistantHint = "$profileLabel 正在思考…") }
@@ -3849,6 +4117,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     fun cancelAssistant() {
+        localModelManager.cancelActiveInference()
+        activeToolStatusMutable.value = null
         interruptVoice()
         autoSpeakJob?.cancel()
         autoSpeakJob = null
@@ -3857,6 +4127,80 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         assistantTurn?.cancel()
         assistantTurn = null
         mutable.update { it.copy(assistantMode = V3AssistantMode.Idle, assistantText = null, assistantHint = null) }
+    }
+
+    fun abortCurrentAgentTask() {
+        localModelManager.cancelActiveInference()
+        activeToolStatusMutable.value = null
+        assistantTurn?.cancel()
+        assistantTurn = null
+        stopAssistFloatingVoice()
+        mutable.update { it.copy(assistantMode = V3AssistantMode.Idle, assistantHint = "任务已中止") }
+    }
+
+    fun currentModelBadgeLabel(): String {
+        val s = state.value
+        val localSpec = localModelManager.activeModelSpec()
+        return when (s.modelRunMode) {
+            ModelRunMode.ON_DEVICE -> if (localSpec != null) "${localSpec.displayName} · 端侧已加载" else "端侧模式（未加载模型）"
+            ModelRunMode.CLOUD -> (s.textModelProfiles.firstOrNull { it.id == s.activeTextModelId }?.name ?: "云端模型") + " · 云端"
+            ModelRunMode.HYBRID -> if (localSpec != null) "${localSpec.displayName} · 混合优先端侧" else "混合模式（待加载端侧）"
+        }
+    }
+
+    fun setModelRunMode(mode: ModelRunMode) {
+        prefs.setModelRunMode(mode)
+        mutable.update { it.copy(modelRunMode = mode) }
+    }
+
+    fun setHybridAllowCloudFallback(allowed: Boolean) {
+        prefs.setHybridAllowCloudFallback(allowed)
+        mutable.update { it.copy(hybridAllowCloudFallback = allowed) }
+    }
+
+    fun setLocalModelUseMirror(useMirror: Boolean) {
+        prefs.setLocalModelUseMirror(useMirror)
+        mutable.update { it.copy(localModelUseMirror = useMirror) }
+    }
+
+    fun downloadLocalModel(modelId: String) {
+        localModelManager.startDownload(modelId, useMirror = state.value.localModelUseMirror)
+    }
+
+    fun cancelLocalModelDownload(modelId: String) {
+        localModelManager.cancelDownload(modelId)
+    }
+
+    fun loadLocalModel(modelId: String) {
+        viewModelScope.launch {
+            val res = localModelManager.loadModel(modelId)
+            if (res.isSuccess) {
+                prefs.setActiveLocalModelId(modelId)
+            }
+        }
+    }
+
+    fun unloadLocalModel() {
+        viewModelScope.launch {
+            localModelManager.unloadModel()
+        }
+    }
+
+    fun deleteLocalModel(modelId: String) {
+        viewModelScope.launch {
+            localModelManager.deleteModel(modelId)
+            if (prefs.activeLocalModelId() == modelId) {
+                prefs.setActiveLocalModelId(null)
+            }
+        }
+    }
+
+    fun importLocalModel(uri: Uri, displayName: String) {
+        viewModelScope.launch {
+            localModelManager.importLocalGguf(displayName) {
+                getApplication<Application>().contentResolver.openInputStream(uri)
+            }
+        }
     }
 
     fun selectRoom(id: String) {
@@ -3951,7 +4295,16 @@ private fun V3LocalHomeState.activeTextCredential(): V3CredentialStatus {
     return textModelStatusById[id] ?: V3CredentialStatus.NotConfigured
 }
 
-private fun V3LocalHomeState.voiceConfigured(microphoneGranted: Boolean): Boolean =
+private fun V3LocalHomeState.isWorkModelReady(localLoaded: Boolean): Boolean =
+    ModelRunModePolicy.isTextModelReadyForMode(
+        mode = modelRunMode,
+        localModelLoaded = localLoaded,
+        activeCloudStatus = activeTextCredential(),
+        hasActiveCloudProfile = activeTextModelId != null && textModelProfiles.any { it.id == activeTextModelId },
+        hybridAllowCloudFallback = hybridAllowCloudFallback,
+    )
+
+private fun V3LocalHomeState.voiceConfigured(microphoneGranted: Boolean, localLoaded: Boolean): Boolean =
     AppSessionReadiness.evaluateVoiceAssist(
         AppReadinessInput(
             microphoneGranted = microphoneGranted,
@@ -3959,6 +4312,7 @@ private fun V3LocalHomeState.voiceConfigured(microphoneGranted: Boolean): Boolea
             voiceTts = voiceTts,
             activeTextModelStatus = AppSessionReadiness.activeTextStatus(activeTextModelId, textModelStatusById),
             hasActiveTextModel = activeTextModelId != null && textModelProfiles.any { it.id == activeTextModelId },
+            isLocalModelActiveAndLoaded = isWorkModelReady(localLoaded),
         ),
     ).ready
 
@@ -4097,11 +4451,13 @@ class MainActivity : ComponentActivity() {
                 val homeBarActive by model.homeBarActive.collectAsState()
                 val homeBarStatus by model.homeBarStatus.collectAsState()
                 val homeBarTranscript by model.homeBarTranscript.collectAsState()
+                val localModelsSnapshot by model.localModelsState.collectAsState()
+                val localModelLoaded = localModelsSnapshot.activeLoadedModelId != null
                 var destination by remember { mutableStateOf(V3Destination.Home) }
                 LaunchedEffect(assistVoiceLaunchCounter) {
                     if (assistVoiceLaunchCounter > 0) {
                         destination = V3Destination.Assistant
-                        if (screen.voiceConfigured(microphoneGranted) && microphoneGranted) {
+                        if (screen.voiceConfigured(microphoneGranted, localModelLoaded) && microphoneGranted) {
                             model.enterVoiceCall(autoStart = true)
                         } else {
                             model.enterVoiceCall(autoStart = false)
@@ -4134,6 +4490,7 @@ class MainActivity : ComponentActivity() {
                 var openHiddenInSettings by remember { mutableStateOf(false) }
                 var renamingDevice by remember { mutableStateOf<V3HomeDevice?>(null) }
                 var managingOtherDevice by remember { mutableStateOf<V3HomeDevice?>(null) }
+                val pendingToolConfirmation by model.pendingToolConfirmation.collectAsState()
                 val context = LocalContext.current.applicationContext
                 val loader = remember(context) {
                     ImageLoader.Builder(context).components { add(SvgDecoder.Factory()) }.build()
@@ -4153,6 +4510,30 @@ class MainActivity : ComponentActivity() {
                     if (target == V3Destination.Home) {
                         model.maybeAutoRefreshStatuses()
                     }
+                }
+
+                pendingToolConfirmation?.let { confirm ->
+                    AlertDialog(
+                        onDismissRequest = model::rejectPendingToolConfirmation,
+                        title = { Text("高风险操作确认") },
+                        text = {
+                            Column {
+                                Text("操作：${confirm.summary}")
+                                Spacer(Modifier.height(6.dp))
+                                Text(confirm.reason, fontSize = 13.sp)
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = model::approvePendingToolConfirmation) {
+                                Text("确认执行")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = model::rejectPendingToolConfirmation) {
+                                Text("取消")
+                            }
+                        },
+                    )
                 }
 
                 renamingDevice?.let { target ->
@@ -4299,6 +4680,10 @@ class MainActivity : ComponentActivity() {
                             customMcpDiscovered = screen.customMcpDiscovered,
                             customMcpSecretConfigured = screen.customMcpSecretConfigured,
                             pendingUpdate = screen.pendingUpdate,
+                            modelRunMode = screen.modelRunMode,
+                            hybridAllowCloudFallback = screen.hybridAllowCloudFallback,
+                            localModelUseMirror = screen.localModelUseMirror,
+                            localModelsSnapshot = localModelsSnapshot,
                         ),
                         onSelectDestination = navigate,
                         onSaveAqara = model::saveAqara,
@@ -4346,6 +4731,15 @@ class MainActivity : ComponentActivity() {
                         onToggleCustomMcpServer = model::setCustomMcpServerEnabled,
                         onToggleCustomMcpTool = model::setCustomMcpToolEnabled,
                         onAddCustomMcpExaPreset = model::addCustomMcpExaPreset,
+                        onSetModelRunMode = model::setModelRunMode,
+                        onToggleHybridCloudFallback = model::setHybridAllowCloudFallback,
+                        onToggleLocalModelMirror = model::setLocalModelUseMirror,
+                        onDownloadLocalModel = model::downloadLocalModel,
+                        onCancelLocalModelDownload = model::cancelLocalModelDownload,
+                        onLoadLocalModel = model::loadLocalModel,
+                        onUnloadLocalModel = model::unloadLocalModel,
+                        onDeleteLocalModel = model::deleteLocalModel,
+                        onImportLocalModel = model::importLocalModel,
                     )
                     destination == V3Destination.Assistant -> {
                         val voicePresentation = if (voiceCallMode && voiceVisible) {
@@ -4375,15 +4769,11 @@ class MainActivity : ComponentActivity() {
                                 else -> V3AssistantMode.Idle
                             },
                             connectionLabel = run {
-                                val profileName = screen.textModelProfiles
-                                    .firstOrNull { it.id == screen.activeTextModelId }?.name ?: "文字模型"
                                 if (voiceCallMode) {
-                                    "豆包实时语音 · $profileName" +
+                                    "豆包实时语音 · ${model.currentModelBadgeLabel()}" +
                                         if (screen.aqara == V3CredentialStatus.Verified) " · Aqara MCP 已接入" else ""
-                                } else when (screen.activeTextCredential()) {
-                                    V3CredentialStatus.Verified -> "$profileName 已验证"
-                                    V3CredentialStatus.SavedLocally -> "$profileName Key 已保存"
-                                    else -> "$profileName 尚未配置"
+                                } else {
+                                    model.currentModelBadgeLabel()
                                 }
                             },
                             headline = if (voiceCallMode) null else "智能助手",
@@ -4399,7 +4789,7 @@ class MainActivity : ComponentActivity() {
                             } else {
                                 screen.assistantHint
                             },
-                            voiceEnabled = !voicePreparing && screen.voiceConfigured(microphoneGranted) &&
+                            voiceEnabled = !voicePreparing && screen.voiceConfigured(microphoneGranted, localModelLoaded) &&
                                 (voiceCallMode || screen.assistantMode != V3AssistantMode.Processing),
                             microphonePermissionGranted = microphoneGranted,
                             voiceSessionActive = voiceActive,
@@ -4407,15 +4797,14 @@ class MainActivity : ComponentActivity() {
                             voiceEndLabel = if (voice is VoiceState.Listening && !inputFinished) "发给AI" else "打断",
                             textEntryEnabled = !voiceActive && !voicePreparing &&
                                 screen.assistantMode != V3AssistantMode.Processing &&
-                                screen.activeTextCredential() in usableVoiceCredentials,
+                                screen.isWorkModelReady(localModelLoaded),
                             holdToTalkActive = holdActive,
                             holdToTalkTranscript = holdTranscript,
                             messages = chatMessages,
                             voiceCallStatusLine = voicePresentation?.statusLine,
                             voiceShowReconnect = voicePresentation?.showReconnectChip == true,
                             voiceMcpOnline = screen.aqara == V3CredentialStatus.Verified,
-                            voiceModelChip = screen.textModelProfiles
-                                .firstOrNull { it.id == screen.activeTextModelId }?.name ?: "文字模型",
+                            voiceModelChip = model.currentModelBadgeLabel(),
                         ),
                         roomBackdrop = backdrop,
                         orb = painterResource(R.drawable.v3_orb),

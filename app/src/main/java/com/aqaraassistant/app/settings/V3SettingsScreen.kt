@@ -72,6 +72,7 @@ import android.provider.Settings
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import com.aqaraassistant.app.R
+import com.aqaraassistant.app.model.ModelRunModePolicy
 import com.aqaraassistant.app.security.AqaraCredentialPaste
 import com.aqaraassistant.app.model.TextModelBuiltinProfiles
 import com.aqaraassistant.app.model.TextModelProfile
@@ -81,8 +82,12 @@ import com.aqaraassistant.app.permissions.AppPermissionStatus
 import com.aqaraassistant.app.storage.AppLanguagePreference
 import com.aqaraassistant.app.storage.HiddenDeviceRecord
 import com.aqaraassistant.app.storage.MemoryGraphTriple
+import com.aqaraassistant.app.storage.ModelRunMode
 import com.aqaraassistant.app.storage.ThemePreference
 import com.aqaraassistant.app.storage.VoicePreferences
+import com.aqaraassistant.localllm.LocalModelInstallState
+import com.aqaraassistant.localllm.LocalModelsSnapshot
+import android.provider.OpenableColumns
 import com.aqaraassistant.designsystem.LocalV3Glass
 import com.aqaraassistant.designsystem.V3Destination
 import com.aqaraassistant.designsystem.V3Glass
@@ -137,6 +142,10 @@ data class V3SettingsUiState(
     val customMcpDiscovered: Map<String, List<com.aqaraassistant.app.custommcp.CustomMcpDiscoveredTool>> = emptyMap(),
     val customMcpSecretConfigured: Set<String> = emptySet(),
     val pendingUpdate: com.aqaraassistant.app.update.AppUpdateManifest? = null,
+    val modelRunMode: ModelRunMode = ModelRunMode.CLOUD,
+    val hybridAllowCloudFallback: Boolean = false,
+    val localModelUseMirror: Boolean = true,
+    val localModelsSnapshot: LocalModelsSnapshot = LocalModelsSnapshot(),
 )
 
 private enum class SettingsTab(val label: String, val semanticsLabel: String) {
@@ -209,6 +218,15 @@ fun V3SettingsScreen(
     onToggleCustomMcpServer: (String, Boolean) -> Unit = { _, _ -> },
     onToggleCustomMcpTool: (String, String, Boolean) -> Unit = { _, _, _ -> },
     onAddCustomMcpExaPreset: () -> Unit = {},
+    onSetModelRunMode: (ModelRunMode) -> Unit = {},
+    onToggleHybridCloudFallback: (Boolean) -> Unit = {},
+    onToggleLocalModelMirror: (Boolean) -> Unit = {},
+    onDownloadLocalModel: (String) -> Unit = {},
+    onCancelLocalModelDownload: (String) -> Unit = {},
+    onLoadLocalModel: (String) -> Unit = {},
+    onUnloadLocalModel: () -> Unit = {},
+    onDeleteLocalModel: (String) -> Unit = {},
+    onImportLocalModel: (Uri, String) -> Unit = { _, _ -> },
 ) {
     val palette = LocalV3Glass.current
     var selectedTab by remember(initialOpenHomeConnection) {
@@ -257,6 +275,16 @@ fun V3SettingsScreen(
             }
         }
     }
+    val localGgufPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val fileName = runCatching {
+                skillContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+            }.getOrNull() ?: "local-minicpm.gguf"
+            onImportLocalModel(uri, fileName)
+        }
+    }
     val onBack: () -> Unit = {
         editor = null
         skillInspectionConfirm = false
@@ -270,11 +298,21 @@ fun V3SettingsScreen(
     BackHandler(enabled = editor == null && pendingHome == null && !skillInspectionConfirm, onBack = onBack)
     val scroll = androidx.compose.runtime.key(selectedTab) { rememberScrollState() }
 
-    // Readiness calculation
-    val workModelReady = com.aqaraassistant.app.readiness.AppSessionReadiness.workModelReady(
-        uiState.textModelProfiles,
+    // Readiness calculation (supports ON_DEVICE / CLOUD / HYBRID)
+    val localSnap = uiState.localModelsSnapshot
+    val localLoaded = localSnap.activeLoadedModelId != null
+    val activeCloudStatus = com.aqaraassistant.app.readiness.AppSessionReadiness.activeTextStatus(
         uiState.activeTextModelId,
         uiState.textModelStatusById,
+    )
+    val hasActiveCloudProfile = uiState.activeTextModelId != null &&
+        uiState.textModelProfiles.any { it.id == uiState.activeTextModelId }
+    val workModelReady = ModelRunModePolicy.isTextModelReadyForMode(
+        mode = uiState.modelRunMode,
+        localModelLoaded = localLoaded,
+        activeCloudStatus = activeCloudStatus,
+        hasActiveCloudProfile = hasActiveCloudProfile,
+        hybridAllowCloudFallback = uiState.hybridAllowCloudFallback,
     )
     val sttReady = uiState.voiceStt in UsableStatuses
     val ttsReady = uiState.voiceTts in UsableStatuses
@@ -391,10 +429,109 @@ fun V3SettingsScreen(
                     when (selectedTab) {
                         SettingsTab.Models -> {
                             CollapsibleSettingsSection(
+                                sectionKey = "model_run_mode",
+                                title = "推理运行模式",
+                                summary = uiState.modelRunMode.shortTag,
+                                ready = workModelReady,
+                                state = fold,
+                            ) {
+                                for (mode in ModelRunMode.entries) {
+                                    val selected = uiState.modelRunMode == mode
+                                    val desc = when (mode) {
+                                        ModelRunMode.ON_DEVICE -> "仅使用 MiniCPM 本地推理，严禁隐式回退云端（保留 MCP 设备网络控制）"
+                                        ModelRunMode.CLOUD -> "使用下方已配置的云端大模型 API"
+                                        ModelRunMode.HYBRID -> "优先使用 MiniCPM 本地推理；仅在已授权时允许回退云端"
+                                    }
+                                    SettingRow(
+                                        (if (selected) "✓ " else "") + mode.label,
+                                        desc,
+                                        ready = selected,
+                                    ) { onSetModelRunMode(mode) }
+                                }
+                                if (uiState.modelRunMode == ModelRunMode.HYBRID) {
+                                    SettingRow(
+                                        "允许混合模式回退云端",
+                                        if (uiState.hybridAllowCloudFallback) "已授权 · 本地未加载时显式使用云端" else "已拒绝 · 本地不可用时不访问云端模型",
+                                        ready = uiState.hybridAllowCloudFallback,
+                                    ) { onToggleHybridCloudFallback(!uiState.hybridAllowCloudFallback) }
+                                }
+                            }
+                            CollapsibleSettingsSection(
+                                sectionKey = "local_minicpm",
+                                title = "MiniCPM 端侧模型（本地 GGUF）",
+                                summary = if (localLoaded) "已加载" else "未加载",
+                                ready = localLoaded,
+                                state = fold,
+                            ) {
+                                val res = localSnap.resources
+                                SettingRow(
+                                    "手机端侧资源",
+                                    "可用存储 ${res.availableStorageMb} MB · 可用内存 ${res.availableRamMb} MB / 总 ${res.totalRamMb} MB",
+                                )
+                                localSnap.statusBanner?.let { banner ->
+                                    SettingText(banner, 12, 17, color = palette.secondaryText)
+                                }
+                                localSnap.lastInferenceStats?.let { st ->
+                                    SettingText(
+                                        "最近端侧推理：首字 ${st.ttftMs}ms · 总耗时 ${st.totalMs}ms · ${"%.1f".format(st.tokensPerSecond)} tok/s（${st.generatedTokens} tokens）",
+                                        12, 17, color = Color(0xFF38BDF8),
+                                    )
+                                }
+                                SettingRow(
+                                    "下载通道",
+                                    if (uiState.localModelUseMirror) "国内高速镜像（hf-mirror）· 点击切换官方源" else "HuggingFace 官方源 · 点击切换国内镜像",
+                                ) { onToggleLocalModelMirror(!uiState.localModelUseMirror) }
+                                for (entry in localSnap.entries) {
+                                    val sizeMb = entry.totalBytes / (1024L * 1024L)
+                                    val subtitle = when (entry.state) {
+                                        LocalModelInstallState.NOT_INSTALLED ->
+                                            "${entry.spec.quantization} · ${sizeMb}MB · ${entry.spec.license} · ${entry.spec.description}"
+                                        LocalModelInstallState.DOWNLOADING ->
+                                            "下载中 ${(entry.progress * 100).toInt()}%（${entry.downloadedBytes / (1024L * 1024L)} / ${sizeMb}MB）"
+                                        LocalModelInstallState.DOWNLOADED ->
+                                            "已就绪（${sizeMb}MB）· ${entry.sha256?.take(12)?.let { "SHA256:$it…" } ?: entry.spec.license}"
+                                        LocalModelInstallState.LOADING -> "正在加载进内存…"
+                                        LocalModelInstallState.LOADED -> "● 当前运行中（${sizeMb}MB）"
+                                        LocalModelInstallState.ERROR -> "错误：${entry.errorMessage ?: "请重试"}"
+                                    }
+                                    SettingRow(
+                                        entry.spec.displayName + if (entry.spec.recommended) " · 推荐" else "",
+                                        subtitle,
+                                        ready = entry.state == LocalModelInstallState.LOADED,
+                                    )
+                                    when (entry.state) {
+                                        LocalModelInstallState.NOT_INSTALLED, LocalModelInstallState.ERROR -> {
+                                            if (!entry.spec.isImported) {
+                                                SettingAction("下载模型（${sizeMb}MB）", "", { onDownloadLocalModel(entry.spec.id) })
+                                            }
+                                            if (entry.state == LocalModelInstallState.ERROR && entry.filePath != null) {
+                                                SettingAction("尝试加载", "", { onLoadLocalModel(entry.spec.id) })
+                                                SettingAction("删除文件", "", { onDeleteLocalModel(entry.spec.id) })
+                                            }
+                                        }
+                                        LocalModelInstallState.DOWNLOADING -> {
+                                            SettingAction("取消下载", "", { onCancelLocalModelDownload(entry.spec.id) })
+                                        }
+                                        LocalModelInstallState.DOWNLOADED -> {
+                                            SettingAction("加载到端侧引擎", "", { onLoadLocalModel(entry.spec.id) })
+                                            SettingAction("删除释放空间", "", { onDeleteLocalModel(entry.spec.id) })
+                                        }
+                                        LocalModelInstallState.LOADED -> {
+                                            SettingAction("卸载释放内存", "", { onUnloadLocalModel() })
+                                            SettingAction("删除模型文件", "", { onDeleteLocalModel(entry.spec.id) })
+                                        }
+                                        LocalModelInstallState.LOADING -> Unit
+                                    }
+                                }
+                                SettingRow("从手机本地导入 .gguf 文件", "无需下载直接导入本机已下载的 MiniCPM GGUF 权重") {
+                                    localGgufPicker.launch(arrayOf("*/*"))
+                                }
+                            }
+                            CollapsibleSettingsSection(
                                 sectionKey = "custom_models",
                                 title = stringResource(R.string.section_custom_models),
-                                summary = configuredSummary(workModelReady),
-                                ready = workModelReady,
+                                summary = configuredSummary(hasActiveCloudProfile && com.aqaraassistant.app.readiness.AppSessionReadiness.credentialUsable(activeCloudStatus)),
+                                ready = hasActiveCloudProfile && com.aqaraassistant.app.readiness.AppSessionReadiness.credentialUsable(activeCloudStatus),
                                 state = fold,
                             ) {
                                 uiState.activeTextModelId?.let { activeId ->

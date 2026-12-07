@@ -23,6 +23,13 @@ enum class AppLanguagePreference(val tag: String?) {
     English("en"),
 }
 
+/** 工作模型运行模式：端侧纯本地 MiniCPM / 云端 API / 智能混合。 */
+enum class ModelRunMode(val label: String, val shortTag: String) {
+    ON_DEVICE("端侧模式（MiniCPM 本地推理）", "端侧 MiniCPM"),
+    CLOUD("云端模式（API 模型）", "云端 API"),
+    HYBRID("智能混合（优先端侧）", "智能混合"),
+}
+
 data class VoicePreferences(
     val speakerId: String = DefaultSpeakerId,
     val continuousCall: Boolean = true,
@@ -166,6 +173,36 @@ class LocalPreferencesStore(context: Context) {
         }.apply()
     }
 
+    fun modelRunMode(): ModelRunMode =
+        prefs.getString(KEY_MODEL_RUN_MODE, ModelRunMode.CLOUD.name)
+            ?.let { saved -> ModelRunMode.entries.firstOrNull { it.name == saved } }
+            ?: ModelRunMode.CLOUD
+
+    fun setModelRunMode(mode: ModelRunMode) {
+        prefs.edit().putString(KEY_MODEL_RUN_MODE, mode.name).apply()
+    }
+
+    fun activeLocalModelId(): String? =
+        prefs.getString(KEY_ACTIVE_LOCAL_MODEL, null)?.takeIf { it.isNotBlank() }
+
+    fun setActiveLocalModelId(id: String?) {
+        prefs.edit().apply {
+            if (id.isNullOrBlank()) remove(KEY_ACTIVE_LOCAL_MODEL) else putString(KEY_ACTIVE_LOCAL_MODEL, id)
+        }.apply()
+    }
+
+    fun hybridAllowCloudFallback(): Boolean = prefs.getBoolean(KEY_HYBRID_ALLOW_CLOUD, false)
+
+    fun setHybridAllowCloudFallback(allowed: Boolean) {
+        prefs.edit().putBoolean(KEY_HYBRID_ALLOW_CLOUD, allowed).apply()
+    }
+
+    fun localModelUseMirror(): Boolean = prefs.getBoolean(KEY_LOCAL_MODEL_MIRROR, true)
+
+    fun setLocalModelUseMirror(useMirror: Boolean) {
+        prefs.edit().putBoolean(KEY_LOCAL_MODEL_MIRROR, useMirror).apply()
+    }
+
     fun loadCustomMcpServers(): List<CustomMcpServerProfile> {
         val raw = CustomMcpServerProfile.decodeProfilesJson(prefs.getString(KEY_CUSTOM_MCP_PROFILES, null))
         val deduped = CustomMcpServerProfile.dedupeLoaded(raw)
@@ -273,5 +310,9 @@ class LocalPreferencesStore(context: Context) {
         const val KEY_HOME_LOC_LAT = "home_loc_lat"
         const val KEY_HOME_LOC_LON = "home_loc_lon"
         const val KEY_PERM_ASKED = "perm_asked_"
+        const val KEY_MODEL_RUN_MODE = "model_run_mode_v1"
+        const val KEY_ACTIVE_LOCAL_MODEL = "active_local_model_id_v1"
+        const val KEY_HYBRID_ALLOW_CLOUD = "hybrid_allow_cloud_fallback_v1"
+        const val KEY_LOCAL_MODEL_MIRROR = "local_model_use_mirror_v1"
     }
 }

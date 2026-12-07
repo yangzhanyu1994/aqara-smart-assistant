@@ -92,6 +92,10 @@ fun AssistFloatingOverlay(
     onClose: () -> Unit,
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
+    modelBadge: String? = null,
+    toolStatus: String? = null,
+    canAbort: Boolean = false,
+    onAbortTask: () -> Unit = {},
 ) {
     Box(
         modifier = modifier
@@ -110,6 +114,10 @@ fun AssistFloatingOverlay(
                 hintLine = hintLine,
                 onClose = onClose,
                 onHangUp = onStop,
+                modelBadge = modelBadge,
+                toolStatus = toolStatus,
+                canAbort = canAbort,
+                onAbortTask = onAbortTask,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
@@ -134,6 +142,10 @@ fun AssistFloatingCard(
     onClose: () -> Unit,
     onHangUp: () -> Unit,
     modifier: Modifier = Modifier,
+    modelBadge: String? = null,
+    toolStatus: String? = null,
+    canAbort: Boolean = false,
+    onAbortTask: () -> Unit = {},
 ) {
     val statusText = when (phase) {
         AssistVoicePhase.Listening -> stringResource(R.string.assist_status_listening)
@@ -206,12 +218,40 @@ fun AssistFloatingCard(
                 }
             }
             Spacer(Modifier.height(8.dp))
-            Text(
-                stringResource(R.string.assist_mode_auto),
-                color = AssistAccent,
-                fontSize = 14.sp,
-                modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 2.dp),
-            )
+            if (modelBadge != null || toolStatus != null || canAbort) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        toolStatus?.takeIf { it.isNotBlank() } ?: modelBadge.orEmpty(),
+                        color = AssistAccent,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (canAbort) {
+                        Text(
+                            "中止任务",
+                            color = Color(0xFFD93025),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clickable(role = Role.Button, onClick = onAbortTask)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    stringResource(R.string.assist_mode_auto),
+                    color = AssistAccent,
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 2.dp),
+                )
+            }
             Spacer(Modifier.height(8.dp))
             if (answerAboveBar != null) {
                 Text(

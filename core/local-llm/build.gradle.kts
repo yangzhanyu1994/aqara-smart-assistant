@@ -1,0 +1,108 @@
+import java.io.File
+import java.net.URI
+
+plugins {
+    id("com.android.library")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.serialization")
+}
+
+val llamaCppTag = "b13043"
+val llamaCppSourceDir = providers.environmentVariable("LLAMA_CPP_DIR").orNull
+    ?.takeIf { it.isNotBlank() }
+    ?.let { File(it) }
+    ?: file(".llama-cpp/$llamaCppTag")
+
+val prepareLlamaCppSource by tasks.registering {
+    outputs.dir(llamaCppSourceDir)
+    doLast {
+        if (File(llamaCppSourceDir, "include/llama.h").exists()) {
+            return@doLast
+        }
+        val parent = llamaCppSourceDir.parentFile ?: error("Invalid LLAMA_CPP_DIR")
+        parent.mkdirs()
+        val archive = File(parent, "$llamaCppTag.tar.gz")
+        val url = URI("https://github.com/ggml-org/llama.cpp/archive/refs/tags/$llamaCppTag.tar.gz").toURL()
+        url.openStream().use { input ->
+            archive.outputStream().use { output -> input.copyTo(output) }
+        }
+        val tarExit = ProcessBuilder("tar", "-xzf", archive.absolutePath, "-C", parent.absolutePath)
+            .inheritIO()
+            .start()
+            .waitFor()
+        check(tarExit == 0) { "tar extract failed with $tarExit" }
+        val extracted = File(parent, "llama.cpp-$llamaCppTag")
+        if (extracted.exists() && !llamaCppSourceDir.exists()) {
+            extracted.renameTo(llamaCppSourceDir)
+        }
+        archive.delete()
+        check(File(llamaCppSourceDir, "include/llama.h").exists()) {
+            "Failed to prepare llama.cpp $llamaCppTag at ${llamaCppSourceDir.absolutePath}"
+        }
+    }
+}
+
+tasks.named("preBuild") {
+    dependsOn(prepareLlamaCppSource)
+}
+
+android {
+    namespace = "com.aqaraassistant.localllm"
+    compileSdk = 35
+    ndkVersion = "27.3.13750724"
+
+    defaultConfig {
+        minSdk = 33
+        consumerProguardFiles("consumer-rules.pro")
+        ndk {
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
+        externalNativeBuild {
+            cmake {
+                arguments += listOf(
+                    "-DCMAKE_BUILD_TYPE=Release",
+                    "-DLLAMA_CPP_DIR=${llamaCppSourceDir.absolutePath}",
+                    "-DBUILD_SHARED_LIBS=OFF",
+                    "-DGGML_NATIVE=OFF",
+                    "-DGGML_BACKEND_DL=OFF",
+                    "-DGGML_CPU_ALL_VARIANTS=OFF",
+                    "-DGGML_OPENMP=OFF",
+                    "-DGGML_LLAMAFILE=OFF",
+                    "-DLLAMA_BUILD_TESTS=OFF",
+                    "-DLLAMA_BUILD_EXAMPLES=OFF",
+                    "-DLLAMA_BUILD_SERVER=OFF",
+                    "-DLLAMA_BUILD_TOOLS=OFF",
+                    "-DLLAMA_BUILD_COMMON=OFF",
+                    "-DLLAMA_CURL=OFF",
+                    "-DLLAMA_OPENSSL=OFF",
+                )
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+kotlin {
+    jvmToolchain(17)
+}
+
+dependencies {
+    api(project(":core:llm"))
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    testImplementation(kotlin("test-junit"))
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+}
