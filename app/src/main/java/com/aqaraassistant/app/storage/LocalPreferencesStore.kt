@@ -209,6 +209,20 @@ class LocalPreferencesStore(context: Context) {
         prefs.edit().putBoolean(KEY_LOCAL_MODEL_USE_GPU, useGpu).apply()
     }
 
+    fun pendingLocalModelLoad(): String? =
+        prefs.getString(KEY_LOCAL_MODEL_LOAD_PENDING, null)?.takeIf { it.isNotBlank() }
+
+    /** 同步落盘（commit），确保原生层加载期间若触发 Native Crash，冷启动可立即感知并熔断。 */
+    fun markLocalModelLoadPending(modelId: String, useGpu: Boolean) {
+        prefs.edit()
+            .putString(KEY_LOCAL_MODEL_LOAD_PENDING, "$modelId|${if (useGpu) "gpu" else "cpu"}")
+            .commit()
+    }
+
+    fun clearLocalModelLoadPending() {
+        prefs.edit().remove(KEY_LOCAL_MODEL_LOAD_PENDING).commit()
+    }
+
     fun loadCustomMcpServers(): List<CustomMcpServerProfile> {
         val raw = CustomMcpServerProfile.decodeProfilesJson(prefs.getString(KEY_CUSTOM_MCP_PROFILES, null))
         val deduped = CustomMcpServerProfile.dedupeLoaded(raw)
@@ -321,5 +335,6 @@ class LocalPreferencesStore(context: Context) {
         const val KEY_HYBRID_ALLOW_CLOUD = "hybrid_allow_cloud_fallback_v1"
         const val KEY_LOCAL_MODEL_MIRROR = "local_model_use_mirror_v1"
         const val KEY_LOCAL_MODEL_USE_GPU = "local_model_use_gpu_v1"
+        const val KEY_LOCAL_MODEL_LOAD_PENDING = "local_model_load_pending_v1"
     }
 }
