@@ -11,7 +11,8 @@ data class VoiceSpeakerOption(val id: String, val label: String)
 
 enum class VoiceSttProvider(val label: String) {
     DOUBAO("豆包实时语音识别"),
-    ON_DEVICE("手机端侧语音识别（免费零配置）"),
+    MODELBEST("面壁 MiniCPM-o 语音转文字"),
+    ON_DEVICE("手机系统语音识别（免 Key）"),
 }
 
 enum class VoiceTtsProvider(val label: String) {

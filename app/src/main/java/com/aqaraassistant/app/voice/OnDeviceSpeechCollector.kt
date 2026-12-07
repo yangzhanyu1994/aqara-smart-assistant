@@ -65,7 +65,7 @@ class OnDeviceSpeechCollector(private val context: Context) {
                                 OnDeviceSpeechInput.Failure.MicrophonePermission ->
                                     close(SecurityException("缺少麦克风权限"))
                                 OnDeviceSpeechInput.Failure.Unavailable ->
-                                    close(IllegalStateException("当前手机未安装系统离线语音识别服务，请切换为豆包 STT"))
+                                    close(IllegalStateException("当前手机无可用系统语音识别服务，请在设置中切换为「面壁」或「豆包」识别"))
                                 else -> close(IllegalStateException("系统语音识别失败：${state.reason.name}"))
                             }
                         }

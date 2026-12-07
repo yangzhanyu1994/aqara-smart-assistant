@@ -133,6 +133,9 @@ data class V3SettingsUiState(
     val voiceTts: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val voiceModelBest: V3CredentialStatus = V3CredentialStatus.NotConfigured,
     val voicePrefs: VoicePreferences = VoicePreferences(),
+    val modelBestRealtimeModels: List<String> = emptyList(),
+    val modelBestModelsHint: String? = null,
+    val modelBestModelsBusy: Boolean = false,
     val voiceTestHint: String? = null,
     val hiddenDevices: List<HiddenDeviceRecord> = emptyList(),
     val memoryTriples: List<MemoryGraphTriple> = emptyList(),
@@ -206,6 +209,8 @@ fun V3SettingsScreen(
     onCycleVoiceTtsProvider: () -> Unit = {},
     onCycleVoiceCallProvider: () -> Unit = {},
     onCycleModelBestTtsStyle: () -> Unit = {},
+    onRefreshModelBestModels: () -> Unit = {},
+    onSaveModelBestRealtimeModelId: (String) -> Unit = {},
     modifier: Modifier = Modifier,
     onTestAqara: (() -> Unit)? = null,
     onChooseAqaraHome: (AqaraCatalogHome) -> Unit = {},
@@ -250,6 +255,7 @@ fun V3SettingsScreen(
     var tabBackConsumed by remember { mutableStateOf(false) }
     var pendingHome by remember { mutableStateOf<AqaraCatalogHome?>(null) }
     var editor by remember { mutableStateOf<Provider?>(null) }
+    var modelBestModelDialogOpen by remember { mutableStateOf(false) }
     var skills by remember { mutableStateOf(LocalSkillCatalog()) }
     var skillNotice by remember { mutableStateOf<String?>(null) }
     var skillInspectionConfirm by remember { mutableStateOf(false) }
@@ -330,9 +336,11 @@ fun V3SettingsScreen(
         hybridAllowCloudFallback = uiState.hybridAllowCloudFallback,
     )
     val realtimeCallSelected = uiState.voicePrefs.callProvider != VoiceCallProvider.PIPELINE
-    val sttReady = (realtimeCallSelected && uiState.voiceModelBest in UsableStatuses) ||
-        uiState.voicePrefs.sttProvider == VoiceSttProvider.ON_DEVICE ||
-        uiState.voiceStt in UsableStatuses
+    val sttReady = when (uiState.voicePrefs.sttProvider) {
+        VoiceSttProvider.DOUBAO -> uiState.voiceStt in UsableStatuses
+        VoiceSttProvider.MODELBEST -> uiState.voiceModelBest in UsableStatuses
+        VoiceSttProvider.ON_DEVICE -> true
+    }
     val ttsReady = if (realtimeCallSelected || uiState.voicePrefs.ttsProvider == VoiceTtsProvider.MODELBEST) {
         uiState.voiceModelBest in UsableStatuses
     } else {
@@ -656,9 +664,16 @@ fun V3SettingsScreen(
                             ) {
                                 SettingRow(
                                     "识别引擎（按下说话 / 语音栏）",
-                                    "${uiState.voicePrefs.sttProvider.label} · 点击切换",
+                                    "${uiState.voicePrefs.sttProvider.label} · 点击切换（豆包 / 面壁 / 手机系统）",
                                     ready = sttReady,
                                 ) { onCycleVoiceSttProvider() }
+                                if (uiState.voicePrefs.sttProvider == VoiceSttProvider.MODELBEST) {
+                                    SettingRow(
+                                        "面壁语音转文字说明",
+                                        "复用面壁 Key（${uiState.voiceModelBest.label}）· 点击配置 Key",
+                                        ready = uiState.voiceModelBest in UsableStatuses,
+                                    ) { editor = Provider.ModelBestVoice }
+                                }
                                 SettingRow(
                                     "豆包实时识别凭据",
                                     "豆包流式 ASR · ${uiState.voiceStt.label}",
@@ -687,6 +702,28 @@ fun V3SettingsScreen(
                                     "通用实时通话 / VoxCPM2 语音合成 · ${uiState.voiceModelBest.label}",
                                     ready = uiState.voiceModelBest in UsableStatuses,
                                 ) { editor = Provider.ModelBestVoice }
+                                val activeModelBestRtId = if (
+                                    uiState.voicePrefs.callProvider == VoiceCallProvider.MODELBEST_REALTIME_O5
+                                ) {
+                                    uiState.voicePrefs.modelBestRealtimeModel
+                                } else {
+                                    uiState.voicePrefs.modelBestRealtimeO45Model
+                                }
+                                SettingRow(
+                                    "读取面壁可用模型（/v1/models）",
+                                    when {
+                                        uiState.modelBestModelsBusy -> "正在查询平台模型列表…"
+                                        !uiState.modelBestModelsHint.isNullOrBlank() -> uiState.modelBestModelsHint
+                                        else -> "点击自动检测账号已开通的实时模型，避免 404"
+                                    },
+                                    ready = uiState.modelBestRealtimeModels.isNotEmpty(),
+                                ) {
+                                    if (!uiState.modelBestModelsBusy) onRefreshModelBestModels()
+                                }
+                                SettingRow(
+                                    "面壁实时模型 ID",
+                                    "$activeModelBestRtId · 点击点选或手填精确 ID",
+                                ) { modelBestModelDialogOpen = true }
                                 SettingRow(
                                     "豆包流式 TTS 凭据",
                                     "语音播报与通话 · ${uiState.voiceTts.label}",
@@ -1142,6 +1179,64 @@ fun V3SettingsScreen(
                     Provider.VoiceTts -> onRemoveVoiceTts()
                     Provider.ModelBestVoice -> onRemoveVoiceModelBest()
                 }
+            },
+        )
+    }
+
+    if (modelBestModelDialogOpen) {
+        val currentRtId = if (uiState.voicePrefs.callProvider == VoiceCallProvider.MODELBEST_REALTIME_O5) {
+            uiState.voicePrefs.modelBestRealtimeModel
+        } else {
+            uiState.voicePrefs.modelBestRealtimeO45Model
+        }
+        var modelInput by remember(modelBestModelDialogOpen, currentRtId) { mutableStateOf(currentRtId) }
+        AlertDialog(
+            onDismissRequest = { modelBestModelDialogOpen = false },
+            title = { Text("设置面壁实时模型 ID") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "请填写与面壁控制台模型列表完全一致的模型 ID（区分大小写）。可点击下方已发现的模型直接填入：",
+                        fontSize = 13.sp,
+                    )
+                    if (uiState.modelBestRealtimeModels.isNotEmpty()) {
+                        uiState.modelBestRealtimeModels.forEach { discoveredId ->
+                            TextButton(
+                                onClick = { modelInput = discoveredId },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("选用：$discoveredId", modifier = Modifier.fillMaxWidth())
+                            }
+                        }
+                    } else {
+                        Text(
+                            "暂无缓存列表，可先点击「读取面壁可用模型（/v1/models）」。常见示例：MiniCPM-o-4.5-Realtime",
+                            fontSize = 12.sp,
+                            color = palette.secondaryText,
+                        )
+                    }
+                    OutlinedTextField(
+                        value = modelInput,
+                        onValueChange = { modelInput = it },
+                        singleLine = true,
+                        label = { Text("实时模型 ID") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val trimmed = modelInput.trim()
+                        if (trimmed.isNotEmpty()) {
+                            onSaveModelBestRealtimeModelId(trimmed)
+                        }
+                        modelBestModelDialogOpen = false
+                    },
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { modelBestModelDialogOpen = false }) { Text("取消") }
             },
         )
     }
