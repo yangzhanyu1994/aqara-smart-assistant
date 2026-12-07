@@ -37,29 +37,32 @@ class AqaraApplication : Application(), ViewModelStoreOwner {
 
     override fun onCreate() {
         super.onCreate()
-        Configuration.getInstance().userAgentValue = packageName
-        applyLanguage(prefs.appLanguage())
+        runCatching {
+            Configuration.getInstance().userAgentValue = packageName
+            applyLanguage(prefs.appLanguage())
+        }
         if (prefs.autoUpdateEnabled()) {
             appScope.launch {
-                val checker = AppUpdateChecker(this@AqaraApplication)
-                when (
-                    val result = checker.checkForUpdate(
-                        prefs.updateManifestUrl(),
-                        BuildConfig.VERSION_CODE,
-                    )
-                ) {
-                    UpdateCheckResult.Unavailable -> Unit
-                    is UpdateCheckResult.UpToDate -> Unit
-                    is UpdateCheckResult.UpdateAvailable -> {
-                        backgroundUpdateManifest = result.manifest
-                        backgroundUpdateMessage = getString(
-                            R.string.update_available_toast,
-                            result.manifest.version,
+                runCatching {
+                    val checker = AppUpdateChecker(this@AqaraApplication)
+                    when (
+                        val result = checker.checkForUpdate(
+                            prefs.updateManifestUrl(),
+                            BuildConfig.VERSION_CODE,
                         )
-                        prefs.setLastUpdateCheckAtMs(System.currentTimeMillis())
-                    }
-                    is UpdateCheckResult.UpToDate -> {
-                        prefs.setLastUpdateCheckAtMs(System.currentTimeMillis())
+                    ) {
+                        UpdateCheckResult.Unavailable -> Unit
+                        is UpdateCheckResult.UpToDate -> {
+                            prefs.setLastUpdateCheckAtMs(System.currentTimeMillis())
+                        }
+                        is UpdateCheckResult.UpdateAvailable -> {
+                            backgroundUpdateManifest = result.manifest
+                            backgroundUpdateMessage = getString(
+                                R.string.update_available_toast,
+                                result.manifest.version,
+                            )
+                            prefs.setLastUpdateCheckAtMs(System.currentTimeMillis())
+                        }
                     }
                 }
             }

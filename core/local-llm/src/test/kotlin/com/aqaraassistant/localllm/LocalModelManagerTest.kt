@@ -45,9 +45,11 @@ class LocalModelManagerTest {
             assertEquals(importedSpec.id, manager.snapshot.value.activeLoadedModelId)
             assertNotNull(manager.activeGatewayOrNull())
 
-            // 系统提示词后台预热可正确透传给引擎
+            // 系统提示词后台预热与状态提示更新可正常触发
             manager.warmupSystemPrompt("客厅有主灯")
             assertTrue(fakeEngine.lastWarmupPrompt.orEmpty().contains("<|im_start|>system\n客厅有主灯<|im_end|>"))
+            manager.reportStatusNotice("检测到上次端侧模型加载异常，已安全跳过")
+            assertEquals("检测到上次端侧模型加载异常，已安全跳过", manager.snapshot.value.statusBanner)
 
             // 卸载释放内存
             manager.unloadModel()

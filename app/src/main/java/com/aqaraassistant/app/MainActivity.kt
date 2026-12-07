@@ -1196,6 +1196,27 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private suspend fun loadLocalModelSafely(
+        modelId: String,
+        triggerWarmup: Boolean = true,
+    ): Result<com.aqaraassistant.localllm.LocalModelSpec> {
+        val useGpu = prefs.localModelUseGpu()
+        prefs.markLocalModelLoadPending(modelId, useGpu)
+        val res = try {
+            localModelManager.loadModel(modelId, useGpu = useGpu)
+        } finally {
+            prefs.clearLocalModelLoadPending()
+        }
+        if (res.isSuccess && triggerWarmup) {
+            viewModelScope.launch {
+                runCatching {
+                    localModelManager.warmupSystemPrompt(buildCompactLocalHomeContextPrompt())
+                }
+            }
+        }
+        return res
+    }
+
     private fun canAutoReloadSavedLocalModel(): String? {
         val mode = state.value.modelRunMode
         if (mode != ModelRunMode.ON_DEVICE && mode != ModelRunMode.HYBRID) return null
@@ -1700,12 +1721,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     ): String {
         canAutoReloadSavedLocalModel()?.let { savedId ->
             mutable.update { it.copy(assistantHint = "正在自动恢复端侧模型…") }
-            val reloadRes = localModelManager.loadModel(savedId, useGpu = prefs.localModelUseGpu())
-            if (reloadRes.isSuccess) {
-                viewModelScope.launch {
-                    localModelManager.warmupSystemPrompt(buildCompactLocalHomeContextPrompt())
-                }
-            }
+            loadLocalModelSafely(savedId, triggerWarmup = false)
         }
         val snap = state.value
         val activeProfile = activeTextProfile()
@@ -3005,13 +3021,21 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                         }
                     }
                     maybeCheckForUpdateOnForeground(force = false)
-                    canAutoReloadSavedLocalModel()?.let { savedId ->
-                        viewModelScope.launch {
-                            val res = localModelManager.loadModel(savedId, useGpu = prefs.localModelUseGpu())
-                            if (res.isSuccess) {
-                                localModelManager.warmupSystemPrompt(buildCompactLocalHomeContextPrompt())
-                            }
+                    // 检查上次端侧模型加载是否发生原生崩溃，若命中则熔断清理，绝不在冷启动自动触发二次崩溃
+                    prefs.pendingLocalModelLoad()?.let { crashedRecord ->
+                        prefs.clearLocalModelLoadPending()
+                        prefs.setActiveLocalModelId(null)
+                        val wasGpu = crashedRecord.endsWith("|gpu")
+                        if (wasGpu) {
+                            prefs.setLocalModelUseGpu(false)
+                            mutable.update { it.copy(localModelUseGpu = false) }
                         }
+                        val notice = if (wasGpu) {
+                            "检测到上次 GPU 加载端侧模型异常，已安全跳过并自动切换为 CPU 极速模式，可在设置页重新加载。"
+                        } else {
+                            "检测到上次端侧模型加载异常，已安全跳过自动恢复以防闪退，请在设置页重新选择模型。"
+                        }
+                        localModelManager.reportStatusNotice(notice)
                     }
                 }
             } finally {
@@ -4341,10 +4365,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     fun loadLocalModel(modelId: String) {
         viewModelScope.launch {
-            val res = localModelManager.loadModel(modelId, useGpu = prefs.localModelUseGpu())
+            val res = loadLocalModelSafely(modelId, triggerWarmup = true)
             if (res.isSuccess) {
                 prefs.setActiveLocalModelId(modelId)
-                localModelManager.warmupSystemPrompt(buildCompactLocalHomeContextPrompt())
             }
         }
     }
@@ -4529,6 +4552,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        model = appHomeModel()
         if (intent?.getBooleanExtra(EXTRA_LAUNCH_ASSIST_VOICE, false) == true) {
             assistVoiceLaunchCounter++
         }
@@ -4537,7 +4561,6 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
-        model = appHomeModel()
         setContent {
             val screen by model.state.collectAsState()
             val systemDark = isSystemInDarkTheme()

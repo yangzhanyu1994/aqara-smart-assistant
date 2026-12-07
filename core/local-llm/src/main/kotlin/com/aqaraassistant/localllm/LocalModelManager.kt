@@ -388,6 +388,10 @@ class LocalModelManager internal constructor(
 
     fun activeModelSpec(): LocalModelSpec? = activeModelId?.let(::findSpec)
 
+    fun reportStatusNotice(message: String) {
+        refreshSnapshot(message)
+    }
+
     fun onLowMemoryTrim() {
         if (!engine.isLoaded) return
         scope.launch {
