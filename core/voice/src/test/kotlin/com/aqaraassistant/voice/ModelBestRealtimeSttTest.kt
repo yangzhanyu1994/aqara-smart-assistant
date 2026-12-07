@@ -1,0 +1,124 @@
+package com.aqaraassistant.voice
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.OkHttpClient
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+
+class ModelBestRealtimeSttTest {
+
+    @Test
+    fun transcribeBuffersPreReadyAudioAndDisablesTtsOutput(): Unit = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val received = Channel<JsonObject>(Channel.UNLIMITED)
+            server.enqueue(
+                MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        webSocket.send("""{"type":"session.queue_done"}""")
+                    }
+
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        val obj = Json.parseToJsonElement(text).jsonObject
+                        received.trySend(obj)
+                        when (obj["type"]?.jsonPrimitive?.content) {
+                            "session.init" -> webSocket.send("""{"type":"session.created"}""")
+                            "input.append" -> {
+                                webSocket.send("""{"type":"response.output_text.delta","text":"打开"}""")
+                                webSocket.send("""{"type":"response.output_text.delta","text":"客厅灯"}""")
+                                webSocket.send("""{"type":"response.done","full_text":"打开客厅灯"}""")
+                            }
+                            "session.close" -> {
+                                webSocket.send("""{"type":"session.closed","reason":"client_closed"}""")
+                                webSocket.close(1000, "done")
+                            }
+                        }
+                    }
+                }),
+            )
+
+            val wsUrl = server.url("/v1/realtime").toString().replaceFirst("http://", "ws://")
+            val directSessionStt = ModelBestRealtimeStt(
+                client = clientForMock(wsUrl),
+                modelProvider = { "MiniCPM-o-4.5-Realtime" },
+                postInputSilenceMs = 50L,
+                finalWaitTimeoutMs = 3_000L,
+            )
+            val audioFlow = flow {
+                emit(AudioFrame(byteArrayOf(1, 2, 3, 4)))
+                delay(40L)
+            }
+            val transcripts = withTimeout(5_000L) {
+                directSessionStt.recognize(audioFlow).toList()
+            }
+
+            val initFrame = withTimeout(2_000L) { received.receive() }
+            assertEquals("session.init", initFrame["type"]?.jsonPrimitive?.content)
+            val ttsEnabled = initFrame["payload"]?.jsonObject?.get("config")?.jsonObject
+                ?.get("tts_enabled")?.jsonPrimitive?.booleanOrNull
+            assertEquals(false, ttsEnabled)
+
+            assertTrue(transcripts.any { it is Transcript.Interim })
+            val finalTranscript = transcripts.filterIsInstance<Transcript.Final>().lastOrNull()
+            assertEquals("打开客厅灯", finalTranscript?.text)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun http404PropagatesDetailedMessage(): Unit = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(404)
+                    .setBody("""{"error":{"code":"model_not_found","message":"模型不存在: bad-model"}}"""),
+            )
+            val wsUrl = server.url("/v1/realtime").toString().replaceFirst("http://", "ws://")
+            val stt = ModelBestRealtimeStt(
+                client = clientForMock(wsUrl),
+                modelProvider = { "bad-model" },
+            )
+            val err = assertFailsWith<IllegalStateException> {
+                withTimeout(5_000L) {
+                    stt.recognize(flow { emit(AudioFrame(byteArrayOf(1, 2))) }).toList()
+                }
+            }
+            assertTrue(err.message.orEmpty().contains("404"))
+            assertTrue(err.message.orEmpty().contains("模型不存在"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    private fun clientForMock(wsUrl: String): ModelBestRealtimeClient {
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val orig = chain.request()
+            val mockHttpUrl = wsUrl.replaceFirst("ws://", "http://")
+            val query = orig.url.encodedQuery
+            val rewritten = if (query.isNullOrEmpty()) mockHttpUrl else "$mockHttpUrl?$query"
+            chain.proceed(orig.newBuilder().url(rewritten).build())
+        }.build()
+        return ModelBestRealtimeClient(http) { "mb-stt-key" }
+    }
+}

@@ -58,7 +58,8 @@ class OnDeviceSpeechInput(context: Context) : AutoCloseable {
                 mutableState.value = State.Failed(id, Failure.MicrophonePermission)
                 return id
             }
-            if (!SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext)) {
+            val useOnDevice = SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext)
+            if (!useOnDevice && !SpeechRecognizer.isRecognitionAvailable(appContext)) {
                 mutableState.value = State.Failed(id, Failure.Unavailable)
                 return id
             }
@@ -68,7 +69,12 @@ class OnDeviceSpeechInput(context: Context) : AutoCloseable {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale.toLanguageTag())
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             }
-            val created = Session(id, SpeechRecognizer.createOnDeviceSpeechRecognizer(appContext))
+            val recognizer = if (useOnDevice) {
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(appContext)
+            } else {
+                SpeechRecognizer.createSpeechRecognizer(appContext)
+            }
+            val created = Session(id, recognizer)
             session = created
             active = created
             created.recognizer.setRecognitionListener(listenerFor(created))

@@ -185,4 +185,32 @@ class ModelBestRealtimeClientTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun http404OnUpgradeEmitsReadableServerError(): Unit = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(404)
+                    .setBody("""{"error":{"code":"not_found","message":"model minicpm-o5-realtime not found"}}"""),
+            )
+            val client = ModelBestRealtimeClient(OkHttpClient(), { "mb-err-key" })
+            val session = client.connect(
+                ModelBestRealtimeConfig(
+                    model = "minicpm-o5-realtime",
+                    fcDuplex = true,
+                    endpointBaseUrl = server.url("/v1/realtime").toString().replaceFirst("http://", "ws://"),
+                ),
+            )
+            val ev = withTimeout(3_000L) {
+                session.events.takeWhile { true }.toList().filterIsInstance<ModelBestRealtimeEvent.Error>().first()
+            }
+            assertTrue(ev.message.contains("HTTP 404"))
+            assertTrue(ev.message.contains("not found"))
+        } finally {
+            server.shutdown()
+        }
+    }
 }

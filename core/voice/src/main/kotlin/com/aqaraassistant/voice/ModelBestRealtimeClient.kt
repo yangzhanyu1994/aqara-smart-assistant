@@ -2,6 +2,7 @@ package com.aqaraassistant.voice
 
 import java.io.ByteArrayOutputStream
 import java.util.Base64
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
@@ -44,6 +45,7 @@ data class ModelBestRealtimeConfig(
     val systemPrompt: String = "你是一个自然、简洁的智能家居语音助手。",
     val tools: List<JsonObject> = emptyList(),
     val ttsPromptAudioWav16kBase64: String? = null,
+    val generateAudio: Boolean = true,
     val endpointBaseUrl: String = OFFICIAL_WSS_ENDPOINT,
     val mode: String = "audio",
     val unitIntervalMs: Long = 1_000L,
@@ -88,7 +90,13 @@ class ModelBestRealtimeClient internal constructor(
     private val httpClient: OkHttpClient,
     private val keyProvider: DoubaoAsrApiKeyProvider,
 ) {
-    constructor(keyProvider: DoubaoAsrApiKeyProvider) : this(DoubaoVoiceHttpClient.instance, keyProvider)
+    constructor(keyProvider: DoubaoAsrApiKeyProvider) : this(
+        httpClient = DoubaoVoiceHttpClient.instance.newBuilder()
+            .pingInterval(0, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.SECONDS)
+            .build(),
+        keyProvider = keyProvider,
+    )
 
     suspend fun connect(config: ModelBestRealtimeConfig): ModelBestRealtimeSession {
         val apiKey = keyProvider.get()?.trim().orEmpty()
@@ -160,13 +168,21 @@ class ModelBestRealtimeClient internal constructor(
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                     val code = response?.code
-                    val msg = when (code) {
+                    val rawBody = runCatching { response?.body?.string() }.getOrNull()
+                    try { response?.close() } catch (_: Exception) {}
+                    val serverMsg = ModelBestModelCatalog.extractServerErrorMessage(rawBody)
+                    val baseMsg = when (code) {
                         401, 403 -> "ModelBest API Key 鉴权失败（HTTP $code）"
+                        404 -> "模型不可用或不存在（HTTP 404），请点击“读取面壁可用模型”或检查模型 ID"
                         429 -> "ModelBest 实时接口并发或额度受限（HTTP 429）"
                         null -> t.message?.take(100) ?: "WebSocket 连接中断"
                         else -> "连接失败（HTTP $code）"
                     }
-                    try { response?.close() } catch (_: Exception) {}
+                    val msg = if (serverMsg != null && code != null) {
+                        "$baseMsg：$serverMsg"
+                    } else {
+                        baseMsg
+                    }.take(180)
                     if (!closed.getAndSet(true)) {
                         eventChannel.trySend(ModelBestRealtimeEvent.Error(msg))
                         shutdownInternals()
@@ -245,13 +261,6 @@ class ModelBestRealtimeClient internal constructor(
         private fun sendSessionInitOnce() {
             if (closed.get() || !initSent.compareAndSet(false, true)) return
             val initFrame = if (config.fcDuplex) {
-                val wavB64 = config.ttsPromptAudioWav16kBase64?.takeIf { it.isNotBlank() }
-                    ?: Base64.getEncoder().encodeToString(
-                        ModelBestAudioCodec.encodePcm16ToWav16k(
-                            ByteArray(ModelBestAudioCodec.INPUT_SAMPLE_RATE_HZ * 2),
-                            sourceSampleRate = ModelBestAudioCodec.INPUT_SAMPLE_RATE_HZ,
-                        ),
-                    )
                 buildJsonObject {
                     put("type", "session.init")
                     put("payload", buildJsonObject {
@@ -266,15 +275,32 @@ class ModelBestRealtimeClient internal constructor(
                             })
                             put("tools", JsonArray(config.tools))
                         })
-                        put("tts_prompt_audio", buildJsonObject {
-                            put("source", "base64")
-                            put("format", "wav")
-                            put("data", wavB64)
-                        })
-                        put("generate_audio", true)
+                        if (config.generateAudio) {
+                            val wavB64 = config.ttsPromptAudioWav16kBase64?.takeIf { it.isNotBlank() }
+                                ?: Base64.getEncoder().encodeToString(
+                                    ModelBestAudioCodec.encodePcm16ToWav16k(
+                                        ByteArray(ModelBestAudioCodec.INPUT_SAMPLE_RATE_HZ * 2),
+                                        sourceSampleRate = ModelBestAudioCodec.INPUT_SAMPLE_RATE_HZ,
+                                    ),
+                                )
+                            put("tts_prompt_audio", buildJsonObject {
+                                put("source", "base64")
+                                put("format", "wav")
+                                put("data", wavB64)
+                            })
+                        }
+                        put("generate_audio", config.generateAudio)
                         put("config", buildJsonObject {
                             put("decoding_policy", "constrained_decoding")
                         })
+                    })
+                }
+            } else if (ModelBestModelCatalog.isO5ModelId(config.model)) {
+                buildJsonObject {
+                    put("type", "session.init")
+                    put("payload", buildJsonObject {
+                        put("system_prompt", config.systemPrompt)
+                        put("use_tts", config.generateAudio)
                     })
                 }
             } else {
@@ -284,8 +310,8 @@ class ModelBestRealtimeClient internal constructor(
                         put("system_prompt", config.systemPrompt)
                         put("config", buildJsonObject {
                             put("max_tokens", 1024)
-                            put("temperature", 0.7)
-                            put("tts_enabled", true)
+                            put("temperature", if (config.generateAudio) 0.7 else 0.0)
+                            put("tts_enabled", config.generateAudio)
                         })
                     })
                 }

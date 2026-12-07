@@ -320,7 +320,7 @@ private fun V3ChatSurface(
                         )
                         Text("有什么可以帮你？", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Medium)
                         Text(
-                            "单击输入栏打字发送，长按「按下说话」松手发送；右侧电话图标可与豆包实时语音通话并控制智能家居。",
+                            "单击输入栏打字发送，长按「按下说话」松手发送；右侧电话图标可发起实时语音通话并控制智能家居。",
                             color = SecondaryText,
                             fontSize = 13.sp,
                             lineHeight = 19.sp,
