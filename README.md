@@ -179,9 +179,6 @@ python3 scripts/check-android-manifest-permissions.py
 | 来源 | 用户真机报告：Aqara数字助手约 v1.1.11（`a540fc8`）按下说话后始终提示「未识别到清晰语音，请靠近麦克风重试（当前：面壁 MiniCPM-o 语音转文字）」；标题为 `MiniCPM-V-4.7-1B (Q4_K_M) · 端侧已加载` |
 | 真机 | **未真机验证** |
 
-<details>
-<summary>历史必读验证记录（v1.0.6 ~ v1.1.9）</summary>
-
 ### 必读（v1.1.9）
 
 | 项 | 内容 |
@@ -206,7 +203,7 @@ python3 scripts/check-android-manifest-permissions.py
 | 真机 | **未真机验证** |
 
 <details>
-<summary>历史必读验证记录（v1.0.6 ~ v1.1.8）</summary>
+<summary>历史必读验证记录（v1.0.6 ~ v1.1.9）</summary>
 
 ### 必读（v1.1.8 面壁语音首版集成验证记录）
 
