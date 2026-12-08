@@ -848,13 +848,23 @@ def check_custom_mcp_single_card():
     dialog = snapshot()
     type_into_labeled_field(dialog, "HTTPS URL", "https://example.com/mcp")
     tap_label(wait_for_enabled("保存到本机"), "保存到本机")
-    for _ in range(8):
-        saved = snapshot()
+    saved = None
+    for _ in range(10):
+        try:
+            saved = snapshot()
+        except (subprocess.SubprocessError, ET.ParseError):
+            time.sleep(0.8)
+            continue
         if matching(saved, "CI-MCP", exact=True):
             break
-        time.sleep(1.5)
+        if not mcp_dialog_open(saved):
+            shell("input", "swipe", "195", "640", "195", "420", "280")
+        time.sleep(0.8)
     else:
-        raise SystemExit("Custom MCP save did not show a server card.")
+        raise SystemExit(
+            "Custom MCP save did not show a server card."
+            f"{visible_label_summary(saved)} log={recent_ci_log()}"
+        )
     if matching(saved, "保存到本机", exact=True):
         shell("input", "keyevent", "4")
         saved = wait_for("CI-MCP", exact=True)
