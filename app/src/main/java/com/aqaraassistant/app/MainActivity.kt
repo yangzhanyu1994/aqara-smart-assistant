@@ -422,6 +422,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     internal val holdToTalkTranscript = holdTranscriptMutable.asStateFlow()
     private var holdStopInput: (() -> Unit)? = null
     private var holdJob: Job? = null
+    private var holdPostReleaseWatchdog: Job? = null
+    private val holdReleaseRequested = java.util.concurrent.atomic.AtomicBoolean(false)
 
     // Continuous bidirectional Voice Call state
     private val voiceCallActiveMutable = MutableStateFlow(false)
@@ -441,6 +443,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private var homeVoiceJob: Job? = null
     private var homeSilenceJob: Job? = null
     private var homeStopInput: (() -> Unit)? = null
+    private var homePostReleaseWatchdog: Job? = null
+    private var homeBarClearHintJob: Job? = null
+    private val homeReleaseRequested = java.util.concurrent.atomic.AtomicBoolean(false)
 
     // Floating AssistActivity overlay (dedicated voice loop + UI state)
     @Volatile private var assistOverlayForeground = false
@@ -475,7 +480,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             VoiceSttProvider.MODELBEST -> {
                 ModelBestRealtimeStt(
                     keys = { localSpeechKey(VOICE_MODELBEST) },
-                    modelProvider = { resolveModelBestSttModelId(state.value.voicePrefs) },
+                    modelResolver = { resolveVerifiedModelBestSttModelId() },
                 ).recognize(micFrames)
             }
             VoiceSttProvider.DOUBAO -> realtimeAsr.recognize(micFrames)
@@ -617,6 +622,41 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         return discovered.firstOrNull { !ModelBestModelCatalog.isO5ModelId(it) } ?: discovered.first()
     }
 
+    private suspend fun resolveVerifiedModelBestSttModelId(): String {
+        val snapshot = state.value
+        val prefsSnapshot = snapshot.voicePrefs
+        val fallback = resolveModelBestSttModelId(prefsSnapshot)
+        if (snapshot.modelBestRealtimeModels.isNotEmpty()) {
+            return fallback
+        }
+        val apiKey = localSpeechKey(VOICE_MODELBEST)?.trim().orEmpty()
+        if (apiKey.isEmpty()) return fallback
+        val discovered = kotlinx.coroutines.withTimeoutOrNull(4_000L) {
+            ModelBestModelCatalog().fetchAvailableModels(apiKey).getOrNull()
+        } ?: return fallback
+        if (discovered.realtimeIds.isEmpty()) return fallback
+        val isO5Preferred = prefsSnapshot.callProvider == VoiceCallProvider.MODELBEST_REALTIME_O5
+        val resolved = if (fallback in discovered.allIds) {
+            fallback
+        } else if (isO5Preferred) {
+            discovered.preferredO5Id ?: discovered.realtimeIds.first()
+        } else {
+            discovered.preferredO45Id ?: discovered.realtimeIds.first()
+        }
+        val updatedPrefs = prefs.updateVoicePreferences { p ->
+            if (ModelBestModelCatalog.isO5ModelId(resolved)) p.copy(modelBestRealtimeModel = resolved)
+            else p.copy(modelBestRealtimeO45Model = resolved)
+        }
+        mutable.update {
+            it.copy(
+                voicePrefs = updatedPrefs,
+                modelBestRealtimeModels = discovered.realtimeIds,
+                modelBestModelsHint = "已自动发现实时模型：${discovered.realtimeIds.joinToString("、")}",
+            )
+        }
+        return resolved
+    }
+
     private fun recognizeSpeechFlow(onStopRegistered: (() -> Unit) -> Unit): kotlinx.coroutines.flow.Flow<Transcript> =
         when (state.value.voicePrefs.sttProvider) {
             VoiceSttProvider.ON_DEVICE -> {
@@ -629,7 +669,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 onStopRegistered { turn.finishInput() }
                 ModelBestRealtimeStt(
                     keys = { localSpeechKey(VOICE_MODELBEST) },
-                    modelProvider = { resolveModelBestSttModelId(state.value.voicePrefs) },
+                    modelResolver = { resolveVerifiedModelBestSttModelId() },
                 ).recognize(turn.frames)
             }
             VoiceSttProvider.DOUBAO -> {
@@ -1346,8 +1386,13 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 homeBarStatusMutable.value = null
         } catch (c: CancellationException) {
             throw c
-        } catch (_: Exception) {
-            homeBarStatusMutable.value = "语音处理未完成，请再试一次"
+        } catch (e: Exception) {
+            homeBarStatusMutable.value = e.message?.take(100) ?: "语音处理未完成，请再试一次"
+            homeBarClearHintJob?.cancel()
+            homeBarClearHintJob = viewModelScope.launch {
+                delay(3_500L)
+                if (!homeBarActiveMutable.value) homeBarStatusMutable.value = null
+            }
         } finally {
             homeBarActiveMutable.value = false
             homeStopInput = null
@@ -1360,33 +1405,47 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             !state.value.isWorkModelReady(localModelsState.value.activeLoadedModelId != null)
         ) {
             homeBarStatusMutable.value = "请先在「我的」配置工作模型与语音识别"
+            homeBarClearHintJob?.cancel()
+            homeBarClearHintJob = viewModelScope.launch {
+                delay(3_500L)
+                if (!homeBarActiveMutable.value) homeBarStatusMutable.value = null
+            }
             return
         }
         stopHomeVoiceBar()
         cancelHoldToTalk()
+        homeBarClearHintJob?.cancel()
+        homePostReleaseWatchdog?.cancel()
+        homeReleaseRequested.set(false)
         homeBarActiveMutable.value = true
         homeBarTranscriptMutable.value = null
-        homeBarStatusMutable.value = "🎙 正在听… 松手自动发送"
+        homeBarStatusMutable.value = "🎙 正在听… 松手自动转写"
         homeVoiceJob = viewModelScope.launch {
             var latestInterim = ""
             var finalText = ""
+            var errorText: String? = null
             try {
                 // Wait 180ms after aborting playback so speaker audio never leaks into mic
                 delay(180L)
                 ensureActive()
-                scheduleListenIdleTimeout {
-                    homeStopInput?.invoke()
+                if (homeReleaseRequested.get()) {
+                    errorText = "按住时间太短，请按住说话"
+                    return@launch
                 }
-                val speechFlow = recognizeSpeechFlow { homeStopInput = it }
+                val speechFlow = recognizeSpeechFlow { stop ->
+                    homeStopInput = stop
+                    if (homeReleaseRequested.get()) {
+                        stop()
+                    }
+                }
                 speechFlow.collect { item ->
                     when (item) {
                         is Transcript.Interim -> {
                             latestInterim = item.text
-                            homeBarTranscriptMutable.value = "🎙 ${item.text}（松手发送）"
-                            if (VoiceDismissMatcher.isDismiss(item.text)) {
-                                homeStopInput?.invoke()
-                            } else if (VoiceSpeechActivity.isValidAsrSpeech(item.text)) {
-                                resetListenIdleTimeout { homeStopInput?.invoke() }
+                            homeBarTranscriptMutable.value = if (homeReleaseRequested.get()) {
+                                "⏳ 正在转写：${item.text}"
+                            } else {
+                                "🎙 ${item.text}（松手发送）"
                             }
                         }
                         is Transcript.Final -> {
@@ -1396,10 +1455,16 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     }
                 }
             } catch (c: CancellationException) {
+                if (homeReleaseRequested.get() && homeBarStatusMutable.value?.startsWith("⏳") == true) {
+                    errorText = "语音转写超时，请重试或切换识别引擎"
+                }
                 throw c
             } catch (e: Exception) {
-                homeBarStatusMutable.value = e.message?.take(120) ?: "识别未完成，请重试"
+                errorText = e.message?.trim()?.takeIf { it.isNotEmpty() }?.take(100)
+                    ?: "识别未完成，请重试"
             } finally {
+                homePostReleaseWatchdog?.cancel()
+                homePostReleaseWatchdog = null
                 cancelListenIdleTimeout()
                 homeStopInput = null
                 val recognized = finalText.trim().ifBlank { latestInterim.trim() }
@@ -1410,34 +1475,63 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                         } catch (_: CancellationException) {
                         }
                         homeBarStatusMutable.value = null
+                        homeBarTranscriptMutable.value = null
                         homeBarActiveMutable.value = false
-                        return@launch
+                    } else {
+                        homeBarStatusMutable.value = "✦ 正在执行…"
+                        homeBarTranscriptMutable.value = recognized
+                        appendChat(V3ChatRole.User, recognized)
+                        val reply = try {
+                            executeLlmWithHomeTools(recognized, forVoice = true).trim().ifBlank { "好的，已完成。" }
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (_: Exception) {
+                            "处理失败，请重试。"
+                        }
+                        appendChat(V3ChatRole.Assistant, reply)
+                        homeBarTranscriptMutable.value = reply.take(60)
+                        homeBarStatusMutable.value = "🔊 正在回复…"
+                        speakBlocking(reply)
+                        homeBarStatusMutable.value = null
+                        homeBarActiveMutable.value = false
                     }
-                    homeBarStatusMutable.value = "✦ 正在执行…"
-                    homeBarTranscriptMutable.value = recognized
-                    appendChat(V3ChatRole.User, recognized)
-                    val reply = try {
-                        executeLlmWithHomeTools(recognized, forVoice = true).trim().ifBlank { "好的，已完成。" }
-                    } catch (c: CancellationException) {
-                        throw c
-                    } catch (_: Exception) {
-                        "处理失败，请重试。"
-                    }
-                    appendChat(V3ChatRole.Assistant, reply)
-                    homeBarTranscriptMutable.value = reply.take(60)
-                    homeBarStatusMutable.value = "🔊 正在回复…"
-                    speakBlocking(reply)
-                    homeBarStatusMutable.value = null
                 } else {
                     homeBarTranscriptMutable.value = null
+                    homeBarActiveMutable.value = false
+                    val hint = errorText ?: "未识别到清晰语音，请靠近麦克风重试"
+                    homeBarStatusMutable.value = hint
+                    homeBarClearHintJob?.cancel()
+                    homeBarClearHintJob = viewModelScope.launch {
+                        delay(3_500L)
+                        if (!homeBarActiveMutable.value) homeBarStatusMutable.value = null
+                    }
                 }
-                homeBarActiveMutable.value = false
             }
         }
     }
 
     internal fun releaseHomeHoldToTalk() {
+        homeReleaseRequested.set(true)
+        if (homeBarActiveMutable.value && homeBarStatusMutable.value?.startsWith("🎙") == true) {
+            homeBarStatusMutable.value = "⏳ 正在识别转写…"
+        }
         homeStopInput?.invoke()
+        if (homeVoiceJob?.isActive == true && homePostReleaseWatchdog?.isActive != true) {
+            homePostReleaseWatchdog = viewModelScope.launch {
+                delay(15_000L)
+                if (homeVoiceJob?.isActive == true && homeReleaseRequested.get()) {
+                    homeVoiceJob?.cancel()
+                    homeBarActiveMutable.value = false
+                    homeBarTranscriptMutable.value = null
+                    homeBarStatusMutable.value = "语音转写超时，请重试或切换识别引擎"
+                    homeBarClearHintJob?.cancel()
+                    homeBarClearHintJob = viewModelScope.launch {
+                        delay(3_500L)
+                        if (!homeBarActiveMutable.value) homeBarStatusMutable.value = null
+                    }
+                }
+            }
+        }
     }
 
     // --- Integrated Hold-to-Talk in AI Chat input box (interrupts playback anytime, zero echo bleed) ---
@@ -1456,32 +1550,36 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         stopAllPlaybackNow()
         assistantTurn?.cancel()
         assistantTurn = null
+        holdPostReleaseWatchdog?.cancel()
         holdJob?.cancel()
         holdStopInput?.invoke()
+        holdReleaseRequested.set(false)
         holdActiveMutable.value = true
         holdTranscriptMutable.value = null
         mutable.update { it.copy(assistantMode = V3AssistantMode.Idle, assistantHint = null) }
         holdJob = viewModelScope.launch {
             var latestInterim = ""
             var finalText = ""
+            var errorMsg: String? = null
             try {
                 // Wait 180ms after stopping AudioTrack so playback audio is never captured by the mic
                 delay(180L)
                 ensureActive()
-                scheduleListenIdleTimeout {
-                    holdStopInput?.invoke()
+                if (holdReleaseRequested.get()) {
+                    errorMsg = "按住时间太短，请按住说话"
+                    return@launch
                 }
-                val speechFlow = recognizeSpeechFlow { holdStopInput = it }
+                val speechFlow = recognizeSpeechFlow { stop ->
+                    holdStopInput = stop
+                    if (holdReleaseRequested.get()) {
+                        stop()
+                    }
+                }
                 speechFlow.collect { item ->
                     when (item) {
                         is Transcript.Interim -> {
                             latestInterim = item.text
                             holdTranscriptMutable.value = item.text
-                            if (VoiceDismissMatcher.isDismiss(item.text)) {
-                                holdStopInput?.invoke()
-                            } else if (VoiceSpeechActivity.isValidAsrSpeech(item.text)) {
-                                resetListenIdleTimeout { holdStopInput?.invoke() }
-                            }
                         }
                         is Transcript.Final -> {
                             finalText = item.text
@@ -1492,10 +1590,11 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             } catch (c: CancellationException) {
                 throw c
             } catch (e: Exception) {
-                val msg = e.message?.trim()?.takeIf { it.isNotEmpty() }?.take(120)
+                errorMsg = e.message?.trim()?.takeIf { it.isNotEmpty() }?.take(120)
                     ?: "语音识别失败，请检查 STT 配置或切换其它识别引擎。"
-                mutable.update { it.copy(assistantHint = msg) }
             } finally {
+                holdPostReleaseWatchdog?.cancel()
+                holdPostReleaseWatchdog = null
                 cancelListenIdleTimeout()
                 holdActiveMutable.value = false
                 holdStopInput = null
@@ -1510,16 +1609,38 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     } else {
                         sendText(recognized)
                     }
+                } else if (foreground) {
+                    val fallbackHint = errorMsg
+                        ?: "未识别到清晰语音，请靠近麦克风重试（当前：${state.value.voicePrefs.sttProvider.label}）"
+                    mutable.update { it.copy(assistantHint = fallbackHint) }
                 }
             }
         }
     }
 
     internal fun releaseHoldToTalk() {
+        holdReleaseRequested.set(true)
+        if (holdActiveMutable.value && holdTranscriptMutable.value.isNullOrBlank()) {
+            holdTranscriptMutable.value = "⏳ 正在识别转写…"
+        }
         holdStopInput?.invoke()
+        if (holdJob?.isActive == true && holdPostReleaseWatchdog?.isActive != true) {
+            holdPostReleaseWatchdog = viewModelScope.launch {
+                delay(15_000L)
+                if (holdJob?.isActive == true && holdReleaseRequested.get()) {
+                    holdJob?.cancel()
+                    holdActiveMutable.value = false
+                    holdTranscriptMutable.value = null
+                    mutable.update { it.copy(assistantHint = "语音转写超时，请重试或切换其它识别引擎") }
+                }
+            }
+        }
     }
 
     private fun cancelHoldToTalk() {
+        holdPostReleaseWatchdog?.cancel()
+        holdPostReleaseWatchdog = null
+        holdReleaseRequested.set(false)
         cancelListenIdleTimeout()
         holdStopInput?.invoke()
         holdStopInput = null

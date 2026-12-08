@@ -372,7 +372,6 @@ private fun V3ChatSurface(
                 },
                 onLongPressStart = {
                     keyboard?.hide()
-                    if (!voiceReady) return@V3FlowVoiceInputBar
                     if (!micGranted) {
                         requestMic()
                     } else {
@@ -412,10 +411,14 @@ private fun V3ChatSurface(
                 centerContent = {
                     when {
                         state.holdToTalkActive -> {
+                            val live = state.holdToTalkTranscript?.takeIf { it.isNotBlank() }
+                            val label = when {
+                                live == null -> "🎙 正在聆听… 松手自动转写"
+                                live.startsWith("⏳") -> live
+                                else -> "🎙 $live（松手发送）"
+                            }
                             FlowVoiceInputIdleHint(
-                                hint = state.holdToTalkTranscript?.takeIf { it.isNotBlank() }
-                                    ?.let { "🎙 $it（松手发送）" }
-                                    ?: "🎙 正在聆听… 松手自动发送",
+                                hint = label,
                                 hintColor = palette.onGlass,
                             )
                         }

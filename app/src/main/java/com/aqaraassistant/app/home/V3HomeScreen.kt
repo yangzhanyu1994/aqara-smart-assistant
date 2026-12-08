@@ -350,6 +350,11 @@ fun V3HomeScreen(
                                 subtitle = primary,
                                 subtitleColor = palette.onGlass,
                             )
+                        } else if (!homeVoiceActive && !homeVoiceStatus.isNullOrBlank()) {
+                            FlowVoiceInputIdleHint(
+                                hint = homeVoiceStatus,
+                                hintColor = Color(0xFFFBBF24),
+                            )
                         } else {
                             FlowVoiceInputIdleHint(
                                 hint = stringResource(R.string.input_hold_to_talk),
