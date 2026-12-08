@@ -746,15 +746,17 @@ def open_custom_mcp_dialog():
         headers = section_header_boxes(root, "自定义 MCP 服务", "settings_section_custom_mcp")
         header_bottom = headers[0][3] if headers else None
         rows = tagged_on_screen_boxes(root, "settings_add_custom_mcp")
-        for node in matching(root, "添加 MCP 服务", exact=True):
-            box = node_box(node)
-            if box_on_screen(box):
-                rows.append(box)
+        if not rows:
+            for node in matching(root, "添加 MCP 服务", exact=True):
+                box = node_box(node)
+                if box_on_screen(box):
+                    rows.append(box)
         separated = [
             box for box in rows
             if header_bottom is not None and box[1] >= header_bottom + 8
         ]
-        separated.sort(key=lambda box: (box[2] - box[0]) * (box[3] - box[1]))
+        # Prefer the full row. Tapping the short label glyph does not activate it.
+        separated.sort(key=lambda box: (box[2] - box[0]) * (box[3] - box[1]), reverse=True)
         last_detail = f"headers={headers} rows={rows} separated={separated}"
         if not separated or (separated[0][1] + separated[0][3]) // 2 > 680:
             shell("input", "swipe", "195", "640", "195", "420", "320")
