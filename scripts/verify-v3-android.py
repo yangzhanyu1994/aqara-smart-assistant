@@ -716,20 +716,19 @@ def tap_settings_home_mcp_tab():
 
 
 def mcp_dialog_open(root):
+    """HTTPS URL exists only in the custom MCP editor. Bare 名称 also appears in subtitles."""
     if root is None:
         return False
-    if any(
-        matching(root, label, exact=True)
-        for label in ("HTTPS URL", "传输", "鉴权", "名称", "请填写服务名称")
-    ):
-        return True
-    return bool(matching(root, "保存到本机", exact=True) and matching(root, "取消", exact=True))
+    return bool(
+        matching(root, "HTTPS URL", exact=True)
+        or matching(root, "请填写服务名称", exact=True)
+    )
 
 
 def recent_ci_log():
     try:
         proc = subprocess.run(
-            ["adb", "logcat", "-d", "-t", "60", "-s", "AqaraCi:I", "AndroidRuntime:E"],
+            ["adb", "-s", SERIAL, "logcat", "-d", "-s", "AqaraCi:I", "AndroidRuntime:E"],
             check=False,
             capture_output=True,
             text=True,
@@ -740,37 +739,17 @@ def recent_ci_log():
     return " | ".join(lines[-8:])
 
 
-def try_mcp_tap(x, y):
-    shell("logcat", "-c")
-    shell("input", "tap", str(int(x)), str(int(y)))
-    time.sleep(1.0)
-    try:
-        root = snapshot()
-    except (subprocess.SubprocessError, ET.ParseError):
-        return None
-    log = recent_ci_log()
-    if mcp_dialog_open(root) or "mcp-dialog-compose" in log or "custom-mcp-add" in log:
-        if not mcp_dialog_open(root):
-            time.sleep(0.8)
-            try:
-                root = snapshot()
-            except (subprocess.SubprocessError, ET.ParseError):
-                pass
-        return root
-    return None
-
-
 def open_custom_mcp_dialog():
-    """Tap the add-MCP row below its header. A header tap collapses the section."""
+    """Tap the add row once, then wait. A second tap would hit the dialog scrim and dismiss it."""
     last_root = None
     last_detail = "no snapshot"
-    for _ in range(7):
+    for attempt in range(5):
         expand_collapsed_section(
             "自定义 MCP 服务",
             "添加 MCP 服务",
             section_tag="settings_section_custom_mcp",
         )
-        time.sleep(0.7)
+        time.sleep(0.5)
         try:
             root = snapshot()
         except (subprocess.SubprocessError, ET.ParseError):
@@ -791,35 +770,26 @@ def open_custom_mcp_dialog():
             box for box in rows
             if header_bottom is not None and box[1] >= header_bottom + 8
         ]
-        # Prefer the full row. Tapping the short label glyph does not activate it.
         separated.sort(key=lambda box: (box[2] - box[0]) * (box[3] - box[1]), reverse=True)
-        last_detail = f"headers={headers} rows={rows} separated={separated}"
+        last_detail = f"attempt={attempt} headers={headers} rows={rows} separated={separated}"
         if not separated or (separated[0][1] + separated[0][3]) // 2 > 680:
             shell("input", "swipe", "195", "640", "195", "420", "320")
             time.sleep(0.7)
             continue
         left, top, right, bottom = separated[0]
-        mid_y = (top + bottom) // 2
-        glyph_x = min(left + 72, right - 8)
-        points = [(glyph_x, mid_y), ((left + right) // 2, mid_y)]
-        # The card used to clip pointer input to the header, so also sample the band
-        # under the header until the click handler logs.
-        if header_bottom is not None:
-            y = header_bottom + 16
-            while y < min(bottom + 36, 680):
-                points.append((glyph_x, y))
-                y += 28
-        for x, y in points:
-            opened = try_mcp_tap(x, y)
-            if opened is not None:
-                return opened
+        # Alternate the glyph and the row center across attempts. Never tap twice in one attempt.
+        x = min(left + 72, right - 8) if attempt % 2 == 0 else (left + right) // 2
+        y = (top + bottom) // 2
+        shell("input", "tap", str(x), str(y))
+        for _ in range(6):
+            time.sleep(0.5)
             try:
                 root = snapshot()
             except (subprocess.SubprocessError, ET.ParseError):
                 continue
             last_root = root
-            if not matching(root, "添加 MCP 服务", exact=True):
-                break
+            if mcp_dialog_open(root):
+                return root
     debug = os.environ.get("RUNNER_TEMP")
     if debug and last_root is not None:
         try:
@@ -846,43 +816,37 @@ def editable_nodes(root):
     return found
 
 
+def type_into_labeled_field(root, label, value):
+    """OutlinedTextField may expose the label instead of an EditText class."""
+    nodes = []
+    for node in matching(root, label, exact=True):
+        box = node_box(node)
+        if box_on_screen(box):
+            nodes.append((box, node))
+    edits = [
+        node for node in editable_nodes(root)
+        if node_box(node) is not None
+    ]
+    target = nodes[0][1] if nodes else (edits[0] if edits else None)
+    if target is None:
+        raise SystemExit(
+            f"Custom MCP field not on screen: {label}.{visible_label_summary(root)} log={recent_ci_log()}"
+        )
+    box = node_box(target)
+    shell("input", "tap", str((box[0] + box[2]) // 2), str((box[1] + box[3]) // 2))
+    time.sleep(0.4)
+    shell("input", "text", value.replace(" ", "%s"))
+
+
 def check_custom_mcp_single_card():
     wait_for("AI 模型与 API")
     tap_settings_home_mcp_tab()
     dialog = open_custom_mcp_dialog()
     shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "0")
-    edits = []
-    for _ in range(6):
-        edits = editable_nodes(dialog)
-        if len(edits) >= 2 and mcp_dialog_open(dialog):
-            break
-        time.sleep(0.5)
-        try:
-            dialog = snapshot()
-        except (subprocess.SubprocessError, ET.ParseError):
-            break
-    if len(edits) < 2:
-        classes = []
-        if dialog is not None:
-            for node in dialog.iter("node"):
-                if node.get("package") != PACKAGE:
-                    continue
-                classes.append(f"{node.get('class', '')}:{node.get('text', '')[:24]}")
-                if len(classes) >= 24:
-                    break
-        raise SystemExit(
-            "Custom MCP editor did not expose name/url fields. "
-            f"classes={classes}.{visible_label_summary(dialog)} log={recent_ci_log()}"
-        )
     # adb input text is ASCII-only, so the fixture name cannot contain Chinese.
-    for node, value in zip(edits[:2], ("CI-MCP", "https://example.com/mcp")):
-        bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
-        if not bounds:
-            raise SystemExit("Could not locate MCP field bounds.")
-        x = (int(bounds[1]) + int(bounds[3])) // 2
-        y = (int(bounds[2]) + int(bounds[4])) // 2
-        shell("input", "tap", str(x), str(y))
-        shell("input", "text", value.replace(" ", "%s"))
+    type_into_labeled_field(dialog, "名称", "CI-MCP")
+    dialog = snapshot()
+    type_into_labeled_field(dialog, "HTTPS URL", "https://example.com/mcp")
     tap_label(wait_for_enabled("保存到本机"), "保存到本机")
     for _ in range(8):
         saved = snapshot()
