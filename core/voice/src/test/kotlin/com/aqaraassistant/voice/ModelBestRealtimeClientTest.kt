@@ -5,6 +5,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.toList
@@ -211,6 +212,76 @@ class ModelBestRealtimeClientTest {
             assertTrue(ev.message.contains("not found"))
         } finally {
             server.shutdown()
+        }
+    }
+
+    @Test
+    fun o5CloseFlushesShortUnitInsteadOfDroppingIt(): Unit = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        var session: ModelBestRealtimeSession? = null
+        var pump: kotlinx.coroutines.Job? = null
+        val types = java.util.Collections.synchronizedList(mutableListOf<String>())
+        try {
+            val received = Channel<JsonObject>(Channel.UNLIMITED)
+            server.enqueue(
+                MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        webSocket.send("""{"type":"session.queue_done"}""")
+                    }
+
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        val obj = Json.parseToJsonElement(text).jsonObject
+                        val type = obj["type"]?.jsonPrimitive?.content ?: "?"
+                        types.add(type)
+                        received.trySend(obj)
+                        if (type == "session.init") {
+                            webSocket.send("""{"type":"session.created"}""")
+                        }
+                        if (type == "session.close") {
+                            webSocket.send("""{"type":"session.closed","reason":"client_closed"}""")
+                            webSocket.close(1000, "bye")
+                        }
+                    }
+                }),
+            )
+            val client = ModelBestRealtimeClient(OkHttpClient(), { "mb-tail-key" })
+            val opened = client.connect(
+                ModelBestRealtimeConfig(
+                    model = "minicpm-o5-realtime",
+                    fcDuplex = true,
+                    endpointBaseUrl = server.url("/v1/realtime").toString().replaceFirst("http://", "ws://"),
+                    unitIntervalMs = 60_000L,
+                ),
+            )
+            session = opened
+            val ready = kotlinx.coroutines.CompletableDeferred<Unit>()
+            pump = launch {
+                opened.events.collect { ev ->
+                    if (ev is ModelBestRealtimeEvent.Ready) ready.complete(Unit)
+                }
+            }
+            withTimeout(3_000L) { received.receive() }
+            withTimeout(3_000L) { ready.await() }
+            val quarterSecond = ByteArray(8_000) { 1 }
+            opened.sendAudioPcm16k(quarterSecond)
+            opened.close()
+            val append = withTimeout(3_000L) {
+                var frame: JsonObject
+                do {
+                    frame = received.receive()
+                } while (frame["type"]?.jsonPrimitive?.content != "input.append")
+                frame
+            }
+            val audio = append["input"]?.jsonObject?.get("audio_base64")?.jsonPrimitive?.content
+            val decoded = Base64.getDecoder().decode(audio)
+            assertEquals(16_000 * 4, decoded.size)
+        } catch (t: Throwable) {
+            throw IllegalStateException("serverFrames=$types", t)
+        } finally {
+            runCatching { session?.close() }
+            pump?.cancel()
+            runCatching { server.shutdown() }
         }
     }
 }

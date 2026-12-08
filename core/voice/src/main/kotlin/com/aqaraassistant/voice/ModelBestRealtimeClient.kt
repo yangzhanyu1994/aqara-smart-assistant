@@ -250,6 +250,17 @@ class ModelBestRealtimeClient internal constructor(
         }
 
         override fun close() {
+            if (closed.get()) return
+            // stop 之前把不足 1 秒的尾包补齐发出，避免松手时 unit 缓冲被直接丢掉。
+            synchronized(sendLock) {
+                if (!closed.get() && config.fcDuplex && created.get() && unitBuffer.size() > 0) {
+                    val raw = unitBuffer.toByteArray()
+                    val padded = ByteArray(FC_UNIT_INT16_BYTES)
+                    raw.copyInto(padded, endIndex = minOf(raw.size, padded.size))
+                    unitBuffer.reset()
+                    sendFcUnitLocked(ModelBestAudioCodec.pcm16ToFloat32Bytes(padded))
+                }
+            }
             if (closed.getAndSet(true)) return
             runCatching {
                 webSocket?.send(buildJsonObject { put("type", "session.close") }.toString())

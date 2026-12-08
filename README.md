@@ -166,7 +166,20 @@ python3 scripts/check-android-manifest-permissions.py
 
 ---
 
-## 8. 最新版本验证记录（`v1.1.9` / `versionCode = 22`）
+## 8. 最新版本验证记录（`v1.1.12` / `versionCode = 25`）
+
+### 必读（v1.1.12 按下说话转写修复）
+
+| 项 | 内容 |
+| --- | --- |
+| 日期（UTC+8） | 2026-12-08 |
+| 更新人 | Grok Build cloud agent |
+| 提交与版本 | 修复分支，`v1.1.12` / `versionCode = 25`（未合并、未发版；公开更新通道仍是已发布的 `v1.1.9`） |
+| 测试结果 | 本地通过 `scripts/check-android-manifest-permissions.py`（20/20）、`:core:voice:test`（PCM 夹具转发、MiniCPM-V 改道系统识别、不足 1 秒尾包仍提交、o5 close 补齐 unit）、`:core:host:test`、`:core:mcp:test`、`:core:llm:test`、`:core:skills:test`、`:app:testDebugUnitTest`、`:app:lintRelease`。远程以本 PR 的 `build` 为准 |
+| 来源 | 用户真机报告：Aqara数字助手约 v1.1.11（`a540fc8`）按下说话后始终提示「未识别到清晰语音，请靠近麦克风重试（当前：面壁 MiniCPM-o 语音转文字）」；标题为 `MiniCPM-V-4.7-1B (Q4_K_M) · 端侧已加载` |
+| 真机 | **未真机验证** |
+
+### 必读（v1.1.9）
 
 | 项 | 内容 |
 | --- | --- |
@@ -190,7 +203,7 @@ python3 scripts/check-android-manifest-permissions.py
 | 真机 | **未真机验证** |
 
 <details>
-<summary>历史必读验证记录（v1.0.6 ~ v1.1.8）</summary>
+<summary>历史必读验证记录（v1.0.6 ~ v1.1.9）</summary>
 
 ### 必读（v1.1.8 面壁语音首版集成验证记录）
 
