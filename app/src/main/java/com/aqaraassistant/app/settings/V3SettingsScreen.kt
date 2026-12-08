@@ -1321,8 +1321,8 @@ internal fun SettingRow(
     ready: Boolean? = null,
     badgeText: String? = null,
     badgeColor: Color? = null,
-    onClick: (() -> Unit)? = null,
     testTag: String? = null,
+    onClick: (() -> Unit)? = null,
 ) {
     val palette = LocalV3Glass.current
     val tagged = if (testTag == null) {
