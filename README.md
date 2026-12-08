@@ -208,7 +208,7 @@ python3 scripts/check-android-manifest-permissions.py
 | --- | --- |
 | 日期（UTC+8） | 2026-12-08 |
 | 更新人 | Grok Build cloud agent |
-| 测试结果 | PR `#36` `Android CI` Run [`48000982732`](https://github.com/yangzhanyu1994/aqara-smart-assistant/actions/runs/48000982732)：[`build`](https://github.com/yangzhanyu1994/aqara-smart-assistant/actions/runs/48000982732/job/147255733962) 通过，[`Android 35 emulator launch`](https://github.com/yangzhanyu1994/aqara-smart-assistant/actions/runs/48000982732/job/147260230942) 通过 |
+| 测试结果 | PR `#36` `Android CI` Run [`48003947236`](https://github.com/yangzhanyu1994/aqara-smart-assistant/actions/runs/48003947236)（已合入 `main` `v1.1.12`）：[`build`](https://github.com/yangzhanyu1994/aqara-smart-assistant/actions/runs/48003947236/job/147265521581) 通过，[`Android 35 emulator launch`](https://github.com/yangzhanyu1994/aqara-smart-assistant/actions/runs/48003947236/job/147269917607) 通过。此前 Run [`48000982732`](https://github.com/yangzhanyu1994/aqara-smart-assistant/actions/runs/48000982732) 同样双绿 |
 | 来源 | 用户要求修复 Android CI `#231`（Run [`47956133469`](https://github.com/yangzhanyu1994/aqara-smart-assistant/actions/runs/47956133469)，`main` `a540fc8`）上 `Android 35 emulator launch` 失败：`Expected home entry not visible after scrolling: 记忆偏好场景自动化` |
 | 真机 | **未真机验证** |
 
