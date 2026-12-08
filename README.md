@@ -166,7 +166,20 @@ python3 scripts/check-android-manifest-permissions.py
 
 ---
 
-## 8. 最新版本验证记录（`v1.1.9` / `versionCode = 22`）
+## 8. 最新版本验证记录（`v1.1.12` / `versionCode = 25`）
+
+### 必读（v1.1.12 按下说话转写修复）
+
+| 项 | 内容 |
+| --- | --- |
+| 日期（UTC+8） | 2026-12-08 |
+| 更新人 | Grok Build cloud agent |
+| 提交与版本 | 修复分支，`v1.1.12` / `versionCode = 25`（未合并、未发版；公开更新通道仍是已发布的 `v1.1.9`） |
+| 测试结果 | 本地通过 `scripts/check-android-manifest-permissions.py`（20/20）、`:core:voice:test`（PCM 夹具转发、MiniCPM-V 改道系统识别、不足 1 秒尾包仍提交、o5 close 补齐 unit）、`:core:host:test`、`:core:mcp:test`、`:core:llm:test`、`:core:skills:test`、`:app:testDebugUnitTest`、`:app:lintRelease`。远程以本 PR 的 `build` 为准 |
+| 来源 | 用户真机报告：Aqara数字助手约 v1.1.11（`a540fc8`）按下说话后始终提示「未识别到清晰语音，请靠近麦克风重试（当前：面壁 MiniCPM-o 语音转文字）」；标题为 `MiniCPM-V-4.7-1B (Q4_K_M) · 端侧已加载` |
+| 真机 | **未真机验证** |
+
+### 必读（v1.1.9）
 
 | 项 | 内容 |
 | --- | --- |
@@ -176,6 +189,18 @@ python3 scripts/check-android-manifest-permissions.py
 | 签名与产物核验 | `private-release.yml`（Run `47925954152`）签名构建发布成功；APK 内 `.gguf` 数量为 0；签名 APK 实测大小 `91,494,225` B，`SHA-256`：`22b3acc57223e7437911b0b680d40ed3db878c16f4aba1abfd90d4f9585f5c36`，更新源 `curl -sIL` 返回 `HTTP/2 200` |
 | 核心变更内容 | 新增 `ModelBestModelCatalog`（`/v1/models` 探测）与 `ModelBestRealtimeStt`；修复实时通话 `HTTP 404` 透传、长 `system` 预填心跳超时与双工 5 秒误挂断；STT 接入豆包 / 面壁 / 手机系统三选一并增加 Manifest `<queries>` 与 `SpeechRecognizer` 回退 |
 | 真机状态 | **`v1.1.9` 真机未验证**（`v1.1.8` 用户三星 W25 实机已确认 `VoxCPM2` 测试播报正常出声，并反馈实时 `HTTP 404` 与 STT 问题；`v1.1.9` 已合入发布，待真机升级实测） |
+
+### 必读（房间/全屋批量开关灯）
+
+| 项 | 内容 |
+| --- | --- |
+| 日期（UTC+8） | 2026-12-08 |
+| 更新人 | Grok Build cloud agent |
+| 来源 | 用户真机报告：Aqara数字助手约 `v1.1.11`，端侧模型 `MiniCPM-V-4.7-1B (Q4_K_M)`。用户说「关闭客厅所有灯」后，对话气泡依次为「客厅射灯」已关闭、查询全部设备实时状态、「客厅主灯」已关闭、「客厅射灯」已开启，随后「已达到最大对话轮次（5 轮）」。客厅灯带没有被关闭。上一轮曾成功执行「打开客厅射灯，亮度 2%，色温 3000K」。 |
+| 原因 | `control_light` 的 `action` 只有 `on`/`off`，没有 toggle，回读成功文案「已开启」只来自显式 `action=on`。`v1.1.10` 的参数清洗会在关灯时丢掉亮度/色温，但不会拒绝用户说「关闭」时模型仍传入的 `on`。房间级「关闭客厅所有灯」不走全屋灯批量展开，1B 模型按单灯拆了 5 轮，并把上一轮「打开射灯」复读成打开。 |
+| 变更 | 本地解析「关闭/打开 + 房间或全屋 + 所有/全部灯」（及灯带等子类型），在加载模型前一次只下发开关；关灯批次不带亮度、色温或颜色。同一轮里与用户开关方向相反的工具调用会被拒绝并停止继续问模型。未改 `applicationId`、签名或 `minSdk`，也未升版本号。 |
+| 测试结果 | `:core:agent:test` 24 项通过、0 失败（含「关闭客厅所有灯」只关主灯/灯带/射灯各一次、「打开客厅所有灯」、全屋开关、没有灯的房间，以及截图中的「先关射灯再误开射灯」在第 4 轮被拒绝且不进入第 5 轮）。`:app:compileDebugKotlin` 与 `LlmDeviceControlPolicyTest` 通过。 |
+| 真机 | **未真机验证** |
 
 ### 必读（Android 35 模拟器启动 CI 修复）
 
@@ -188,7 +213,7 @@ python3 scripts/check-android-manifest-permissions.py
 | 真机 | **未真机验证** |
 
 <details>
-<summary>历史必读验证记录（v1.0.6 ~ v1.1.8）</summary>
+<summary>历史必读验证记录（v1.0.6 ~ v1.1.9）</summary>
 
 ### 必读（v1.1.8 面壁语音首版集成验证记录）
 

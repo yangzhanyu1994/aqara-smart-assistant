@@ -46,12 +46,18 @@ class OnDeviceSpeechInput(context: Context) : AutoCloseable {
     private var active: Session? = null
     private var nextId = 0L
     private var closed = false
+    @Volatile private var peakRms = Float.NEGATIVE_INFINITY
+
+    /** 本次 start 以来 onRmsChanged 的最大值。还没有回调时为 NaN。 */
+    val peakRmsDb: Float
+        get() = if (peakRms == Float.NEGATIVE_INFINITY) Float.NaN else peakRms
 
     /** Returns null when already active or closed; otherwise the attempt's session ID. */
     fun start(locale: Locale): Long? {
         requireMainThread()
         if (closed || active != null) return null
         val id = ++nextId
+        peakRms = Float.NEGATIVE_INFINITY
         var session: Session? = null
         try {
             if (!hasPermission()) {
@@ -140,7 +146,9 @@ class OnDeviceSpeechInput(context: Context) : AutoCloseable {
     private fun listenerFor(session: Session) = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) { verifyPermission(session) }
         override fun onBeginningOfSpeech() { verifyPermission(session) }
-        override fun onRmsChanged(rmsdB: Float) = Unit
+        override fun onRmsChanged(rmsdB: Float) {
+            if (rmsdB.isFinite() && rmsdB > peakRms) peakRms = rmsdB
+        }
         override fun onBufferReceived(buffer: ByteArray?) = Unit
         override fun onEvent(eventType: Int, params: Bundle?) = Unit
 

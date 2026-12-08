@@ -124,23 +124,21 @@ class ModelBestRealtimeStt internal constructor(
             }
         }
 
+        val uplink = ByteArrayOutputStream()
         try {
             coroutineScope {
-                var flushedEarly = false
                 microphone.collect { frame ->
                     if (frame.bytes.isEmpty()) return@collect
                     val sess = activeSession.get()
                     if (sessionReady.get() && sess != null) {
-                        if (!flushedEarly) {
-                            flushedEarly = true
-                            val pending = synchronized(bufferLock) {
-                                preReadyBuffer.toByteArray().also { preReadyBuffer.reset() }
-                            }
-                            if (pending.isNotEmpty()) {
-                                sendPacedPcm16(sess, pending, STREAM_CHUNK_BYTES, chunkPaceMs)
-                            }
+                        val pending = synchronized(bufferLock) {
+                            preReadyBuffer.toByteArray().also { preReadyBuffer.reset() }
                         }
-                        sess.sendAudioPcm16k(frame.bytes)
+                        if (pending.isNotEmpty()) uplink.write(pending)
+                        uplink.write(frame.bytes)
+                        // 官方音频双工按约 1 秒一步。200ms 一包会被当成多次强制 listen，短句永远没有文字。
+                        val full = pullUplink(uplink, flushTail = false)
+                        if (full.isNotEmpty()) sendPacedPcm16(sess, full, STREAM_CHUNK_BYTES, chunkPaceMs)
                     } else {
                         synchronized(bufferLock) {
                             if (preReadyBuffer.size() < MAX_PRE_READY_PCM16_BYTES) {
@@ -152,7 +150,7 @@ class ModelBestRealtimeStt internal constructor(
                     }
                 }
 
-                // 录音已结束（松手）：等待建连完成并安全分片刷出缓存音频
+                // 录音已结束（松手）：等待建连完成并刷出不足 1 秒的尾包，不能在 stop 时丢掉。
                 val readyOk = withTimeoutOrNull(HANDSHAKE_WAIT_TIMEOUT_MS) {
                     readySignal.await()
                     true
@@ -165,9 +163,9 @@ class ModelBestRealtimeStt internal constructor(
                 val pending = synchronized(bufferLock) {
                     preReadyBuffer.toByteArray().also { preReadyBuffer.reset() }
                 }
-                if (pending.isNotEmpty()) {
-                    sendPacedPcm16(sess, pending, STREAM_CHUNK_BYTES, chunkPaceMs)
-                }
+                if (pending.isNotEmpty()) uplink.write(pending)
+                val tail = pullUplink(uplink, flushTail = true)
+                if (tail.isNotEmpty()) sendPacedPcm16(sess, tail, STREAM_CHUNK_BYTES, chunkPaceMs)
 
                 // 下发尾端静音分片（共 ~2 秒）触发服务端 VAD / Unit 结束本轮识别
                 val silenceMs = if (resolvedFc.get()) maxOf(postInputSilenceMs, 2_000L) else postInputSilenceMs
@@ -227,6 +225,15 @@ class ModelBestRealtimeStt internal constructor(
         }
     }
 
+    private fun pullUplink(uplink: ByteArrayOutputStream, flushTail: Boolean): ByteArray {
+        val all = uplink.toByteArray()
+        val take = if (flushTail) all.size else (all.size / STREAM_CHUNK_BYTES) * STREAM_CHUNK_BYTES
+        if (take <= 0) return ByteArray(0)
+        uplink.reset()
+        if (all.size > take) uplink.write(all, take, all.size - take)
+        return all.copyOf(take)
+    }
+
     private suspend fun sendPacedPcm16(
         session: ModelBestRealtimeSession,
         pcmBytes: ByteArray,
@@ -251,12 +258,12 @@ class ModelBestRealtimeStt internal constructor(
         private const val DEFAULT_CHUNK_PACE_MS = 30L
         private const val DEFAULT_SILENCE_CHUNK_PACE_MS = 120L
         private const val DEFAULT_QUIET_AFTER_TEXT_MS = 1_200L
-        private const val STREAM_CHUNK_BYTES = (ModelBestAudioCodec.INPUT_SAMPLE_RATE_HZ * 2 * 320) / 1_000 // 320ms
+        private const val STREAM_CHUNK_BYTES = ModelBestAudioCodec.INPUT_SAMPLE_RATE_HZ * 2 // 1s mono PCM16
         private const val SILENCE_CHUNK_MS = 500L
         private const val SILENCE_CHUNK_BYTES = ModelBestAudioCodec.INPUT_SAMPLE_RATE_HZ // 0.5s = 8000*2 = 16000B
         private const val MAX_PRE_READY_PCM16_BYTES = ModelBestAudioCodec.INPUT_SAMPLE_RATE_HZ * 2 * 60
 
         internal const val TRANSCRIBE_SYSTEM_PROMPT =
-            "你是纯语音转文字引擎。请只逐字输出用户音频中说出的原始内容，不要回答问题、不要解释、不要寒暄、不要添加任何前缀或标点修饰。若未检测到清晰人声请不要输出任何文字。"
+            "你是语音转文字引擎。请只逐字输出用户音频里说出的原话，不要回答问题、不要解释、不要寒暄。即使用户只说了很短的一句，也要原样写出来，不要留空。"
     }
 }
