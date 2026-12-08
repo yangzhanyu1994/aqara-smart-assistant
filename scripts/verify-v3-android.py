@@ -891,10 +891,19 @@ def navigate_to_profile():
     return wait_for("AI 模型与 API")
 
 
+def on_home_screen(root):
+    """Settings also shows 未连接家庭 under 我的. Home is the voice surface."""
+    if root is None:
+        return False
+    if matching(root, "AI 模型与 API") or matching(root, "模型配置"):
+        return False
+    return bool(matching(root, "开始语音", exact=True) or matching(root, "按下说话", exact=True))
+
+
 def navigate_to_home():
-    for _ in range(4):
+    for _ in range(6):
         root = snapshot()
-        if matching(root, "未连接家庭", exact=True):
+        if on_home_screen(root):
             return root
         homes = [node for node in matching(root, "家", exact=True) if on_screen_center(node)]
         if len(homes) == 1:
@@ -902,7 +911,7 @@ def navigate_to_home():
         else:
             shell("input", "keyevent", "4")
         time.sleep(0.7)
-    return wait_for("未连接家庭", exact=True)
+    return wait_for("开始语音", exact=True)
 
 
 def long_press_visible_label(label):
