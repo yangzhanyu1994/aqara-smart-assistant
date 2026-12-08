@@ -771,6 +771,12 @@ def open_custom_mcp_dialog():
         last_root = root
         if mcp_dialog_open(root):
             return root
+    debug = os.environ.get("RUNNER_TEMP")
+    if debug and last_root is not None:
+        try:
+            Path(debug, "aqara-v3-debug.png").write_bytes(capture_png((390, 860)))
+        except (SystemExit, subprocess.SubprocessError, OSError):
+            pass
     raise SystemExit(
         f"Custom MCP dialog did not open. {last_detail}.{visible_label_summary(last_root)}"
     )

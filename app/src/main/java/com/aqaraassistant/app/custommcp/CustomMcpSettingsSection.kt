@@ -17,15 +17,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.aqaraassistant.app.R
 import com.aqaraassistant.app.settings.CollapsibleSettingsSection
 import com.aqaraassistant.app.settings.CollapsibleSectionState
 import com.aqaraassistant.app.settings.SettingAction
-import com.aqaraassistant.app.settings.SettingRow
 import com.aqaraassistant.app.settings.SettingText
 import com.aqaraassistant.app.settings.V3SettingsUiState
 import com.aqaraassistant.app.settings.settingsGlass
@@ -52,13 +56,7 @@ internal fun CustomMcpSettingsBlock(
     ) {
         SettingText(stringResource(R.string.custom_mcp_stdio_note), 12, 17, color = palette.secondaryText)
         Spacer(Modifier.height(8.dp))
-        SettingRow(
-            stringResource(R.string.custom_mcp_add_service),
-            stringResource(R.string.custom_mcp_add_blank_hint),
-            testTag = "settings_add_custom_mcp",
-        ) {
-            onEditServer(null)
-        }
+        AddCustomMcpRow(onClick = { onEditServer(null) })
         SettingAction(stringResource(R.string.custom_mcp_add_exa_preset), stringResource(R.string.custom_mcp_exa_hint)) {
             onAddExaPreset()
         }
@@ -87,6 +85,24 @@ internal fun CustomMcpSettingsBlock(
             }
         }
     }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun AddCustomMcpRow(onClick: () -> Unit) {
+    val palette = LocalV3Glass.current
+    Text(
+        stringResource(R.string.custom_mcp_add_service),
+        color = palette.onGlass,
+        fontSize = 15.sp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { testTagsAsResourceId = true }
+            .testTag("settings_add_custom_mcp")
+            .clickable(role = Role.Button, onClick = onClick)
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    )
 }
 
 @Composable

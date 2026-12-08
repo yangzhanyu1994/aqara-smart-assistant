@@ -286,7 +286,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: aqara-v3-home-390x860
-          path: ${{ runner.temp }}/aqara-v3-home-390x860.png
+          path: ${{ runner.temp }}/aqara-v3-*.png
           if-no-files-found: warn
           retention-days: 14
 
