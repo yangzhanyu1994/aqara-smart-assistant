@@ -106,6 +106,13 @@ import com.aqaraassistant.agent.AgentConfig
 import com.aqaraassistant.agent.AgentExecutionStatus
 import com.aqaraassistant.agent.AgentStepTrace
 import com.aqaraassistant.agent.AgentToolExecutor
+import com.aqaraassistant.agent.BulkLightBatch
+import com.aqaraassistant.agent.BulkLightCommand
+import com.aqaraassistant.agent.BulkLightDevice
+import com.aqaraassistant.agent.BulkLightIntent
+import com.aqaraassistant.agent.BulkLightWriteResult
+import com.aqaraassistant.agent.BulkPower
+import com.aqaraassistant.agent.ExplicitPowerGuard
 import com.aqaraassistant.agent.PendingConfirmation
 import com.aqaraassistant.agent.SmartHomeAgentOrchestrator
 import com.aqaraassistant.agent.ToolExecutionOutcome
@@ -1726,6 +1733,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         return buildString {
             append("你是家居AI助手，请用简短纯文本中文回复（勿用**星号）。仅可依据工具真实结果回答，严禁未调用工具或工具失败时谎称已控制成功。")
             append("\n开关/调亮度/调色温请直接调用 control_light（可同时传 action 和 brightness）；查询全屋灯具与设备状态请调用 list_home_devices。")
+            append("\n关闭或打开某房间/全屋的所有灯会在本地一次完成；若仍要调用工具，用 set_devices_power，关灯时不要传 on、亮度或色温。")
             if (devicesCompact.isNotBlank()) append("\n设备:$devicesCompact")
             if (scenes.isNotEmpty()) append("\n场景:${scenes.joinToString(",")}")
         }
@@ -1931,6 +1939,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     put("required", buildJsonArray { add(JsonPrimitive("device_name")) })
                 },
             ),
+            BulkLightIntent.toolDefinition(),
             LlmToolDefinition(
                 name = "run_scene",
                 description = "执行家中指定名称的 Aqara 场景或 AI 自定义场景",
@@ -2141,6 +2150,12 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             LocalOperationLogTool.TOOL_NAME -> {
                 LocalOperationLogTool.execute(operationLogStore, args)
             }
+            BulkLightIntent.TOOL_NAME -> {
+                val command = BulkLightIntent.commandFromArguments(args)
+                    ?: return "批量开关只接受 power=on 或 power=off，不能附带亮度、色温或颜色。"
+                if (deviceBindings.isEmpty()) return "家中设备目录尚未加载，无法批量控制灯具。"
+                runBulkLight(command)
+            }
             "control_light" -> {
                 val query = (args["device_name"] as? JsonPrimitive)?.content?.trim().orEmpty()
                 val rawAction = (args["action"] as? JsonPrimitive)?.content?.trim()?.lowercase()
@@ -2276,11 +2291,54 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         return if (bestScore >= 32) best else null
     }
 
+    /**
+     * Room-scoped and whole-home 「所有/全部灯」 never enter the model loop.
+     * The 1B model otherwise spends the 5-round budget on single lights and can replay an earlier on.
+     */
+    private suspend fun executeBulkLightIfMatched(prompt: String, forVoice: Boolean): String? {
+        val command = BulkLightIntent.parse(prompt) ?: return null
+        if (deviceBindings.isEmpty()) return null
+        val text = runBulkLight(command)
+        if (!forVoice) appendChat(V3ChatRole.Assistant, text)
+        return text
+    }
+
+    private suspend fun runBulkLight(command: BulkLightCommand): String {
+        val customNames = prefs.customNames()
+        val roster = deviceBindings.values.map { binding ->
+            val display = customNames[binding.stableId] ?: defaultCardName(binding.endpointName, binding.deviceName)
+            BulkLightDevice(
+                id = binding.key,
+                roomName = binding.roomName,
+                names = listOf(display, binding.endpointName, binding.deviceName).filter { it.isNotBlank() }.distinct(),
+                isLight = binding.isLight,
+                primaryName = display.ifBlank { binding.deviceName },
+            )
+        }
+        val plan = BulkLightIntent.plan(command, roster)
+        val report = BulkLightBatch.execute(plan) { action ->
+            val binding = deviceBindings[action.deviceId]
+                ?: return@execute BulkLightWriteResult(verified = false, failed = true, detail = "设备不在当前目录")
+            val desired = if (action.power == BulkPower.ON) AqaraPower.ON else AqaraPower.OFF
+            val detail = directSetDevicePower(binding, desired)
+            val verified = detail == "已开启" || detail == "已关闭"
+            BulkLightWriteResult(verified = verified, failed = !verified, detail = detail)
+        }
+        val text = report.summary()
+        appendChat(V3ChatRole.Tool, "✦ $text")
+        if (plan.actions.isNotEmpty()) {
+            homeNeedsStatusRefresh = true
+            syncAllDeviceStatusesInBackground()
+        }
+        return text
+    }
+
     private suspend fun executeLlmWithHomeTools(
         prompt: String,
         forVoice: Boolean,
         approvedConfirmationId: String? = null,
     ): String {
+        executeBulkLightIfMatched(prompt, forVoice)?.let { return it }
         canAutoReloadSavedLocalModel()?.let { savedId ->
             mutable.update { it.copy(assistantHint = "正在自动恢复端侧模型…") }
             loadLocalModelSafely(savedId)
@@ -3902,6 +3960,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             knownEndpointIds = knownEndpointIds,
         )?.let { err ->
             return ToolExecutionOutcome.Failed("参数校验未通过：$err")
+        }
+        ExplicitPowerGuard.userIntentRejection(originalPrompt, proposal.name, proposal.arguments)?.let { reason ->
+            return ToolExecutionOutcome.Failed("【已拒绝】$reason")
         }
 
         val targetBinding = if (proposal.name == "control_light") {

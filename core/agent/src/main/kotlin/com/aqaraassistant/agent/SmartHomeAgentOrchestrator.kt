@@ -50,6 +50,9 @@ class SmartHomeAgentOrchestrator(
         var anyWriteVerified = false
         var credentialVerified = false
         var lastReply = ""
+        val userText = messages.asReversed().firstNotNullOfOrNull { (it as? LlmMessage.User)?.text }.orEmpty()
+        val powerLedger = TurnPowerLedger()
+        var haltAfterRound = false
 
         val timedResult = withTimeoutOrNull(config.overallTimeoutMs) {
             for (round in 1..config.maxRounds) {
@@ -130,6 +133,15 @@ class SmartHomeAgentOrchestrator(
                             continue
                         }
 
+                        val contradiction = powerLedger.rejection(userText, proposal.name, proposal.arguments)
+                        if (contradiction != null) {
+                            val blockedMsg = "【已拒绝】$contradiction"
+                            traces += AgentStepTrace(round, proposal.name, "DENIED_CONTRADICTION", 0L, blockedMsg)
+                            history += LlmMessage.ToolResult(proposal.callId, blockedMsg)
+                            haltAfterRound = true
+                            continue
+                        }
+
                         totalToolCalls++
                         onToolExecuting(proposal.name)
                         val toolStart = System.currentTimeMillis()
@@ -159,23 +171,64 @@ class SmartHomeAgentOrchestrator(
                             is ToolExecutionOutcome.Success -> {
                                 if (isWrite) {
                                     executedWriteSignatures += signature
+                                    powerLedger.record(proposal.name, proposal.arguments)
                                     if (outcome.verified) anyWriteVerified = true else anyWriteUnconfirmed = true
                                 }
                                 traces += AgentStepTrace(round, proposal.name, if (outcome.verified) "SUCCESS" else "SUBMITTED", toolElapsed, outcome.payload.take(120))
                                 history += LlmMessage.ToolResult(proposal.callId, outcome.payload)
+                                if (proposal.name == BulkLightIntent.TOOL_NAME) {
+                                    return@withTimeoutOrNull finishBatchPower(
+                                        payload = outcome.payload,
+                                        verified = outcome.verified,
+                                        traces = traces,
+                                        modelName = modelName,
+                                        startedAt = startedAt,
+                                        firstTokenAt = firstTokenAt,
+                                        totalToolCalls = totalToolCalls,
+                                        selectedTools = selectedTools.size,
+                                        credentialVerified = credentialVerified,
+                                    )
+                                }
                             }
                             is ToolExecutionOutcome.SubmittedUnconfirmed -> {
                                 if (isWrite) {
                                     executedWriteSignatures += signature
+                                    powerLedger.record(proposal.name, proposal.arguments)
                                     anyWriteUnconfirmed = true
                                 }
                                 traces += AgentStepTrace(round, proposal.name, "SUBMITTED_UNCONFIRMED", toolElapsed, outcome.payload.take(120))
                                 history += LlmMessage.ToolResult(proposal.callId, outcome.payload)
+                                if (proposal.name == BulkLightIntent.TOOL_NAME) {
+                                    return@withTimeoutOrNull finishBatchPower(
+                                        payload = outcome.payload,
+                                        verified = false,
+                                        traces = traces,
+                                        modelName = modelName,
+                                        startedAt = startedAt,
+                                        firstTokenAt = firstTokenAt,
+                                        totalToolCalls = totalToolCalls,
+                                        selectedTools = selectedTools.size,
+                                        credentialVerified = credentialVerified,
+                                    )
+                                }
                             }
                             is ToolExecutionOutcome.Failed -> {
                                 if (isWrite) anyWriteFailed = true
                                 traces += AgentStepTrace(round, proposal.name, "FAILED", toolElapsed, outcome.reason.take(120))
                                 history += LlmMessage.ToolResult(proposal.callId, "【执行失败】${outcome.reason}")
+                                if (proposal.name == BulkLightIntent.TOOL_NAME) {
+                                    return@withTimeoutOrNull finishBatchPower(
+                                        payload = outcome.reason,
+                                        verified = false,
+                                        traces = traces,
+                                        modelName = modelName,
+                                        startedAt = startedAt,
+                                        firstTokenAt = firstTokenAt,
+                                        totalToolCalls = totalToolCalls,
+                                        selectedTools = selectedTools.size,
+                                        credentialVerified = credentialVerified,
+                                    )
+                                }
                             }
                             is ToolExecutionOutcome.OutcomeUnknown -> {
                                 if (isWrite) {
@@ -184,8 +237,39 @@ class SmartHomeAgentOrchestrator(
                                 }
                                 traces += AgentStepTrace(round, proposal.name, "OUTCOME_UNKNOWN", toolElapsed, outcome.reason.take(120))
                                 history += LlmMessage.ToolResult(proposal.callId, "【结果未知】${outcome.reason}")
+                                if (proposal.name == BulkLightIntent.TOOL_NAME) {
+                                    return@withTimeoutOrNull finishBatchPower(
+                                        payload = outcome.reason,
+                                        verified = false,
+                                        traces = traces,
+                                        modelName = modelName,
+                                        startedAt = startedAt,
+                                        firstTokenAt = firstTokenAt,
+                                        totalToolCalls = totalToolCalls,
+                                        selectedTools = selectedTools.size,
+                                        credentialVerified = credentialVerified,
+                                    )
+                                }
                             }
                         }
+                    }
+                    if (haltAfterRound) {
+                        return@withTimeoutOrNull AgentTurnResult(
+                            reply = buildHonestGuardSummary(
+                                baseReply = "已阻止与您的开关指令相反的操作，未继续后续轮次。请以已执行的结果为准。",
+                                anyWriteFailed = anyWriteFailed,
+                                anyWriteUnconfirmed = anyWriteUnconfirmed,
+                                anyWriteUnknown = anyWriteUnknown,
+                            ),
+                            status = if (anyWriteVerified) {
+                                AgentExecutionStatus.PARTIAL_SUCCESS
+                            } else {
+                                AgentExecutionStatus.FAILED
+                            },
+                            traces = traces.toList(),
+                            metrics = buildMetrics(modelName, startedAt, firstTokenAt, totalToolCalls, selectedTools.size),
+                            credentialVerified = credentialVerified,
+                        )
                     }
                     continue
                 }
@@ -262,6 +346,32 @@ class SmartHomeAgentOrchestrator(
         )
     }
 
+    private fun finishBatchPower(
+        payload: String,
+        verified: Boolean,
+        traces: List<AgentStepTrace>,
+        modelName: String,
+        startedAt: Long,
+        firstTokenAt: Long?,
+        totalToolCalls: Int,
+        selectedTools: Int,
+        credentialVerified: Boolean,
+    ): AgentTurnResult {
+        val incomplete = payload.contains("未能确认") || payload.contains("没能") || payload.contains("没有可控制")
+        return AgentTurnResult(
+            reply = payload,
+            status = when {
+                incomplete && verified -> AgentExecutionStatus.PARTIAL_SUCCESS
+                incomplete -> AgentExecutionStatus.PARTIAL_SUCCESS
+                verified -> AgentExecutionStatus.SUCCESS
+                else -> AgentExecutionStatus.PARTIAL_SUCCESS
+            },
+            traces = traces.toList(),
+            metrics = buildMetrics(modelName, startedAt, firstTokenAt, totalToolCalls, selectedTools),
+            credentialVerified = credentialVerified,
+        )
+    }
+
     private fun resolveOverallStatus(
         anyWriteFailed: Boolean,
         anyWriteUnconfirmed: Boolean,
@@ -332,7 +442,7 @@ class SmartHomeAgentOrchestrator(
             claimedActionRegex.containsMatchIn(reply)
 
         private fun defaultIsWriteTool(name: String): Boolean =
-            name in setOf("control_light", "run_scene", "create_ai_scene", "create_automation") ||
+            name in setOf("control_light", "run_scene", "create_ai_scene", "create_automation", BulkLightIntent.TOOL_NAME) ||
                 name.startsWith("aqara__") && (
                     name.contains("control") || name.contains("run") ||
                         name.contains("enable_disable") || name.contains("upgrade") || name.contains("switch_home")

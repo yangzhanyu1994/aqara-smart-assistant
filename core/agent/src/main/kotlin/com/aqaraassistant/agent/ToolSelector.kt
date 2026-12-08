@@ -66,6 +66,9 @@ object ToolSelector {
         }
 
         if (queryOrCheckKeywords.any { lower.contains(it) }) {
+            if (BulkLightIntent.looksLikeBulkUtterance(prompt)) {
+                addIfPresent(BulkLightIntent.TOOL_NAME)
+            }
             addIfPresent("list_home_devices")
             addIfPresent("control_light")
             addIfPresent("aqara__device_status_inquiry")
