@@ -45,6 +45,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
@@ -54,10 +55,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -651,7 +654,11 @@ fun V3SettingsScreen(
                                         )
                                     }
                                 }
-                                SettingRow(stringResource(R.string.custom_models_add), "") {
+                                SettingRow(
+                                    stringResource(R.string.custom_models_add),
+                                    "",
+                                    testTag = "settings_add_text_model",
+                                ) {
                                     textModelEditor = TextModelEditorRequest()
                                 }
                             }
@@ -1307,6 +1314,7 @@ private fun LocalSkillsContent(
 }
 
 @Composable
+@OptIn(ExperimentalComposeUiApi::class)
 internal fun SettingRow(
     title: String,
     subtitle: String,
@@ -1314,10 +1322,16 @@ internal fun SettingRow(
     badgeText: String? = null,
     badgeColor: Color? = null,
     onClick: (() -> Unit)? = null,
+    testTag: String? = null,
 ) {
     val palette = LocalV3Glass.current
+    val tagged = if (testTag == null) {
+        Modifier
+    } else {
+        Modifier.semantics { testTagsAsResourceId = true }.testTag(testTag)
+    }
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 68.dp).settingsGlass(18.dp)
+        Modifier.fillMaxWidth().heightIn(min = 68.dp).then(tagged).settingsGlass(18.dp)
             .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
             .padding(start = 16.dp, end = 20.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,

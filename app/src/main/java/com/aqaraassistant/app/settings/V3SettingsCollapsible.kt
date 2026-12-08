@@ -86,12 +86,12 @@ internal fun CollapsibleSettingsSection(
     Column(
         Modifier
             .fillMaxWidth()
+            .semantics { testTagsAsResourceId = true }
             .settingsGlass(18.dp),
     ) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .semantics { testTagsAsResourceId = true }
                 .testTag("settings_section_$sectionKey")
                 .clickable(role = Role.Button) { state.toggle(sectionKey) }
                 .padding(horizontal = 16.dp, vertical = 12.dp),

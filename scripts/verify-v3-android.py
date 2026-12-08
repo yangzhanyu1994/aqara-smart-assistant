@@ -257,24 +257,105 @@ def check_empty_execution_history(profile):
     return wait_for("AI 模型与 API")
 
 
+def model_dialog_open(root):
+    if root is None:
+        return False
+    if matching(root, "配置名称", exact=True):
+        return True
+    return bool(matching(root, "API Key") and matching(root, "取消", exact=True))
+
+
+def tagged_on_screen_boxes(root, tag):
+    boxes = []
+    for node in root.iter("node"):
+        if node.get("package") != PACKAGE:
+            continue
+        if tag not in node.get("resource-id", ""):
+            continue
+        box = node_box(node)
+        if box_on_screen(box) and 40 <= box[3] - box[1] <= 180:
+            boxes.append(box)
+    return boxes
+
+
+def open_new_model_dialog():
+    """Tap the add-model row under the section header, never the header itself.
+
+    A tap on the header collapses the section again, so ignore bounds that
+    overlap that header and prefer the tagged row.
+    """
+    last_root = None
+    last_detail = "no snapshot"
+    for _ in range(7):
+        expand_collapsed_section(
+            "1. 自定义模型接入",
+            "添加模型配置",
+            section_tag="settings_section_custom_models",
+        )
+        time.sleep(0.7)
+        try:
+            root = snapshot()
+        except (subprocess.SubprocessError, ET.ParseError):
+            time.sleep(0.4)
+            continue
+        last_root = root
+        if model_dialog_open(root):
+            return root
+        headers = section_header_boxes(
+            root, "1. 自定义模型接入", "settings_section_custom_models",
+        )
+        header_bottom = headers[0][3] if headers else None
+        rows = tagged_on_screen_boxes(root, "settings_add_text_model")
+        if not rows:
+            for node in matching(root, "添加模型配置", exact=True):
+                box = node_box(node)
+                if box_on_screen(box):
+                    rows.append(box)
+        separated = [
+            box for box in rows
+            if header_bottom is not None and box[1] >= header_bottom + 8
+        ]
+        last_detail = f"headers={headers} rows={rows} separated={separated}"
+        if not separated:
+            shell("input", "swipe", "195", "640", "195", "420", "320")
+            time.sleep(0.7)
+            continue
+        box = separated[0]
+        if (box[1] + box[3]) // 2 > 680:
+            shell("input", "swipe", "195", "640", "195", "420", "320")
+            time.sleep(0.7)
+            continue
+        tap_target_box(box)
+        time.sleep(1.0)
+        try:
+            root = snapshot()
+        except (subprocess.SubprocessError, ET.ParseError):
+            continue
+        last_root = root
+        if model_dialog_open(root):
+            return root
+    raise SystemExit(
+        f"Custom model dialog did not open. {last_detail}.{visible_label_summary(last_root)}"
+    )
+
+
 def check_empty_custom_model_editor(profile):
     tap_label(profile, "AI 模型与 API")
     wait_for("1. 自定义模型接入")
     scroll_settings_to_top()
-    pane = expand_collapsed_section(
-        "1. 自定义模型接入",
-        "添加模型配置",
-        section_tag="settings_section_custom_models",
-    )
-    add = pane if any(on_screen_center(node) for node in matching(pane, "添加模型配置", exact=True)) else ensure_on_screen("添加模型配置")
-    tap_label(add, "添加模型配置")
-    dialog = wait_for("配置名称", exact=True)
+    dialog = open_new_model_dialog()
     if not matching(dialog, "API Key"):
-        raise SystemExit("Custom model editor does not expose API Key field.")
+        raise SystemExit(
+            "Custom model editor does not expose API Key field."
+            + visible_label_summary(dialog)
+        )
     require_disabled(dialog, "保存到本机")
     tap_label(dialog, "取消")
+    closed = wait_for("AI 模型与 API")
+    if matching(closed, "配置名称", exact=True):
+        raise SystemExit("The custom model editor stayed open after cancel.")
     print("Verified an empty custom model editor cannot save without credentials.")
-    return wait_for("AI 模型与 API")
+    return closed
 
 
 def check_custom_model_fixture(profile):
