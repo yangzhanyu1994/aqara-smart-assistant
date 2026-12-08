@@ -3967,7 +3967,11 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 customHeaderName = profile.customHeaderName,
                 enabled = profile.enabled,
                 tools = profile.tools,
-            ) ?: return@launch
+            ) ?: run {
+                android.util.Log.i("AqaraCi", "mcp-save-rejected name=${profile.displayName}")
+                return@launch
+            }
+            android.util.Log.i("AqaraCi", "mcp-save-ok name=${normalized.displayName}")
             if (clearSecret) {
                 withContext(Dispatchers.IO) { secrets.remove(normalized.secretStorageKey()) }
             }

@@ -45,6 +45,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
@@ -54,10 +55,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -170,6 +173,11 @@ private enum class Provider(val label: String) {
 }
 
 private val ExecutionTime = DateTimeFormatter.ofPattern("HH:mm")
+
+/** Survives a settings recomposition that drops the remembered editor flag. */
+internal object McpEditorGate {
+    val open = androidx.compose.runtime.mutableStateOf(false)
+}
 private val UsableStatuses = setOf(V3CredentialStatus.SavedLocally, V3CredentialStatus.Verified)
 
 /**
@@ -357,6 +365,9 @@ fun V3SettingsScreen(
     var textModelEditor by remember { mutableStateOf<TextModelEditorRequest?>(null) }
     var showWeChatQr by remember { mutableStateOf(false) }
     var customMcpEditorOpen by remember { mutableStateOf(false) }
+    // Module state as well as remember: the add-row click was setting the
+    // remembered flag and the editor composable still never ran.
+    val mcpEditorGate = McpEditorGate.open
     var customMcpEditor by remember {
         mutableStateOf<com.aqaraassistant.app.custommcp.CustomMcpServerProfile?>(null)
     }
@@ -651,7 +662,11 @@ fun V3SettingsScreen(
                                         )
                                     }
                                 }
-                                SettingRow(stringResource(R.string.custom_models_add), "") {
+                                SettingRow(
+                                    stringResource(R.string.custom_models_add),
+                                    "",
+                                    testTag = "settings_add_text_model",
+                                ) {
                                     textModelEditor = TextModelEditorRequest()
                                 }
                             }
@@ -822,8 +837,10 @@ fun V3SettingsScreen(
                                 uiState = uiState,
                                 fold = fold,
                                 onEditServer = { profile ->
+                                    android.util.Log.i("AqaraCi", "custom-mcp-edit null=${profile == null}")
                                     customMcpEditor = profile
                                     customMcpEditorOpen = true
+                                    McpEditorGate.open.value = true
                                 },
                                 onTestServer = onTestCustomMcpServer,
                                 onToggleServer = onToggleCustomMcpServer,
@@ -1069,6 +1086,44 @@ fun V3SettingsScreen(
                 modifier = Modifier.align(Alignment.CenterHorizontally),
                 onSelect = { if (it != V3Destination.Profile) onSelectDestination(it) },
             )
+            if (customMcpEditorOpen || mcpEditorGate.value) {
+                android.util.Log.i("AqaraCi", "mcp-dialog-branch local=$customMcpEditorOpen gate=${mcpEditorGate.value}")
+                val editingId = customMcpEditor?.id
+                com.aqaraassistant.app.custommcp.CustomMcpEditorDialog(
+                    initial = customMcpEditor,
+                    editingHasStoredSecret = editingId != null && editingId in uiState.customMcpSecretConfigured,
+                    busy = editingId != null && uiState.customMcpBusyId == editingId,
+                    testMessage = editingId?.let { uiState.customMcpMessages[it] },
+                    discoveredTools = editingId?.let { uiState.customMcpDiscovered[it] }.orEmpty(),
+                    toolEnables = customMcpEditor?.tools.orEmpty(),
+                    onToggleDiscoveredTool = { tool, enabled ->
+                        editingId?.let { onToggleCustomMcpTool(it, tool, enabled) }
+                        customMcpEditor = customMcpEditor?.copy(
+                            tools = customMcpEditor?.tools.orEmpty() + (tool to enabled),
+                        )
+                    },
+                    onDismiss = {
+                        customMcpEditorOpen = false
+                        McpEditorGate.open.value = false
+                        customMcpEditor = null
+                    },
+                    onSave = { profile, secret, clearSecret ->
+                        customMcpEditorOpen = false
+                        McpEditorGate.open.value = false
+                        customMcpEditor = null
+                        onSaveCustomMcpServer(profile, secret, clearSecret)
+                    },
+                    onRemove = editingId?.let { id ->
+                        {
+                            customMcpEditorOpen = false
+                            McpEditorGate.open.value = false
+                            customMcpEditor = null
+                            onRemoveCustomMcpServer(id)
+                        }
+                    },
+                    onTestConnection = editingId?.let { id -> { onTestCustomMcpServer(id) } },
+                )
+            }
         }
     }
 
@@ -1116,40 +1171,6 @@ fun V3SettingsScreen(
             onSaveTextModelProfile(profile, apiKey)
         },
     )
-
-    if (customMcpEditorOpen) {
-        val editingId = customMcpEditor?.id
-        com.aqaraassistant.app.custommcp.CustomMcpEditorDialog(
-            initial = customMcpEditor,
-            editingHasStoredSecret = editingId != null && editingId in uiState.customMcpSecretConfigured,
-            busy = editingId != null && uiState.customMcpBusyId == editingId,
-            testMessage = editingId?.let { uiState.customMcpMessages[it] },
-            discoveredTools = editingId?.let { uiState.customMcpDiscovered[it] }.orEmpty(),
-            toolEnables = customMcpEditor?.tools.orEmpty(),
-            onToggleDiscoveredTool = { tool, enabled ->
-                editingId?.let { onToggleCustomMcpTool(it, tool, enabled) }
-                customMcpEditor = customMcpEditor?.copy(
-                    tools = customMcpEditor?.tools.orEmpty() + (tool to enabled),
-                )
-            },
-            onDismiss = {
-                customMcpEditorOpen = false
-                customMcpEditor = null
-            },
-            onSave = { profile, secret, clearSecret ->
-                customMcpEditor = profile
-                onSaveCustomMcpServer(profile, secret, clearSecret)
-            },
-            onRemove = editingId?.let { id ->
-                {
-                    customMcpEditorOpen = false
-                    customMcpEditor = null
-                    onRemoveCustomMcpServer(id)
-                }
-            },
-            onTestConnection = editingId?.let { id -> { onTestCustomMcpServer(id) } },
-        )
-    }
 
     val provider = editor
     if (provider != null) {
@@ -1307,17 +1328,24 @@ private fun LocalSkillsContent(
 }
 
 @Composable
+@OptIn(ExperimentalComposeUiApi::class)
 internal fun SettingRow(
     title: String,
     subtitle: String,
     ready: Boolean? = null,
     badgeText: String? = null,
     badgeColor: Color? = null,
+    testTag: String? = null,
     onClick: (() -> Unit)? = null,
 ) {
     val palette = LocalV3Glass.current
+    val tagged = if (testTag == null) {
+        Modifier
+    } else {
+        Modifier.semantics { testTagsAsResourceId = true }.testTag(testTag)
+    }
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 68.dp).settingsGlass(18.dp)
+        Modifier.fillMaxWidth().heightIn(min = 68.dp).then(tagged).settingsGlass(18.dp)
             .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
             .padding(start = 16.dp, end = 20.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,

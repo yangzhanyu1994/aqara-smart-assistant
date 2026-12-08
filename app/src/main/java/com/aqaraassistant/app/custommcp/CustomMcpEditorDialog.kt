@@ -1,11 +1,18 @@
 package com.aqaraassistant.app.custommcp
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -21,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -51,7 +59,9 @@ fun CustomMcpEditorDialog(
     var transport by remember(initial) {
         mutableStateOf(initial?.transport ?: CustomMcpTransport.AUTO)
     }
-  var confirmDelete by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    android.util.Log.i("AqaraCi", "mcp-dialog-enter null=${initial == null}")
+    BackHandler(onBack = onDismiss)
 
     val validation = remember(name, url, headerName, authType, transport, secret, clearSecret, initial) {
         CustomMcpFormValidation.validate(
@@ -69,11 +79,27 @@ fun CustomMcpEditorDialog(
         )
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) stringResource(R.string.custom_mcp_add_service) else name.ifBlank { "MCP" }) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+    // Drawn in the settings window. A separate AlertDialog window was composed
+    // after the add-row click and never showed up in the emulator accessibility tree.
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color(0x99000000))
+                .clickable(onClick = onDismiss),
+        )
+        Column(
+            Modifier
+                .align(Alignment.Center)
+                .padding(horizontal = 16.dp)
+                .fillMaxWidth()
+                .heightIn(max = 640.dp)
+                .background(Color.White)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+        ) {
+            Text(if (initial == null) stringResource(R.string.custom_mcp_add_service) else name.ifBlank { "MCP" })
+            Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -188,21 +214,9 @@ fun CustomMcpEditorDialog(
                             )
                         }
                     }
-                }
             }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = validation.canSave && !busy,
-                onClick = {
-                    val profile = validation.profile ?: return@TextButton
-                    val secretOut = secret.trim().takeIf { it.isNotEmpty() }
-                    onSave(profile, secretOut, clearSecret)
-                },
-            ) { Text(if (busy) "保存中…" else stringResource(R.string.action_save_local)) }
-        },
-        dismissButton = {
-            Row {
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 if (onTestConnection != null && initial != null) {
                     TextButton(enabled = !busy, onClick = onTestConnection) {
                         Text(stringResource(R.string.custom_mcp_test_connection))
@@ -212,9 +226,17 @@ fun CustomMcpEditorDialog(
                     TextButton(onClick = { confirmDelete = true }) { Text("删除") }
                 }
                 TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
+                TextButton(
+                    enabled = validation.canSave && !busy,
+                    onClick = {
+                        val profile = validation.profile ?: return@TextButton
+                        val secretOut = secret.trim().takeIf { it.isNotEmpty() }
+                        onSave(profile, secretOut, clearSecret)
+                    },
+                ) { Text(if (busy) "保存中…" else stringResource(R.string.action_save_local)) }
             }
-        },
-    )
+        }
+    }
     if (confirmDelete && onRemove != null) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },

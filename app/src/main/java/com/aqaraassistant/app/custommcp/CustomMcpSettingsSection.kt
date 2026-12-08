@@ -1,7 +1,9 @@
 package com.aqaraassistant.app.custommcp
 
+import android.util.Log
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,9 +20,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.aqaraassistant.app.R
 import com.aqaraassistant.app.settings.CollapsibleSettingsSection
 import com.aqaraassistant.app.settings.CollapsibleSectionState
@@ -48,12 +52,14 @@ internal fun CustomMcpSettingsBlock(
         summary = stringResource(R.string.section_custom_mcp_summary),
         ready = anyReady,
         state = fold,
+        animated = false,
     ) {
         SettingText(stringResource(R.string.custom_mcp_stdio_note), 12, 17, color = palette.secondaryText)
         Spacer(Modifier.height(8.dp))
-        SettingAction(stringResource(R.string.custom_mcp_add_service), stringResource(R.string.custom_mcp_add_blank_hint)) {
+        AddCustomMcpRow(onClick = {
+            Log.i("AqaraCi", "custom-mcp-add")
             onEditServer(null)
-        }
+        })
         SettingAction(stringResource(R.string.custom_mcp_add_exa_preset), stringResource(R.string.custom_mcp_exa_hint)) {
             onAddExaPreset()
         }
@@ -81,6 +87,29 @@ internal fun CustomMcpSettingsBlock(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AddCustomMcpRow(onClick: () -> Unit) {
+    val palette = LocalV3Glass.current
+    // Same order as the section header, whose taps do open the section: test tag,
+    // then clickable, then padding. The tag becomes a resource-id because the
+    // parent card already sets testTagsAsResourceId.
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .testTag("settings_add_custom_mcp")
+            .clickable(role = Role.Button, onClick = onClick)
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(
+            stringResource(R.string.custom_mcp_add_service),
+            color = palette.onGlass,
+            fontSize = 15.sp,
+        )
     }
 }
 

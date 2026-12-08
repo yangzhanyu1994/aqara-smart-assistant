@@ -30,8 +30,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -54,15 +58,19 @@ internal class CollapsibleSectionState {
 internal fun rememberCollapsibleSectionState(): CollapsibleSectionState = remember { CollapsibleSectionState() }
 
 @Composable
-internal fun Modifier.settingsGlass(corner: Dp): Modifier {
+internal fun Modifier.settingsGlass(corner: Dp, clipContent: Boolean = true): Modifier {
     val palette = LocalV3Glass.current
     val shape = RoundedCornerShape(corner)
+    val clipped = if (clipContent) Modifier.clip(shape) else Modifier
+    // clip() also clips pointer input. An expanding section keeps a stale clip
+    // over the header, so taps on the revealed rows never reach their clickables.
     return shadow(6.dp, shape, ambientColor = palette.shadow, spotColor = palette.shadow)
-        .clip(shape)
-        .background(palette.cardFill)
+        .then(clipped)
+        .background(palette.cardFill, shape)
         .border(V3Glass.BorderWidth, palette.cardBorder, shape)
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun CollapsibleSettingsSection(
     sectionKey: String,
@@ -70,6 +78,7 @@ internal fun CollapsibleSettingsSection(
     summary: String,
     ready: Boolean,
     state: CollapsibleSectionState,
+    animated: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val palette = LocalV3Glass.current
@@ -81,11 +90,13 @@ internal fun CollapsibleSettingsSection(
     Column(
         Modifier
             .fillMaxWidth()
-            .settingsGlass(18.dp),
+            .semantics { testTagsAsResourceId = true }
+            .settingsGlass(18.dp, clipContent = false),
     ) {
         Row(
             Modifier
                 .fillMaxWidth()
+                .testTag("settings_section_$sectionKey")
                 .clickable(role = Role.Button) { state.toggle(sectionKey) }
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -110,11 +121,7 @@ internal fun CollapsibleSettingsSection(
                     .graphicsLayer { rotationZ = chevronRotation },
             )
         }
-        AnimatedVisibility(
-            visible = expanded,
-            enter = expandVertically(),
-            exit = shrinkVertically(),
-        ) {
+        val body: @Composable () -> Unit = {
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -123,6 +130,17 @@ internal fun CollapsibleSettingsSection(
             ) {
                 content()
             }
+        }
+        if (animated) {
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(),
+                exit = shrinkVertically(),
+            ) {
+                body()
+            }
+        } else if (expanded) {
+            body()
         }
     }
 }

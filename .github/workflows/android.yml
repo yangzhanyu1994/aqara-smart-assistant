@@ -83,7 +83,7 @@ jobs:
     env:
       AQARA_TEST_PACKAGE: ${{ (github.ref == 'refs/heads/integration/handset-feature-batch') && 'com.aqaraassistant.app.v3preview' || 'com.aqaraassistant.app.m1check' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -109,7 +109,7 @@ jobs:
           avdmanager create avd -n aqara-ci -k 'system-images;android-35;default;x86_64' --path "$avd_path" --force <<< no
           test -s "$avd_path/config.ini"
           sed -i -E '/^(hw\.lcd\.(width|height|density)|skin\.(name|path)|showDeviceFrame)[[:space:]]*=/d' "$avd_path/config.ini"
-          printf '\nhw.lcd.width=390\nhw.lcd.height=860\nhw.lcd.density=160\nskin.name=390x860\nskin.path=_no_skin\nshowDeviceFrame=no\n' >> "$avd_path/config.ini"
+          printf '\nhw.lcd.width=390\nhw.lcd.height=860\nhw.lcd.density=160\nskin.name=390x860\nskin.path=_no_skin\nshowDeviceFrame=no\nhw.language=zh\nhw.country=CN\n' >> "$avd_path/config.ini"
           if [ ! -s "$ANDROID_AVD_HOME/aqara-ci.ini" ]; then
             printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-35\n' "$avd_path" > "$ANDROID_AVD_HOME/aqara-ci.ini"
           fi
@@ -119,22 +119,102 @@ jobs:
           adb start-server
           "$ANDROID_HOME/emulator/emulator" -accel-check
           log="$RUNNER_TEMP/aqara-emulator.log"
-          nohup "$ANDROID_HOME/emulator/emulator" -avd aqara-ci -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -feature -Vulkan -memory 2048 </dev/null >"$log" 2>&1 &
+          # Navigation asserts default Chinese resources. GitHub android-35 images boot en-US,
+          # and the app follows the system locale, so those labels render in English.
+          nohup "$ANDROID_HOME/emulator/emulator" -avd aqara-ci -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -feature -Vulkan -memory 2048 -prop persist.sys.locale=zh-Hans-CN -prop persist.sys.language=zh -prop persist.sys.country=CN </dev/null >"$log" 2>&1 &
           emulator_pid=$!
           trap 'if [ "$?" -ne 0 ]; then adb devices -l; tail -n 100 "$log"; fi' EXIT
-          for attempt in $(seq 1 120); do
-            if ! kill -0 "$emulator_pid" 2>/dev/null; then
-              echo 'Android emulator process exited before boot'
+          adb_state() {
+            adb -s emulator-5554 get-state 2>/dev/null || true
+          }
+          wait_until_device() {
+            local _
+            for _ in $(seq 1 30); do
+              if [ "$(adb_state)" = "device" ]; then
+                return 0
+              fi
+              sleep 1
+            done
+            echo 'Emulator adb stayed offline'
+            return 1
+          }
+          wait_for_boot() {
+            local attempt state boot
+            for attempt in $(seq 1 90); do
+              if ! kill -0 "$emulator_pid" 2>/dev/null; then
+                echo 'Android emulator process exited before boot'
+                exit 1
+              fi
+              state="$(adb_state)"
+              boot="$(adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null || true)"
+              boot="$(printf '%s' "$boot" | tr -d '\r')"
+              if [ "$state" = "device" ] && [ "$boot" = "1" ]; then
+                return 0
+              fi
+              sleep 3
+            done
+            echo 'Android emulator boot did not complete'
+            exit 1
+          }
+          locale_summary() {
+            {
+              echo -n 'persist.sys.locale='
+              adb -s emulator-5554 shell getprop persist.sys.locale 2>/dev/null || true
+              echo -n 'system_locales='
+              adb -s emulator-5554 shell settings get system system_locales 2>/dev/null || true
+              echo -n 'configuration='
+              adb -s emulator-5554 shell dumpsys activity 2>/dev/null | tr -d '\r' | grep -m1 -E 'mCurrentConfig|mGlobalConfiguration|mConfiguration=' || true
+            } | tr -d '\r'
+          }
+          locale_is_chinese() {
+            local summary
+            summary="$(locale_summary || true)"
+            printf '%s\n' "$summary"
+            if printf '%s' "$summary" | grep -q '\[en'; then
+              return 1
+            fi
+            printf '%s' "$summary" | grep -Eq 'zh-Hans-CN|zh-CN|zh_CN|\[zh'
+          }
+          wait_for_boot
+          sleep 2
+          if ! locale_is_chinese; then
+            echo 'Emulator booted outside Simplified Chinese; applying zh-Hans-CN and rebooting'
+            # adb root restarts adbd. The next shell command fails, and set -e
+            # aborts the job, while the device is still offline.
+            adb -s emulator-5554 root || true
+            wait_until_device
+            adb -s emulator-5554 shell settings put system system_locales zh-Hans-CN || true
+            if ! adb -s emulator-5554 shell setprop persist.sys.locale zh-Hans-CN; then
+              sleep 2
+              wait_until_device || true
+              adb -s emulator-5554 shell setprop persist.sys.locale zh-Hans-CN || true
+            fi
+            adb -s emulator-5554 shell setprop persist.sys.language zh || true
+            adb -s emulator-5554 shell setprop persist.sys.country CN || true
+            adb -s emulator-5554 shell sync || true
+            boot_id_before="$(adb -s emulator-5554 shell cat /proc/sys/kernel/random/boot_id 2>/dev/null | tr -d '\r' || true)"
+            adb -s emulator-5554 reboot || true
+            rebooted=0
+            for _ in $(seq 1 40); do
+              sleep 2
+              boot_id_now="$(adb -s emulator-5554 shell cat /proc/sys/kernel/random/boot_id 2>/dev/null | tr -d '\r' || true)"
+              if [ -n "$boot_id_now" ] && [ "$boot_id_now" != "$boot_id_before" ]; then
+                rebooted=1
+                break
+              fi
+            done
+            if [ "$rebooted" -ne 1 ]; then
+              echo 'Emulator did not reboot to apply zh-Hans-CN'
               exit 1
             fi
-            if [ "$(adb -s emulator-5554 get-state 2>/dev/null || true)" = 'device' ] &&
-               [ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d '\r')" = '1' ]; then
-              exit 0
-            fi
+            wait_for_boot
             sleep 3
-          done
-          echo 'Android emulator boot did not complete'
-          exit 1
+          fi
+          if locale_is_chinese; then
+            echo 'Emulator locale is Simplified Chinese'
+          else
+            echo 'Warning: system locale is still not zh-Hans-CN. The in-app Chinese preference is applied before launch.'
+          fi
       - name: Install and launch the protected diagnostic screen
         if: ${{ !(github.ref == 'refs/heads/integration/handset-feature-batch') }}
         shell: bash
@@ -144,6 +224,7 @@ jobs:
           adb install apk/app-debug.apk
           adb logcat -c
           package=com.aqaraassistant.app.m1check
+          bash scripts/seed-emulator-language.sh "$package"
           activity=com.aqaraassistant.app.AqaraMcpSmokeActivity
           adb shell am start -W -n "$package/$activity" | tee "$RUNNER_TEMP/aqara-launch.log"
           grep -F 'Status: ok' "$RUNNER_TEMP/aqara-launch.log"
@@ -161,6 +242,7 @@ jobs:
           set -euo pipefail
           adb shell input keyevent 82
           adb install apk/app-preview.apk
+          bash scripts/seed-emulator-language.sh "$AQARA_TEST_PACKAGE"
           mapfile -t activities < <(adb shell cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$AQARA_TEST_PACKAGE" | tr -d '\r' | grep -F "$AQARA_TEST_PACKAGE/")
           test "${#activities[@]}" -eq 1
           [[ "${activities[0]}" =~ MainActivity$ ]]
@@ -201,12 +283,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Verify v1.0.7 emulator smoke (MCP, voice call, hold-to-talk)
-        if: startsWith(github.head_ref, 'cursor/')
-        run: python3 scripts/verify-v3-android.py --v107-emulator-smoke
-
       - name: Verify offline V3 navigation at Figma viewport
-        if: ${{ !startsWith(github.head_ref, 'cursor/') }}
         run: |
           extra=()
           if [[ "$GITHUB_REF" == "refs/heads/prep/gemini-text-selection" ]]; then
@@ -215,6 +292,9 @@ jobs:
             extra+=(--check-gemini-fixture --check-skills --import-skill-fixture)
           fi
           python3 scripts/verify-v3-android.py --assistant deepseek --check-voice-deny --check-scenes --check-settings "${extra[@]}"
+      - name: Verify v1.0.7 emulator smoke (MCP, voice call, hold-to-talk)
+        if: startsWith(github.head_ref, 'cursor/')
+        run: python3 scripts/verify-v3-android.py --v107-emulator-smoke
       - name: Upload v1.0.7 emulator screenshots
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -230,7 +310,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: aqara-v3-home-390x860
-          path: ${{ runner.temp }}/aqara-v3-home-390x860.png
+          path: ${{ runner.temp }}/aqara-v3-*.png
           if-no-files-found: warn
           retention-days: 14
 
