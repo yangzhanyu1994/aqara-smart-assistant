@@ -173,6 +173,11 @@ private enum class Provider(val label: String) {
 }
 
 private val ExecutionTime = DateTimeFormatter.ofPattern("HH:mm")
+
+/** Survives a settings recomposition that drops the remembered editor flag. */
+internal object McpEditorGate {
+    val open = androidx.compose.runtime.mutableStateOf(false)
+}
 private val UsableStatuses = setOf(V3CredentialStatus.SavedLocally, V3CredentialStatus.Verified)
 
 /**
@@ -360,6 +365,9 @@ fun V3SettingsScreen(
     var textModelEditor by remember { mutableStateOf<TextModelEditorRequest?>(null) }
     var showWeChatQr by remember { mutableStateOf(false) }
     var customMcpEditorOpen by remember { mutableStateOf(false) }
+    // Module state as well as remember: the add-row click was setting the
+    // remembered flag and the editor composable still never ran.
+    val mcpEditorGate = McpEditorGate.open
     var customMcpEditor by remember {
         mutableStateOf<com.aqaraassistant.app.custommcp.CustomMcpServerProfile?>(null)
     }
@@ -832,6 +840,7 @@ fun V3SettingsScreen(
                                     android.util.Log.i("AqaraCi", "custom-mcp-edit null=${profile == null}")
                                     customMcpEditor = profile
                                     customMcpEditorOpen = true
+                                    McpEditorGate.open.value = true
                                 },
                                 onTestServer = onTestCustomMcpServer,
                                 onToggleServer = onToggleCustomMcpServer,
@@ -1077,7 +1086,8 @@ fun V3SettingsScreen(
                 modifier = Modifier.align(Alignment.CenterHorizontally),
                 onSelect = { if (it != V3Destination.Profile) onSelectDestination(it) },
             )
-            if (customMcpEditorOpen) {
+            if (customMcpEditorOpen || mcpEditorGate.value) {
+                android.util.Log.i("AqaraCi", "mcp-dialog-branch local=$customMcpEditorOpen gate=${mcpEditorGate.value}")
                 val editingId = customMcpEditor?.id
                 com.aqaraassistant.app.custommcp.CustomMcpEditorDialog(
                     initial = customMcpEditor,
@@ -1094,16 +1104,19 @@ fun V3SettingsScreen(
                     },
                     onDismiss = {
                         customMcpEditorOpen = false
+                        McpEditorGate.open.value = false
                         customMcpEditor = null
                     },
                     onSave = { profile, secret, clearSecret ->
                         customMcpEditorOpen = false
+                        McpEditorGate.open.value = false
                         customMcpEditor = null
                         onSaveCustomMcpServer(profile, secret, clearSecret)
                     },
                     onRemove = editingId?.let { id ->
                         {
                             customMcpEditorOpen = false
+                            McpEditorGate.open.value = false
                             customMcpEditor = null
                             onRemoveCustomMcpServer(id)
                         }
