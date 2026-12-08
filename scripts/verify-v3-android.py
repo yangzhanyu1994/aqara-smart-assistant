@@ -956,8 +956,12 @@ def check_voice_call_screen():
 
 def check_hold_to_talk_listening():
     ensure_microphone_granted()
-    navigate_to_home()
-    long_press_visible_label("按下说话")
+    root = navigate_to_home()
+    # Unconfigured home replaces 按下说话 with the setup hint on the same bar.
+    if matching(root, "按下说话", exact=True):
+        long_press_visible_label("按下说话")
+    else:
+        long_press_visible_label("语音与文字输入")
     time.sleep(0.8)
     during = snapshot()
     shell("input", "tap", "195", "400")
@@ -967,7 +971,10 @@ def check_hold_to_talk_listening():
         or matching(during, "配置模型")
         or matching(during, "配置豆包")
         or matching(during, "请先在「我的」配置工作模型与语音识别")
+        or matching(during, "请先在「我的」完成")
+        or matching(during, "自定义工作模型")
         or matching(during, "配置 API Key")
+        or matching(during, "按下说话", exact=True)
     ):
         raise SystemExit(
             "Long press on the home voice bar did not enter hold-to-talk UI."
