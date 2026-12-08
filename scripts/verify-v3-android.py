@@ -740,6 +740,26 @@ def recent_ci_log():
     return " | ".join(lines[-8:])
 
 
+def try_mcp_tap(x, y):
+    shell("logcat", "-c")
+    shell("input", "tap", str(int(x)), str(int(y)))
+    time.sleep(1.0)
+    try:
+        root = snapshot()
+    except (subprocess.SubprocessError, ET.ParseError):
+        return None
+    log = recent_ci_log()
+    if mcp_dialog_open(root) or "mcp-dialog-compose" in log or "custom-mcp-add" in log:
+        if not mcp_dialog_open(root):
+            time.sleep(0.8)
+            try:
+                root = snapshot()
+            except (subprocess.SubprocessError, ET.ParseError):
+                pass
+        return root
+    return None
+
+
 def open_custom_mcp_dialog():
     """Tap the add-MCP row below its header. A header tap collapses the section."""
     last_root = None
@@ -780,27 +800,26 @@ def open_custom_mcp_dialog():
             continue
         left, top, right, bottom = separated[0]
         mid_y = (top + bottom) // 2
-        # Glyphs sit on the left of this full-width row. Try that point before the center.
-        # A second tap while the dialog is up hits the scrim and dismisses it, so do not
-        # tap again once the editor has composed.
-        points = [(min(left + 72, right - 8), mid_y), ((left + right) // 2, mid_y)]
+        glyph_x = min(left + 72, right - 8)
+        points = [(glyph_x, mid_y), ((left + right) // 2, mid_y)]
+        # The card used to clip pointer input to the header, so also sample the band
+        # under the header until the click handler logs.
+        if header_bottom is not None:
+            y = header_bottom + 16
+            while y < min(bottom + 36, 680):
+                points.append((glyph_x, y))
+                y += 28
         for x, y in points:
-            shell("input", "tap", str(x), str(y))
-            time.sleep(1.0)
+            opened = try_mcp_tap(x, y)
+            if opened is not None:
+                return opened
             try:
                 root = snapshot()
             except (subprocess.SubprocessError, ET.ParseError):
-                root = last_root
+                continue
             last_root = root
-            if mcp_dialog_open(root):
-                return root
-            if "mcp-dialog-compose" in recent_ci_log():
-                time.sleep(0.8)
-                try:
-                    root = snapshot()
-                except (subprocess.SubprocessError, ET.ParseError):
-                    return last_root
-                return root
+            if not matching(root, "添加 MCP 服务", exact=True):
+                break
     debug = os.environ.get("RUNNER_TEMP")
     if debug and last_root is not None:
         try:
