@@ -715,6 +715,15 @@ def tap_settings_home_mcp_tab():
     raise SystemExit("Could not select Home MCP settings tab.")
 
 
+def mcp_dialog_open(root):
+    if root is None:
+        return False
+    return any(
+        matching(root, label, exact=True)
+        for label in ("HTTPS URL", "传输", "鉴权", "名称")
+    )
+
+
 def open_custom_mcp_dialog():
     """Tap the add-MCP row below its header. A header tap collapses the section."""
     last_root = None
@@ -732,20 +741,20 @@ def open_custom_mcp_dialog():
             time.sleep(0.4)
             continue
         last_root = root
-        if matching(root, "HTTPS URL", exact=True):
+        if mcp_dialog_open(root):
             return root
         headers = section_header_boxes(root, "自定义 MCP 服务", "settings_section_custom_mcp")
         header_bottom = headers[0][3] if headers else None
         rows = tagged_on_screen_boxes(root, "settings_add_custom_mcp")
-        if not rows:
-            for node in matching(root, "添加 MCP 服务", exact=True):
-                box = node_box(node)
-                if box_on_screen(box):
-                    rows.append(box)
+        for node in matching(root, "添加 MCP 服务", exact=True):
+            box = node_box(node)
+            if box_on_screen(box):
+                rows.append(box)
         separated = [
             box for box in rows
             if header_bottom is not None and box[1] >= header_bottom + 8
         ]
+        separated.sort(key=lambda box: (box[2] - box[0]) * (box[3] - box[1]))
         last_detail = f"headers={headers} rows={rows} separated={separated}"
         if not separated or (separated[0][1] + separated[0][3]) // 2 > 680:
             shell("input", "swipe", "195", "640", "195", "420", "320")
@@ -758,7 +767,7 @@ def open_custom_mcp_dialog():
         except (subprocess.SubprocessError, ET.ParseError):
             continue
         last_root = root
-        if matching(root, "HTTPS URL", exact=True):
+        if mcp_dialog_open(root):
             return root
     raise SystemExit(
         f"Custom MCP dialog did not open. {last_detail}.{visible_label_summary(last_root)}"
