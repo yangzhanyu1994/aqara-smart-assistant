@@ -351,7 +351,16 @@ def check_empty_custom_model_editor(profile):
         )
     require_disabled(dialog, "保存到本机")
     tap_label(dialog, "取消")
-    closed = wait_for("AI 模型与 API")
+    time.sleep(0.6)
+    # The models tab scrolls off the accessibility tree while the new-model
+    # dialog is open. Bring the tab bar back before looking it up again.
+    scroll_settings_to_top()
+    try:
+        closed = wait_for("AI 模型与 API")
+    except SystemExit:
+        closed = snapshot()
+        if not (matching(closed, "1. 自定义模型接入") and matching(closed, "家", exact=True)):
+            raise
     if matching(closed, "配置名称", exact=True):
         raise SystemExit("The custom model editor stayed open after cancel.")
     print("Verified an empty custom model editor cannot save without credentials.")
