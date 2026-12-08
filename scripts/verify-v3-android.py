@@ -718,10 +718,26 @@ def tap_settings_home_mcp_tab():
 def mcp_dialog_open(root):
     if root is None:
         return False
-    return any(
+    if any(
         matching(root, label, exact=True)
-        for label in ("HTTPS URL", "传输", "鉴权", "名称")
-    )
+        for label in ("HTTPS URL", "传输", "鉴权", "名称", "请填写服务名称")
+    ):
+        return True
+    return bool(matching(root, "保存到本机", exact=True) and matching(root, "取消", exact=True))
+
+
+def recent_ci_log():
+    try:
+        proc = subprocess.run(
+            ["adb", "logcat", "-d", "-t", "60", "-s", "AqaraCi:I", "AndroidRuntime:E"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return ""
+    lines = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    return " | ".join(lines[-8:])
 
 
 def open_custom_mcp_dialog():
@@ -762,15 +778,29 @@ def open_custom_mcp_dialog():
             shell("input", "swipe", "195", "640", "195", "420", "320")
             time.sleep(0.7)
             continue
-        tap_target_box(separated[0])
-        time.sleep(1.0)
-        try:
-            root = snapshot()
-        except (subprocess.SubprocessError, ET.ParseError):
-            continue
-        last_root = root
-        if mcp_dialog_open(root):
-            return root
+        left, top, right, bottom = separated[0]
+        mid_y = (top + bottom) // 2
+        # Glyphs sit on the left of this full-width row. Try that point before the center.
+        # A second tap while the dialog is up hits the scrim and dismisses it, so do not
+        # tap again once the editor has composed.
+        points = [(min(left + 72, right - 8), mid_y), ((left + right) // 2, mid_y)]
+        for x, y in points:
+            shell("input", "tap", str(x), str(y))
+            time.sleep(1.0)
+            try:
+                root = snapshot()
+            except (subprocess.SubprocessError, ET.ParseError):
+                root = last_root
+            last_root = root
+            if mcp_dialog_open(root):
+                return root
+            if "mcp-dialog-compose" in recent_ci_log():
+                time.sleep(0.8)
+                try:
+                    root = snapshot()
+                except (subprocess.SubprocessError, ET.ParseError):
+                    return last_root
+                return root
     debug = os.environ.get("RUNNER_TEMP")
     if debug and last_root is not None:
         try:
@@ -778,7 +808,7 @@ def open_custom_mcp_dialog():
         except (SystemExit, subprocess.SubprocessError, OSError):
             pass
     raise SystemExit(
-        f"Custom MCP dialog did not open. {last_detail}.{visible_label_summary(last_root)}"
+        f"Custom MCP dialog did not open. {last_detail}.{visible_label_summary(last_root)} log={recent_ci_log()}"
     )
 
 

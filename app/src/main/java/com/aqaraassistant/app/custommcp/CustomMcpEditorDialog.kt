@@ -51,7 +51,10 @@ fun CustomMcpEditorDialog(
     var transport by remember(initial) {
         mutableStateOf(initial?.transport ?: CustomMcpTransport.AUTO)
     }
-  var confirmDelete by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(initial?.id) {
+        android.util.Log.i("AqaraCi", "mcp-dialog-compose null=${initial == null}")
+    }
 
     val validation = remember(name, url, headerName, authType, transport, secret, clearSecret, initial) {
         CustomMcpFormValidation.validate(

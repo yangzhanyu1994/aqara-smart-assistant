@@ -829,6 +829,7 @@ fun V3SettingsScreen(
                                 uiState = uiState,
                                 fold = fold,
                                 onEditServer = { profile ->
+                                    android.util.Log.i("AqaraCi", "custom-mcp-edit null=${profile == null}")
                                     customMcpEditor = profile
                                     customMcpEditorOpen = true
                                 },

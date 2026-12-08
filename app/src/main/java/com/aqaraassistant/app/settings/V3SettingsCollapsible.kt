@@ -75,6 +75,7 @@ internal fun CollapsibleSettingsSection(
     summary: String,
     ready: Boolean,
     state: CollapsibleSectionState,
+    animated: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val palette = LocalV3Glass.current
@@ -117,11 +118,7 @@ internal fun CollapsibleSettingsSection(
                     .graphicsLayer { rotationZ = chevronRotation },
             )
         }
-        AnimatedVisibility(
-            visible = expanded,
-            enter = expandVertically(),
-            exit = shrinkVertically(),
-        ) {
+        val body: @Composable () -> Unit = {
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -130,6 +127,17 @@ internal fun CollapsibleSettingsSection(
             ) {
                 content()
             }
+        }
+        if (animated) {
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(),
+                exit = shrinkVertically(),
+            ) {
+                body()
+            }
+        } else if (expanded) {
+            body()
         }
     }
 }
