@@ -265,6 +265,148 @@ class SmartHomeAgentOrchestratorTest {
     }
 
     @Test
+    fun rejectsReopeningALightAndStopsBeforeTheFifthRound() = runBlocking {
+        var turns = 0
+        val executed = mutableListOf<String>()
+        val gateway = object : LlmGateway {
+            override fun stream(request: LlmRequest): Flow<LlmEvent> = flow {
+                turns++
+                val proposal = when (turns) {
+                    1 -> LlmToolProposal("c1", "control_light", buildJsonObject {
+                        put("device_name", "客厅射灯")
+                        put("action", "off")
+                    })
+                    2 -> LlmToolProposal("c2", "list_home_devices", JsonObject(emptyMap()))
+                    3 -> LlmToolProposal("c3", "control_light", buildJsonObject {
+                        put("device_name", "客厅主灯")
+                        put("action", "off")
+                    })
+                    4 -> LlmToolProposal("c4", "control_light", buildJsonObject {
+                        put("device_name", "客厅射灯")
+                        put("action", "on")
+                    })
+                    else -> LlmToolProposal("c5", "control_light", buildJsonObject {
+                        put("device_name", "客厅灯带")
+                        put("action", "off")
+                    })
+                }
+                emit(LlmEvent.ToolProposed(proposal))
+                emit(LlmEvent.Finished(LlmFinishReason.TOOL_CALLS))
+            }
+        }
+        val orchestrator = SmartHomeAgentOrchestrator(
+            gateway = gateway,
+            executor = AgentToolExecutor { proposal, _ ->
+                val action = proposal.arguments["action"]?.toString().orEmpty()
+                executed += "${proposal.name}:$action"
+                ToolExecutionOutcome.Success("ok", verified = true)
+            },
+            config = AgentConfig(maxRounds = 5, isLocalModel = true),
+        )
+        val result = orchestrator.run(
+            modelName = "MiniCPM-V-4.7-1B",
+            messages = listOf(
+                LlmMessage.User("打开客厅射灯，亮度2%，色温3000K"),
+                LlmMessage.Assistant("「客厅射灯」：已开启，亮度已调至 2%，色温已调至 3000K"),
+                LlmMessage.User("关闭客厅所有灯"),
+            ),
+            selectedTools = sampleTools(),
+        )
+        assertEquals(4, turns)
+        assertEquals(listOf("control_light:\"off\"", "list_home_devices:", "control_light:\"off\""), executed)
+        assertTrue(executed.none { it.substringAfter(':').contains("on") })
+        assertTrue(result.traces.any { it.status == "DENIED_CONTRADICTION" })
+        assertTrue(result.reply.contains("阻止"))
+        assertEquals(AgentExecutionStatus.PARTIAL_SUCCESS, result.status)
+    }
+
+    @Test
+    fun batchPowerToolCompletesInOneRound() = runBlocking {
+        var turns = 0
+        var calls = 0
+        val gateway = object : LlmGateway {
+            override fun stream(request: LlmRequest): Flow<LlmEvent> = flow {
+                turns++
+                if (turns == 1) {
+                    emit(LlmEvent.ToolProposed(LlmToolProposal(
+                        "c1",
+                        "set_devices_power",
+                        buildJsonObject { put("room", "客厅"); put("power", "off") },
+                    )))
+                    emit(LlmEvent.Finished(LlmFinishReason.TOOL_CALLS))
+                } else {
+                    emit(LlmEvent.ToolProposed(LlmToolProposal(
+                        "c2",
+                        "control_light",
+                        buildJsonObject { put("device_name", "客厅射灯"); put("action", "on") },
+                    )))
+                    emit(LlmEvent.Finished(LlmFinishReason.TOOL_CALLS))
+                }
+            }
+        }
+        val orchestrator = SmartHomeAgentOrchestrator(
+            gateway = gateway,
+            executor = AgentToolExecutor { _, _ ->
+                calls++
+                ToolExecutionOutcome.Success("已关闭客厅的灯：主灯、灯带、射灯。", verified = true)
+            },
+            config = AgentConfig(maxRounds = 5, isLocalModel = true),
+        )
+        val tools = sampleTools() + LlmToolDefinition("set_devices_power", "批量开关", JsonObject(emptyMap()))
+        val result = orchestrator.run(
+            modelName = "MiniCPM-V-4.7-1B",
+            messages = listOf(LlmMessage.User("关闭客厅所有灯")),
+            selectedTools = tools,
+        )
+        assertEquals(1, turns)
+        assertEquals(1, calls)
+        assertEquals("已关闭客厅的灯：主灯、灯带、射灯。", result.reply)
+        assertEquals(AgentExecutionStatus.SUCCESS, result.status)
+    }
+
+    @Test
+    fun failedBatchPowerDoesNotContinueTheLoop() = runBlocking {
+        var turns = 0
+        val gateway = object : LlmGateway {
+            override fun stream(request: LlmRequest): Flow<LlmEvent> = flow {
+                turns++
+                if (turns == 1) {
+                    emit(LlmEvent.ToolProposed(LlmToolProposal(
+                        "c1",
+                        "set_devices_power",
+                        buildJsonObject { put("room", "客厅"); put("power", "off") },
+                    )))
+                    emit(LlmEvent.Finished(LlmFinishReason.TOOL_CALLS))
+                } else {
+                    emit(LlmEvent.ToolProposed(LlmToolProposal(
+                        "c2",
+                        "control_light",
+                        buildJsonObject { put("device_name", "客厅射灯"); put("action", "on") },
+                    )))
+                    emit(LlmEvent.Finished(LlmFinishReason.TOOL_CALLS))
+                }
+            }
+        }
+        val orchestrator = SmartHomeAgentOrchestrator(
+            gateway = gateway,
+            executor = AgentToolExecutor { _, _ ->
+                ToolExecutionOutcome.Failed("已关闭客厅的灯：主灯、灯带。未能确认：射灯（回读仍为开启）。")
+            },
+            config = AgentConfig(maxRounds = 5, isLocalModel = true),
+        )
+        val tools = sampleTools() + LlmToolDefinition("set_devices_power", "批量开关", JsonObject(emptyMap()))
+        val result = orchestrator.run(
+            modelName = "MiniCPM-V-4.7-1B",
+            messages = listOf(LlmMessage.User("关闭客厅所有灯")),
+            selectedTools = tools,
+        )
+        assertEquals(1, turns)
+        assertTrue(result.reply.contains("射灯"))
+        assertTrue(result.reply.contains("未能确认"))
+        assertEquals(AgentExecutionStatus.PARTIAL_SUCCESS, result.status)
+    }
+
+    @Test
     fun supportsCancellationWithoutSwallowingCancellationException() = runBlocking {
         val slowGateway = object : LlmGateway {
             override fun stream(request: LlmRequest): Flow<LlmEvent> = flow {

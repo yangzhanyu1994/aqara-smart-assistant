@@ -70,6 +70,7 @@ object AqaraMcpLlmBridge {
         "save_memory_fact",
         "query_memory_graph",
         "control_light",
+        "set_devices_power",
         "run_scene",
         "list_home_devices",
         "read_local_operation_log",
