@@ -144,8 +144,8 @@ jobs:
               adb -s emulator-5554 shell getprop persist.sys.locale 2>/dev/null || true
               echo -n 'system_locales='
               adb -s emulator-5554 shell settings get system system_locales 2>/dev/null || true
-              echo -n 'mCurrentConfig='
-              adb -s emulator-5554 shell dumpsys activity 2>/dev/null | tr -d '\r' | grep -m1 'mCurrentConfig' || true
+              echo -n 'configuration='
+              adb -s emulator-5554 shell dumpsys activity 2>/dev/null | tr -d '\r' | grep -m1 -E 'mCurrentConfig|mGlobalConfiguration|mConfiguration=' || true
             } | tr -d '\r'
           }
           locale_is_chinese() {

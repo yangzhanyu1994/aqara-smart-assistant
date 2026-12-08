@@ -14,7 +14,8 @@ cat >"$prefs" <<'EOF'
 </map>
 EOF
 payload="$(base64 -w0 "$prefs")"
-adb shell run-as "$package" mkdir -p shared_prefs
-adb shell run-as "$package" sh -c "printf '%s' '$payload' | base64 -d > shared_prefs/aqara_v3_local_prefs.xml"
-adb shell run-as "$package" grep -F 'app_language' shared_prefs/aqara_v3_local_prefs.xml >/dev/null
-echo "Seeded in-app Simplified Chinese preference for $package"
+# One adb shell string so the device shell keeps the pipe inside run-as.
+# Splitting this into adb arguments lets the device shell redirect as shell,
+# which cannot create the app's shared_prefs directory.
+adb shell "run-as ${package} sh -c \"mkdir -p shared_prefs && printf '%s' '${payload}' | base64 -d > shared_prefs/aqara_v3_local_prefs.xml && grep -F app_language shared_prefs/aqara_v3_local_prefs.xml\""
+echo "Seeded in-app Simplified Chinese preference for ${package}"
