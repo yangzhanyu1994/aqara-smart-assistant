@@ -33,6 +33,11 @@ class OnDeviceSpeechCollector(private val context: Context) {
             close(IllegalStateException("端侧语音识别正忙，请稍后再试"))
             return@callbackFlow
         }
+        if (stopSignal.value) {
+            withContext(Dispatchers.Main.immediate) {
+                runCatching { input.stop() }
+            }
+        }
 
         val stateWatcher = launch(Dispatchers.Main.immediate) {
             input.state.collect { state ->
@@ -55,12 +60,17 @@ class OnDeviceSpeechCollector(private val context: Context) {
                             when (state.reason) {
                                 OnDeviceSpeechInput.Failure.NoSpeech,
                                 OnDeviceSpeechInput.Failure.NoMatch,
+                                OnDeviceSpeechInput.Failure.TimedOut,
                                 -> {
                                     val fallback = lastPartial?.trim().orEmpty()
                                     if (fallback.isNotBlank()) {
                                         trySend(Transcript.Final(fallback))
+                                        close()
+                                    } else if (state.reason == OnDeviceSpeechInput.Failure.TimedOut) {
+                                        close(IllegalStateException("系统语音识别超时，请靠近麦克风重试或切换「面壁/豆包」识别"))
+                                    } else {
+                                        close()
                                     }
-                                    close()
                                 }
                                 OnDeviceSpeechInput.Failure.MicrophonePermission ->
                                     close(SecurityException("缺少麦克风权限"))

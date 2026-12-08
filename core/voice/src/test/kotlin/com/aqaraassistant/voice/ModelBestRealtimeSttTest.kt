@@ -30,6 +30,7 @@ class ModelBestRealtimeSttTest {
         server.start()
         try {
             val received = Channel<JsonObject>(Channel.UNLIMITED)
+            var sentDone = false
             server.enqueue(
                 MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
                     override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -41,7 +42,8 @@ class ModelBestRealtimeSttTest {
                         received.trySend(obj)
                         when (obj["type"]?.jsonPrimitive?.content) {
                             "session.init" -> webSocket.send("""{"type":"session.created"}""")
-                            "input.append" -> {
+                            "input.append" -> if (!sentDone) {
+                                sentDone = true
                                 webSocket.send("""{"type":"response.output_text.delta","text":"打开"}""")
                                 webSocket.send("""{"type":"response.output_text.delta","text":"客厅灯"}""")
                                 webSocket.send("""{"type":"response.done","full_text":"打开客厅灯"}""")
@@ -56,18 +58,21 @@ class ModelBestRealtimeSttTest {
             )
 
             val wsUrl = server.url("/v1/realtime").toString().replaceFirst("http://", "ws://")
-            val directSessionStt = ModelBestRealtimeStt(
+            val stt = ModelBestRealtimeStt(
                 client = clientForMock(wsUrl),
-                modelProvider = { "MiniCPM-o-4.5-Realtime" },
-                postInputSilenceMs = 50L,
+                modelResolver = { "MiniCPM-o-4.5-Realtime" },
+                postInputSilenceMs = 500L,
                 finalWaitTimeoutMs = 3_000L,
+                chunkPaceMs = 0L,
+                silenceChunkPaceMs = 0L,
+                quietAfterTextMs = 150L,
             )
             val audioFlow = flow {
-                emit(AudioFrame(byteArrayOf(1, 2, 3, 4)))
+                emit(AudioFrame(ByteArray(12_000) { 1 }))
                 delay(40L)
             }
             val transcripts = withTimeout(5_000L) {
-                directSessionStt.recognize(audioFlow).toList()
+                stt.recognize(audioFlow).toList()
             }
 
             val initFrame = withTimeout(2_000L) { received.receive() }
@@ -79,6 +84,55 @@ class ModelBestRealtimeSttTest {
             assertTrue(transcripts.any { it is Transcript.Interim })
             val finalTranscript = transcripts.filterIsInstance<Transcript.Final>().lastOrNull()
             assertEquals("打开客厅灯", finalTranscript?.text)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun completesFastViaQuietAfterTextWithoutResponseDone(): Unit = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            var emitted = false
+            server.enqueue(
+                MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        webSocket.send("""{"type":"session.queue_done"}""")
+                    }
+
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        val obj = Json.parseToJsonElement(text).jsonObject
+                        when (obj["type"]?.jsonPrimitive?.content) {
+                            "session.init" -> webSocket.send("""{"type":"session.created"}""")
+                            "input.append" -> if (!emitted) {
+                                emitted = true
+                                webSocket.send("""{"type":"response.output_text.delta","text":"把灯都关了"}""")
+                            }
+                            "session.close" -> {
+                                webSocket.send("""{"type":"session.closed","reason":"client_closed"}""")
+                                webSocket.close(1000, "done")
+                            }
+                        }
+                    }
+                }),
+            )
+
+            val wsUrl = server.url("/v1/realtime").toString().replaceFirst("http://", "ws://")
+            val stt = ModelBestRealtimeStt(
+                client = clientForMock(wsUrl),
+                modelResolver = { "MiniCPM-o-4.5-Realtime" },
+                postInputSilenceMs = 500L,
+                finalWaitTimeoutMs = 15_000L,
+                chunkPaceMs = 0L,
+                silenceChunkPaceMs = 0L,
+                quietAfterTextMs = 150L,
+            )
+            val transcripts = withTimeout(2_000L) {
+                stt.recognize(flow { emit(AudioFrame(ByteArray(3_200))) }).toList()
+            }
+            val finalTranscript = transcripts.filterIsInstance<Transcript.Final>().lastOrNull()
+            assertEquals("把灯都关了", finalTranscript?.text)
         } finally {
             server.shutdown()
         }
@@ -97,7 +151,7 @@ class ModelBestRealtimeSttTest {
             val wsUrl = server.url("/v1/realtime").toString().replaceFirst("http://", "ws://")
             val stt = ModelBestRealtimeStt(
                 client = clientForMock(wsUrl),
-                modelProvider = { "bad-model" },
+                modelResolver = { "bad-model" },
             )
             val err = assertFailsWith<IllegalStateException> {
                 withTimeout(5_000L) {
