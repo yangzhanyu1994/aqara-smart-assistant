@@ -1783,7 +1783,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         return listOf(
             LlmToolDefinition(
                 name = "control_light",
-                description = "按中文设备名控制灯具或开关，可一次同时设action(on/off)、brightness(1-100)、color_temperature(2700-6500)",
+                description = "按中文设备名控制灯具或开关；关灯(action=off)时严禁传brightness/color_temperature/color，仅在用户明确要求调亮度或色温时才传可选调节参数",
                 inputSchema = buildJsonObject {
                     put("type", "object")
                     putJsonObject("properties") {
@@ -1908,7 +1908,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         return listOfNotNull(single)
     }
 
-    private suspend fun executeSmartHomeTool(proposal: LlmToolProposal): String {
+    private suspend fun executeSmartHomeTool(
+        proposal: LlmToolProposal,
+        originalPrompt: String = "",
+    ): String {
         val args = proposal.arguments
         return when (proposal.name) {
             "list_home_devices" -> {
@@ -2019,35 +2022,68 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             }
             "control_light" -> {
                 val query = (args["device_name"] as? JsonPrimitive)?.content?.trim().orEmpty()
-                val action = (args["action"] as? JsonPrimitive)?.content?.trim()?.lowercase()
-                val brightness = (args["brightness"] as? JsonPrimitive)?.intOrNull
-                val kelvin = (args["color_temperature"] as? JsonPrimitive)?.intOrNull
-                val color = (args["color"] as? JsonPrimitive)?.content?.trim()
-                val binding = findDeviceBindingByQuery(query, preferSwitchable = true)
-                    ?: return "没有找到匹配「$query」的可控设备。"
-                val displayName = prefs.customNames()[binding.stableId]
-                    ?: defaultCardName(binding.endpointName, binding.deviceName)
-                val notes = mutableListOf<String>()
-                if (action == "on" || action == "off") {
-                    val desired = if (action == "on") AqaraPower.ON else AqaraPower.OFF
-                    notes += directSetDevicePower(binding, desired)
+                val rawAction = (args["action"] as? JsonPrimitive)?.content?.trim()?.lowercase()
+                val rawBrightness = (args["brightness"] as? JsonPrimitive)?.intOrNull
+                val rawKelvin = (args["color_temperature"] as? JsonPrimitive)?.intOrNull
+                val rawColor = (args["color"] as? JsonPrimitive)?.content?.trim()
+                val sanitized = LlmDeviceControlPolicy.sanitizeLightControlArgs(
+                    action = rawAction,
+                    brightness = rawBrightness,
+                    colorTempKelvin = rawKelvin,
+                    color = rawColor,
+                    userPrompt = originalPrompt,
+                )
+                val action = sanitized.action
+                val brightness = sanitized.brightness
+                val kelvin = sanitized.colorTempKelvin
+                val color = sanitized.color
+
+                val targets = if (LlmDeviceControlPolicy.isAllLightsQuery(query, originalPrompt, action)) {
+                    val allLights = deviceBindings.values.filter { it.isLight }
+                    if (allLights.isEmpty()) return "家中暂无可控灯具设备。"
+                    if (action == "off") {
+                        val openOrUnknown = allLights.filter { deviceStatusesByKey[it.key]?.power != AqaraPower.OFF }
+                        if (openOrUnknown.isEmpty()) {
+                            val alreadyOff = "家中所有灯具均已处于关闭状态。"
+                            appendChat(V3ChatRole.Tool, "✦ $alreadyOff")
+                            return alreadyOff
+                        }
+                        openOrUnknown
+                    } else {
+                        allLights
+                    }
+                } else {
+                    val single = findDeviceBindingByQuery(query, preferSwitchable = true)
+                        ?: return "没有找到匹配「$query」的可控设备。"
+                    listOf(single)
                 }
-                if (brightness != null) {
-                    val ok = directSetDeviceBrightness(binding, brightness)
-                    notes += if (ok) "亮度已调至 ${brightness.coerceIn(1, 100)}%" else "亮度调节失败"
+
+                val perLightSummaries = targets.mapNotNull { binding ->
+                    val displayName = prefs.customNames()[binding.stableId]
+                        ?: defaultCardName(binding.endpointName, binding.deviceName)
+                    val notes = mutableListOf<String>()
+                    if (action == "on" || action == "off") {
+                        val desired = if (action == "on") AqaraPower.ON else AqaraPower.OFF
+                        notes += directSetDevicePower(binding, desired)
+                    }
+                    if (action != "off" && brightness != null) {
+                        val ok = directSetDeviceBrightness(binding, brightness)
+                        notes += if (ok) "亮度已调至 ${brightness.coerceIn(1, 100)}%" else "亮度调节失败"
+                    }
+                    if (action != "off" && kelvin != null) {
+                        val ok = directSetDeviceColorTemp(binding, kelvin)
+                        notes += if (ok) "色温已调至 ${kelvin.coerceIn(2700, 6500)}K" else "色温调节失败"
+                    }
+                    if (action != "off" && !color.isNullOrBlank()) {
+                        val ok = directSetDeviceColor(binding, color, fallbackName = color)
+                        notes += if (ok) "颜色已调至 $color" else "颜色调节失败"
+                    }
+                    if (notes.isEmpty()) null else "「$displayName」：" + notes.joinToString("，")
                 }
-                if (kelvin != null) {
-                    val ok = directSetDeviceColorTemp(binding, kelvin)
-                    notes += if (ok) "色温已调至 ${kelvin.coerceIn(2700, 6500)}K" else "色温调节失败"
-                }
-                if (!color.isNullOrBlank()) {
-                    val ok = directSetDeviceColor(binding, color, fallbackName = color)
-                    notes += if (ok) "颜色已调至 $color" else "颜色调节失败"
-                }
-                if (notes.isEmpty()) return "未提供有效的设备控制参数（开关、亮度、色温或颜色）。"
+                if (perLightSummaries.isEmpty()) return "未提供有效的设备控制参数（开关、亮度、色温或颜色）。"
                 homeNeedsStatusRefresh = true
                 syncAllDeviceStatusesInBackground()
-                val summary = "「$displayName」：" + notes.joinToString("，")
+                val summary = perLightSummaries.joinToString("；")
                 appendChat(V3ChatRole.Tool, "✦ $summary")
                 if (LlmDeviceControlPolicy.toolResultLooksLikeFailure(summary)) {
                     "【设备控制未确认成功】$summary"
@@ -2316,10 +2352,14 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 result.reply
             }
 
-            if (!forVoice && currentBubbleId > 0L) {
+            if (!forVoice) {
                 if (displayReply.isNotBlank() && result.status != AgentExecutionStatus.NEEDS_CONFIRMATION) {
-                    updateChat(currentBubbleId, displayReply, streaming = false)
-                } else {
+                    if (currentBubbleId > 0L) {
+                        updateChat(currentBubbleId, displayReply, streaming = false)
+                    } else {
+                        appendChat(V3ChatRole.Assistant, displayReply, streaming = false)
+                    }
+                } else if (currentBubbleId > 0L) {
                     chatMutable.update { list -> list.filterNot { it.id == currentBubbleId } }
                 }
             }
@@ -3776,7 +3816,11 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
 
         val highRiskApproved = risk == McpToolRiskLevel.HIGH_RISK && approvedConfirmationId == expectedConfirmId
-        val rawResult = executeChatTool(proposal, highRiskApproved = highRiskApproved)
+        val rawResult = executeChatTool(
+            proposal = proposal,
+            highRiskApproved = highRiskApproved,
+            originalPrompt = originalPrompt,
+        )
         return when {
             rawResult.contains("【结果未知】") || rawResult.contains("outcome_unknown", ignoreCase = true) ->
                 ToolExecutionOutcome.OutcomeUnknown(rawResult)
@@ -3791,7 +3835,11 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private suspend fun executeChatTool(proposal: LlmToolProposal, highRiskApproved: Boolean = false): String {
+    private suspend fun executeChatTool(
+        proposal: LlmToolProposal,
+        highRiskApproved: Boolean = false,
+        originalPrompt: String = "",
+    ): String {
         when (proposal.name) {
             AqaraMcpToolNaming.LIST_RESOURCES_TOOL -> {
                 val result = aqaraMcpChatRuntime.listResourcesForLlm(secrets)
@@ -3836,7 +3884,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             appendChat(V3ChatRole.Tool, formatCustomToolBubble(binding.profile.displayName, result))
             return result
         }
-        return executeSmartHomeTool(proposal)
+        return executeSmartHomeTool(proposal, originalPrompt = originalPrompt)
     }
 
     private fun formatAqaraToolBubble(remoteToolName: String, rawResult: String): String {

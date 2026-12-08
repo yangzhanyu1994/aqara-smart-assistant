@@ -197,4 +197,87 @@ object LlmDeviceControlPolicy {
         }
         return textualFailure to message
     }
+
+    data class SanitizedLightControl(
+        val action: String?,
+        val brightness: Int?,
+        val colorTempKelvin: Int?,
+        val color: String?,
+    )
+
+    private val brightnessIntentRegex = Regex(
+        "亮度|调亮|调暗|亮一点|暗一点|最亮|最暗|%|百分|微亮|夜灯|brightness|dim",
+        RegexOption.IGNORE_CASE,
+    )
+    private val colorTempIntentRegex = Regex(
+        "色温|暖光|冷光|偏暖|偏冷|暖一点|冷一点|黄光|白光|自然光|日光|kelvin|\\b\\d{4}\\s*k\\b",
+        RegexOption.IGNORE_CASE,
+    )
+    private val colorIntentRegex = Regex(
+        "颜色|彩灯|变色|红|橙|黄光|蓝|紫|粉|绿|青|color|#[0-9a-f]{6}|\\b(red|blue|green|purple|pink|orange|cyan|yellow)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+    private val allLightsPromptRegex = Regex(
+        "把灯都关|灯都关|全部灯.*关|所有灯.*关|全屋.*关灯|关.*所有灯|关.*全部灯|关掉所有灯|关闭所有灯|全部关灯",
+    )
+    private val roomQualifierRegex = Regex(
+        "客厅|卧室|主卧|次卧|书房|厨房|阳台|卫生间|浴室|厕所|玄关|餐厅|走廊|儿童房|客房",
+    )
+    private val allLightsQueries = setOf(
+        "所有灯", "全部灯", "全屋灯", "全屋的灯", "全部灯具", "所有灯具",
+        "家中所有灯", "家里所有灯", "全屋灯光", "所有灯光", "全部照明",
+        "灯", "alllights", "all",
+    )
+
+    /**
+     * 清洗小模型在调用 `control_light` 时顺手补全的默认调节参数：
+     * - `action == "off"`（关灯）时强制屏蔽亮度、色温和颜色，防止先关后调导致灯具重新点亮或覆盖原有记忆；
+     * - 携带开关动作时，仅保留用户原话明确提到的调节维度（如未提及亮度则忽略模型补全的默认亮度）。
+     */
+    fun sanitizeLightControlArgs(
+        action: String?,
+        brightness: Int?,
+        colorTempKelvin: Int?,
+        color: String?,
+        userPrompt: String?,
+    ): SanitizedLightControl {
+        val act = action?.trim()?.lowercase()?.takeIf { it == "on" || it == "off" }
+        val cleanColor = color?.trim()?.takeIf { it.isNotEmpty() }
+        if (act == "off") {
+            return SanitizedLightControl(action = "off", brightness = null, colorTempKelvin = null, color = null)
+        }
+        val prompt = userPrompt?.trim().orEmpty()
+        if (act != null && prompt.isNotEmpty() && prompt != "实时语音指令") {
+            val keepBrightness = brightness?.takeIf { brightnessIntentRegex.containsMatchIn(prompt) }
+            val keepKelvin = colorTempKelvin?.takeIf { colorTempIntentRegex.containsMatchIn(prompt) }
+            val keepColor = cleanColor?.takeIf { colorIntentRegex.containsMatchIn(prompt) }
+            return SanitizedLightControl(
+                action = act,
+                brightness = keepBrightness,
+                colorTempKelvin = keepKelvin,
+                color = keepColor,
+            )
+        }
+        return SanitizedLightControl(
+            action = act,
+            brightness = brightness,
+            colorTempKelvin = colorTempKelvin,
+            color = cleanColor,
+        )
+    }
+
+    /** 判断本次控灯请求是否指向全屋所有灯具（如「把灯都关了」「所有灯」且未限定单一房间）。 */
+    fun isAllLightsQuery(deviceQuery: String, userPrompt: String?, action: String?): Boolean {
+        val normalizedQuery = deviceQuery.lowercase()
+            .replace(Regex("[\\s，。！？,.!?:：;；、（）()「」\"']+"), "")
+        if (normalizedQuery in allLightsQueries) return true
+        val prompt = userPrompt?.trim().orEmpty()
+        if (action == "off" && prompt.isNotEmpty() &&
+            allLightsPromptRegex.containsMatchIn(prompt) &&
+            !roomQualifierRegex.containsMatchIn(prompt)
+        ) {
+            return true
+        }
+        return false
+    }
 }
