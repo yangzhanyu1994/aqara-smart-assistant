@@ -849,17 +849,27 @@ def check_custom_mcp_single_card():
     type_into_labeled_field(dialog, "HTTPS URL", "https://example.com/mcp")
     tap_label(wait_for_enabled("保存到本机"), "保存到本机")
     saved = None
-    for _ in range(10):
+    for _ in range(8):
         try:
             saved = snapshot()
         except (subprocess.SubprocessError, ET.ParseError):
-            time.sleep(0.8)
+            time.sleep(0.6)
             continue
         if matching(saved, "CI-MCP", exact=True):
             break
-        if not mcp_dialog_open(saved):
+        # Saving recomposes settings and the section collapses, which unmounts the card.
+        if matching(saved, "自定义 MCP 服务") and not matching(saved, "添加 MCP 服务", exact=True):
+            try:
+                expand_collapsed_section(
+                    "自定义 MCP 服务",
+                    "添加 MCP 服务",
+                    section_tag="settings_section_custom_mcp",
+                )
+            except SystemExit:
+                pass
+        elif not mcp_dialog_open(saved):
             shell("input", "swipe", "195", "640", "195", "420", "280")
-        time.sleep(0.8)
+        time.sleep(0.5)
     else:
         raise SystemExit(
             "Custom MCP save did not show a server card."
