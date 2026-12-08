@@ -177,6 +177,16 @@ python3 scripts/check-android-manifest-permissions.py
 | 核心变更内容 | 新增 `ModelBestModelCatalog`（`/v1/models` 探测）与 `ModelBestRealtimeStt`；修复实时通话 `HTTP 404` 透传、长 `system` 预填心跳超时与双工 5 秒误挂断；STT 接入豆包 / 面壁 / 手机系统三选一并增加 Manifest `<queries>` 与 `SpeechRecognizer` 回退 |
 | 真机状态 | **`v1.1.9` 真机未验证**（`v1.1.8` 用户三星 W25 实机已确认 `VoxCPM2` 测试播报正常出声，并反馈实时 `HTTP 404` 与 STT 问题；`v1.1.9` 已合入发布，待真机升级实测） |
 
+### 必读（Android 35 模拟器启动 CI 修复）
+
+| 项 | 内容 |
+| --- | --- |
+| 日期（UTC+8） | 2026-12-08 |
+| 更新人 | Grok Build cloud agent |
+| 测试结果 | PR `#36` `Android CI` Run [`48000982732`](https://github.com/yangzhanyu1994/aqara-smart-assistant/actions/runs/48000982732)：[`build`](https://github.com/yangzhanyu1994/aqara-smart-assistant/actions/runs/48000982732/job/147255733962) 通过，[`Android 35 emulator launch`](https://github.com/yangzhanyu1994/aqara-smart-assistant/actions/runs/48000982732/job/147260230942) 通过 |
+| 来源 | 用户要求修复 Android CI `#231`（Run [`47956133469`](https://github.com/yangzhanyu1994/aqara-smart-assistant/actions/runs/47956133469)，`main` `a540fc8`）上 `Android 35 emulator launch` 失败：`Expected home entry not visible after scrolling: 记忆偏好场景自动化` |
+| 真机 | **未真机验证** |
+
 <details>
 <summary>历史必读验证记录（v1.0.6 ~ v1.1.8）</summary>
 
