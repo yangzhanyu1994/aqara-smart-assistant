@@ -1077,6 +1077,40 @@ fun V3SettingsScreen(
                 modifier = Modifier.align(Alignment.CenterHorizontally),
                 onSelect = { if (it != V3Destination.Profile) onSelectDestination(it) },
             )
+            if (customMcpEditorOpen) {
+                val editingId = customMcpEditor?.id
+                com.aqaraassistant.app.custommcp.CustomMcpEditorDialog(
+                    initial = customMcpEditor,
+                    editingHasStoredSecret = editingId != null && editingId in uiState.customMcpSecretConfigured,
+                    busy = editingId != null && uiState.customMcpBusyId == editingId,
+                    testMessage = editingId?.let { uiState.customMcpMessages[it] },
+                    discoveredTools = editingId?.let { uiState.customMcpDiscovered[it] }.orEmpty(),
+                    toolEnables = customMcpEditor?.tools.orEmpty(),
+                    onToggleDiscoveredTool = { tool, enabled ->
+                        editingId?.let { onToggleCustomMcpTool(it, tool, enabled) }
+                        customMcpEditor = customMcpEditor?.copy(
+                            tools = customMcpEditor?.tools.orEmpty() + (tool to enabled),
+                        )
+                    },
+                    onDismiss = {
+                        customMcpEditorOpen = false
+                        customMcpEditor = null
+                    },
+                    onSave = { profile, secret, clearSecret ->
+                        customMcpEditorOpen = false
+                        customMcpEditor = null
+                        onSaveCustomMcpServer(profile, secret, clearSecret)
+                    },
+                    onRemove = editingId?.let { id ->
+                        {
+                            customMcpEditorOpen = false
+                            customMcpEditor = null
+                            onRemoveCustomMcpServer(id)
+                        }
+                    },
+                    onTestConnection = editingId?.let { id -> { onTestCustomMcpServer(id) } },
+                )
+            }
         }
     }
 
@@ -1124,40 +1158,6 @@ fun V3SettingsScreen(
             onSaveTextModelProfile(profile, apiKey)
         },
     )
-
-    if (customMcpEditorOpen) {
-        val editingId = customMcpEditor?.id
-        com.aqaraassistant.app.custommcp.CustomMcpEditorDialog(
-            initial = customMcpEditor,
-            editingHasStoredSecret = editingId != null && editingId in uiState.customMcpSecretConfigured,
-            busy = editingId != null && uiState.customMcpBusyId == editingId,
-            testMessage = editingId?.let { uiState.customMcpMessages[it] },
-            discoveredTools = editingId?.let { uiState.customMcpDiscovered[it] }.orEmpty(),
-            toolEnables = customMcpEditor?.tools.orEmpty(),
-            onToggleDiscoveredTool = { tool, enabled ->
-                editingId?.let { onToggleCustomMcpTool(it, tool, enabled) }
-                customMcpEditor = customMcpEditor?.copy(
-                    tools = customMcpEditor?.tools.orEmpty() + (tool to enabled),
-                )
-            },
-            onDismiss = {
-                customMcpEditorOpen = false
-                customMcpEditor = null
-            },
-            onSave = { profile, secret, clearSecret ->
-                customMcpEditor = profile
-                onSaveCustomMcpServer(profile, secret, clearSecret)
-            },
-            onRemove = editingId?.let { id ->
-                {
-                    customMcpEditorOpen = false
-                    customMcpEditor = null
-                    onRemoveCustomMcpServer(id)
-                }
-            },
-            onTestConnection = editingId?.let { id -> { onTestCustomMcpServer(id) } },
-        )
-    }
 
     val provider = editor
     if (provider != null) {
