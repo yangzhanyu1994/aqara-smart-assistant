@@ -831,15 +831,49 @@ def open_custom_mcp_dialog():
     )
 
 
+def editable_nodes(root):
+    if root is None:
+        return []
+    found = []
+    for node in root.iter("node"):
+        if node.get("package") != PACKAGE:
+            continue
+        klass = node.get("class", "")
+        if klass.endswith("EditText") or "EditText" in klass or node.get("editable") == "true":
+            box = node_box(node)
+            if box_on_screen(box):
+                found.append(node)
+    return found
+
+
 def check_custom_mcp_single_card():
     wait_for("AI 模型与 API")
     tap_settings_home_mcp_tab()
     dialog = open_custom_mcp_dialog()
     shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "0")
-    # Focus name field via first EditText in dialog
-    edits = [n for n in dialog.iter("node") if n.get("package") == PACKAGE and n.get("class", "").endswith("EditText")]
+    edits = []
+    for _ in range(6):
+        edits = editable_nodes(dialog)
+        if len(edits) >= 2 and mcp_dialog_open(dialog):
+            break
+        time.sleep(0.5)
+        try:
+            dialog = snapshot()
+        except (subprocess.SubprocessError, ET.ParseError):
+            break
     if len(edits) < 2:
-        raise SystemExit("Custom MCP editor did not expose name/url fields.")
+        classes = []
+        if dialog is not None:
+            for node in dialog.iter("node"):
+                if node.get("package") != PACKAGE:
+                    continue
+                classes.append(f"{node.get('class', '')}:{node.get('text', '')[:24]}")
+                if len(classes) >= 24:
+                    break
+        raise SystemExit(
+            "Custom MCP editor did not expose name/url fields. "
+            f"classes={classes}.{visible_label_summary(dialog)} log={recent_ci_log()}"
+        )
     # adb input text is ASCII-only, so the fixture name cannot contain Chinese.
     for node, value in zip(edits[:2], ("CI-MCP", "https://example.com/mcp")):
         bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))

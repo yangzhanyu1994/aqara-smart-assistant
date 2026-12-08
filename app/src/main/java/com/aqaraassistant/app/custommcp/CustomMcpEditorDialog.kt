@@ -6,8 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedTextField
@@ -76,7 +75,7 @@ fun CustomMcpEditorDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) stringResource(R.string.custom_mcp_add_service) else name.ifBlank { "MCP" }) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.heightIn(max = 420.dp)) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
