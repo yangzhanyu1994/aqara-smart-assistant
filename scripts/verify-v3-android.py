@@ -145,7 +145,7 @@ def ensure_on_screen(label, exact=True):
             if len(set(centers)) == 1:
                 return root
             if not swipe_content_up(root):
-                time.sleep(0.4)
+                shell("input", "swipe", "195", "640", "195", "320", "350")
         except (subprocess.SubprocessError, ET.ParseError):
             pass
         time.sleep(0.6)
@@ -259,19 +259,20 @@ def check_empty_execution_history(profile):
 
 def check_empty_custom_model_editor(profile):
     tap_label(profile, "AI 模型与 API")
-    pane = wait_for("1. 自定义模型接入")
-    if not matching(pane, "添加模型配置", exact=True):
-        pane = ensure_on_screen("1. 自定义模型接入")
-        tap_label(pane, "1. 自定义模型接入")
-        pane = wait_for("添加模型配置")
+    wait_for("1. 自定义模型接入")
+    scroll_settings_to_top()
+    pane = expand_collapsed_section(
+        "1. 自定义模型接入",
+        "添加模型配置",
+        section_tag="settings_section_custom_models",
+    )
     add = pane if any(on_screen_center(node) for node in matching(pane, "添加模型配置", exact=True)) else ensure_on_screen("添加模型配置")
     tap_label(add, "添加模型配置")
-    dialog = wait_for("添加模型配置", exact=True)
+    dialog = wait_for("配置名称", exact=True)
     if not matching(dialog, "API Key"):
         raise SystemExit("Custom model editor does not expose API Key field.")
     require_disabled(dialog, "保存到本机")
     tap_label(dialog, "取消")
-    shell("input", "keyevent", "4")
     print("Verified an empty custom model editor cannot save without credentials.")
     return wait_for("AI 模型与 API")
 
@@ -283,9 +284,14 @@ def check_custom_model_fixture(profile):
     shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "0")
     tap_label(profile, "AI 模型与 API")
     pane = wait_for("1. 自定义模型接入")
-    tap_label(pane, "1. 自定义模型接入")
-    tap_label(wait_for("添加模型配置"), "添加模型配置")
-    dialog = wait_for("添加模型配置", exact=True)
+    scroll_settings_to_top()
+    expand_collapsed_section(
+        "1. 自定义模型接入",
+        "添加模型配置",
+        section_tag="settings_section_custom_models",
+    )
+    tap_label(ensure_on_screen("添加模型配置"), "添加模型配置")
+    dialog = wait_for("配置名称", exact=True)
     tap_label(dialog, "配置名称")
     shell("input", "text", "ci-synthetic")
     tap_label(wait_for("添加模型配置", exact=True), "API Key")
@@ -418,6 +424,135 @@ def scroll_settings_to_top():
         time.sleep(0.35)
 
 
+def node_box(node):
+    edges = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
+    if not edges:
+        return None
+    left, top, right, bottom = map(int, edges.groups())
+    if right <= left or bottom <= top:
+        return None
+    return left, top, right, bottom
+
+
+def box_on_screen(box):
+    if box is None:
+        return False
+    left, top, right, bottom = box
+    return 0 <= left < right <= 390 and 0 <= top < bottom <= 860
+
+
+def tap_target_box(box):
+    """Tap the header line of a tall node, otherwise its center."""
+    left, top, right, bottom = box
+    height = bottom - top
+    x = (left + right) // 2
+    y = top + 22 if height > 96 else (top + bottom) // 2
+    y = min(max(y, top + 4), bottom - 4)
+    shell("input", "tap", str(x), str(y))
+    return x, y
+
+
+def section_header_boxes(root, header, section_tag):
+    tagged = []
+    if section_tag:
+        for node in root.iter("node"):
+            if node.get("package") != PACKAGE:
+                continue
+            if section_tag not in node.get("resource-id", ""):
+                continue
+            box = node_box(node)
+            if box_on_screen(box) and box[3] - box[1] <= 180:
+                tagged.append(box)
+    if tagged:
+        return tagged
+    boxes = []
+    for node in matching(root, header, exact=True):
+        box = node_box(node)
+        if box_on_screen(box):
+            boxes.append(box)
+    return boxes
+
+
+def expand_collapsed_section(header, revealed, section_tag=None):
+    """Open a collapsed settings section and wait until `revealed` is in the tree.
+
+    Header text bounds on this Compose screen can sit on the bottom tab bar or
+    report a tall box whose center misses the clickable row. Prefer the row's
+    test tag, keep the tap in the middle of the viewport, and retry.
+    """
+    last_root = None
+    notes = []
+    for attempt in range(8):
+        try:
+            root = snapshot()
+        except (subprocess.SubprocessError, ET.ParseError):
+            time.sleep(0.5)
+            continue
+        last_root = root
+        if matching(root, revealed, exact=True):
+            return root
+        boxes = section_header_boxes(root, header, section_tag)
+        if not boxes:
+            shell("input", "swipe", "195", "640", "195", "320", "350")
+            time.sleep(0.8)
+            notes.append(f"{attempt}:header-offscreen")
+            continue
+        _left, top, _right, bottom = boxes[0]
+        mid = (top + bottom) // 2
+        if mid > 680:
+            shell("input", "swipe", "195", "640", "195", "320", "350")
+            time.sleep(0.8)
+            notes.append(f"{attempt}:below-safe-zone:{boxes[0]}")
+            continue
+        if mid < 140:
+            shell("input", "swipe", "195", "320", "195", "640", "350")
+            time.sleep(0.8)
+            notes.append(f"{attempt}:above-safe-zone:{boxes[0]}")
+            continue
+        x, y = tap_target_box(boxes[0])
+        notes.append(f"{attempt}:tap:{x},{y}:{boxes[0]}")
+        time.sleep(0.8)
+    raise SystemExit(
+        f"Could not expand {header} to show {revealed}. {notes}.{visible_label_summary(last_root)}"
+    )
+
+
+def control_is_enabled(root, label):
+    parents = {child: node for node in root.iter("node") for child in node}
+    for control in matching(root, label, exact=True):
+        node = control
+        while node is not None and node.get("package") == PACKAGE:
+            if node.get("clickable") == "true" and node.get("enabled") == "true":
+                return True
+            if node.get("enabled") == "false":
+                break
+            node = parents.get(node)
+    return False
+
+
+def wait_for_enabled(label):
+    last_root = None
+    for _ in range(8):
+        try:
+            root = snapshot()
+            last_root = root
+            if control_is_enabled(root, label):
+                return root
+        except (subprocess.SubprocessError, ET.ParseError):
+            pass
+        time.sleep(0.6)
+    raise SystemExit(
+        f"Control stayed disabled: {label}.{visible_label_summary(last_root)}"
+    )
+
+
+def ensure_microphone_granted():
+    """pm grant does not resume the activity, so MainActivity keeps a stale microphoneGranted flag."""
+    shell("pm", "grant", PACKAGE, "android.permission.RECORD_AUDIO")
+    shell("am", "start", "-n", f"{PACKAGE}/com.aqaraassistant.app.MainActivity")
+    time.sleep(1.2)
+
+
 def tap_point(x, y):
     shell("input", "tap", str(x), str(y))
 
@@ -494,32 +629,23 @@ def open_custom_mcp_section():
     """Custom MCP lives on the 家庭 MCP settings tab (collapsible section, collapsed by default)."""
     wait_for("AI 模型与 API")
     tap_settings_home_mcp_tab()
-    for attempt in range(16):
-        root = snapshot()
-        if matching(root, "添加 MCP 服务", exact=True):
-            return root
-        if matching(root, "自定义 MCP 服务"):
-            tap_label(root, "自定义 MCP 服务", exact=False)
-            time.sleep(0.7)
-            continue
-        if matching(root, "远程 Streamable HTTP"):
-            tap_label(root, "远程 Streamable HTTP", exact=False)
-            time.sleep(0.7)
-            continue
-        shell("input", "swipe", "195", "650", "195", "260", "350")
-        time.sleep(0.7)
-    raise SystemExit("Could not open custom MCP settings section.")
+    return expand_collapsed_section(
+        "自定义 MCP 服务",
+        "添加 MCP 服务",
+        section_tag="settings_section_custom_mcp",
+    )
 
 
 def check_custom_mcp_single_card():
-    pane = open_custom_mcp_section()
-    tap_label(pane, "添加 MCP 服务")
-    dialog = wait_for("添加 MCP 服务", exact=True)
+    open_custom_mcp_section()
+    tap_label(ensure_on_screen("添加 MCP 服务"), "添加 MCP 服务")
+    dialog = wait_for("HTTPS URL", exact=True)
     # Focus name field via first EditText in dialog
     edits = [n for n in dialog.iter("node") if n.get("package") == PACKAGE and n.get("class", "").endswith("EditText")]
     if len(edits) < 2:
         raise SystemExit("Custom MCP editor did not expose name/url fields.")
-    for node, value in zip(edits[:2], ("CI 测试 MCP", "https://example.com/mcp")):
+    # adb input text is ASCII-only, so the fixture name cannot contain Chinese.
+    for node, value in zip(edits[:2], ("CI-MCP", "https://example.com/mcp")):
         bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
         if not bounds:
             raise SystemExit("Could not locate MCP field bounds.")
@@ -527,18 +653,18 @@ def check_custom_mcp_single_card():
         y = (int(bounds[2]) + int(bounds[4])) // 2
         shell("input", "tap", str(x), str(y))
         shell("input", "text", value.replace(" ", "%s"))
-    tap_label(wait_for("保存到本机", exact=True), "保存到本机")
+    tap_label(wait_for_enabled("保存到本机"), "保存到本机")
     for _ in range(8):
         saved = snapshot()
-        if matching(saved, "CI 测试 MCP", exact=True):
+        if matching(saved, "CI-MCP", exact=True):
             break
         time.sleep(1.5)
     else:
         raise SystemExit("Custom MCP save did not show a server card.")
     if matching(saved, "保存到本机", exact=True):
         shell("input", "keyevent", "4")
-        saved = wait_for("CI 测试 MCP", exact=True)
-    cards = matching(saved, "CI 测试 MCP", exact=True)
+        saved = wait_for("CI-MCP", exact=True)
+    cards = matching(saved, "CI-MCP", exact=True)
     if len(cards) != 1:
         raise SystemExit(f"Expected exactly one MCP card, found {len(cards)}.")
     Path(os.environ["RUNNER_TEMP"], "aqara-v107-custom-mcp-settings.png").write_bytes(capture_png((390, 860)))
@@ -552,27 +678,53 @@ def navigate_to_profile():
 
 
 def navigate_to_home():
-    root = snapshot()
-    if matching(root, "未连接家庭", exact=True):
-        return root
-    tap_label(root, "家", exact=True)
+    for _ in range(4):
+        root = snapshot()
+        if matching(root, "未连接家庭", exact=True):
+            return root
+        homes = [node for node in matching(root, "家", exact=True) if on_screen_center(node)]
+        if len(homes) == 1:
+            tap_label(root, "家", exact=True)
+        else:
+            shell("input", "keyevent", "4")
+        time.sleep(0.7)
     return wait_for("未连接家庭", exact=True)
 
 
+def long_press_visible_label(label):
+    root = wait_for(label, exact=True)
+    boxes = [node_box(node) for node in matching(root, label, exact=True)]
+    boxes = [box for box in boxes if box_on_screen(box)]
+    if len(boxes) != 1:
+        raise SystemExit(
+            f"No unique visible control to hold: {label}.{visible_label_summary(root)}"
+        )
+    left, top, right, bottom = boxes[0]
+    x = (left + right) // 2
+    y = (top + bottom) // 2
+    shell("input", "swipe", str(x), str(y), str(x), str(y), "1200")
+    return x, y
+
+
 def check_voice_call_screen():
-    shell("pm", "grant", PACKAGE, "android.permission.RECORD_AUDIO")
+    ensure_microphone_granted()
     navigate_to_home()
-    home = wait_for("开始语音", exact=True)
-    tap_label(home, "开始语音")
-    time.sleep(1)
-    root = snapshot()
-    if matching(root, "语音通话", exact=True):
-        Path(os.environ["RUNNER_TEMP"], "aqara-v107-voice-call-screen.png").write_bytes(capture_png((390, 860)))
-        print("Captured voice call surface screenshot.")
-        return
-    if matching(root, "请先在「我的」配置") or matching(root, "配置工作模型"):
-        print("Home phone control stays on the credential gate without a configured voice stack.")
-        return
+    root = wait_for("开始语音", exact=True)
+    for _ in range(2):
+        tap_label(root, "开始语音")
+        time.sleep(1)
+        root = snapshot()
+        if matching(root, "语音通话", exact=True):
+            Path(os.environ["RUNNER_TEMP"], "aqara-v107-voice-call-screen.png").write_bytes(capture_png((390, 860)))
+            print("Captured voice call surface screenshot.")
+            shell("input", "keyevent", "4")
+            time.sleep(0.5)
+            shell("input", "keyevent", "4")
+            wait_for("未连接家庭", exact=True)
+            return
+        if matching(root, "请先在「我的」配置") or matching(root, "配置工作模型"):
+            print("Home phone control stays on the credential gate without a configured voice stack.")
+            return
     raise SystemExit(
         "Home phone control did not open voice call or show the credential gate."
         + visible_label_summary(root)
@@ -580,12 +732,12 @@ def check_voice_call_screen():
 
 
 def check_hold_to_talk_listening():
-    shell("pm", "grant", PACKAGE, "android.permission.RECORD_AUDIO")
+    ensure_microphone_granted()
     navigate_to_home()
-    shell("input", "swipe", "195", "775", "195", "775", "1500")
-    time.sleep(2)
+    long_press_visible_label("按下说话")
+    time.sleep(0.8)
     during = snapshot()
-    shell("input", "tap", "195", "600")
+    shell("input", "tap", "195", "400")
     if not (
         matching(during, "正在听")
         or matching(during, "正在聆听")
