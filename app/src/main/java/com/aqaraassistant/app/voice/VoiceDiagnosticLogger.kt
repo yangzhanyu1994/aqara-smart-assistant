@@ -10,9 +10,20 @@ import java.util.Calendar
 object VoiceDiagnosticLogger {
     private const val TAG = "AqaraVoiceCall"
 
+    fun logHoldToTalk(store: OperationLogStore, line: String) {
+        val trimmed = line.trim().take(240)
+        if (trimmed.isEmpty()) return
+        Log.i(TAG, trimmed)
+        store.append(diagnosticEntry(trimmed))
+    }
+
     fun logState(store: OperationLogStore, state: VoiceState) {
         val line = diagnosticLine(state) ?: return
         Log.i(TAG, line)
+        store.append(diagnosticEntry(line))
+    }
+
+    private fun diagnosticEntry(line: String): ProactiveOperationLogEntry {
         val cal = Calendar.getInstance()
         val weekday = when (cal.get(Calendar.DAY_OF_WEEK)) {
             Calendar.MONDAY -> 1
@@ -24,13 +35,11 @@ object VoiceDiagnosticLogger {
             else -> 7
         }
         val minuteOfDay = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
-        store.append(
-            ProactiveOperationLogEntry(
-                weekday = weekday,
-                minuteOfDay = minuteOfDay,
-                kind = ProactiveOperationKind.VOICE_DIAGNOSTIC,
-                actionKey = line.take(240),
-            ),
+        return ProactiveOperationLogEntry(
+            weekday = weekday,
+            minuteOfDay = minuteOfDay,
+            kind = ProactiveOperationKind.VOICE_DIAGNOSTIC,
+            actionKey = line.take(240),
         )
     }
 

@@ -75,13 +75,14 @@ internal class AndroidPcmMicrophone(
                     requireAccess()
                     opened.start()
                     val started = clockNanos()
-                    capture@ while (!finished.get() && clockNanos() - started < MAX_DURATION_NANOS) {
+                    capture@ while (clockNanos() - started < MAX_DURATION_NANOS) {
                         currentCoroutineContext().ensureActive()
                         requireAccess()
                         val available = pcm.size - length
                         val count = opened.read(pcm, length, available)
                         if (count !in 0..available) fail(MicrophoneFailure.HARDWARE)
                         if (count == 0) {
+                            if (finished.get()) break@capture
                             delay(POLL_MILLIS)
                             continue@capture
                         }
@@ -90,6 +91,8 @@ internal class AndroidPcmMicrophone(
                             enqueuePcm(pcm, length)
                             length = 0
                         }
+                        // 松手后再读完当前这一包，把 stop 之前已经进硬件缓冲的采样带走。
+                        if (finished.get()) break@capture
                     }
                 } finally {
                     try { recorder?.close() } catch (_: Exception) { /* Best-effort release is attempted. */ }
@@ -177,8 +180,10 @@ private fun openAudioRecord(): Pcm16Recorder {
             if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) fail(MicrophoneFailure.HARDWARE)
         }
 
-        override fun read(buffer: ShortArray, offset: Int, count: Int) =
-            record.read(buffer, offset, count, AudioRecord.READ_NON_BLOCKING)
+        override fun read(buffer: ShortArray, offset: Int, count: Int): Int {
+            // 阻塞读满当前请求。非阻塞读在部分机型上会一直返回 0，stop() 时硬件缓冲里的语音被丢掉。
+            return record.read(buffer, offset, count)
+        }
 
         override fun close() {
             try {

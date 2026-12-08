@@ -1,5 +1,6 @@
 package com.aqaraassistant.voice
 
+import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -84,6 +85,67 @@ class ModelBestRealtimeSttTest {
             assertTrue(transcripts.any { it is Transcript.Interim })
             val finalTranscript = transcripts.filterIsInstance<Transcript.Final>().lastOrNull()
             assertEquals("打开客厅灯", finalTranscript?.text)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun subSecondPcmTailIsSubmittedNotDropped(): Unit = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val speechPcmBytes = 8_000
+            val payloads = mutableListOf<Int>()
+            var replied = false
+            server.enqueue(
+                MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        webSocket.send("""{"type":"session.queue_done"}""")
+                    }
+
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        val obj = Json.parseToJsonElement(text).jsonObject
+                        when (obj["type"]?.jsonPrimitive?.content) {
+                            "session.init" -> webSocket.send("""{"type":"session.created"}""")
+                            "input.append" -> {
+                                val audio = obj["input"]?.jsonObject?.get("audio")?.jsonPrimitive?.content
+                                if (!audio.isNullOrEmpty()) {
+                                    payloads += Base64.getDecoder().decode(audio).size
+                                }
+                                if (!replied) {
+                                    replied = true
+                                    webSocket.send("""{"type":"response.output_text.delta","text":"开灯"}""")
+                                    webSocket.send("""{"type":"response.done","full_text":"开灯"}""")
+                                }
+                            }
+                            "session.close" -> {
+                                webSocket.send("""{"type":"session.closed","reason":"client_closed"}""")
+                                webSocket.close(1000, "done")
+                            }
+                        }
+                    }
+                }),
+            )
+            val wsUrl = server.url("/v1/realtime").toString().replaceFirst("http://", "ws://")
+            val stt = ModelBestRealtimeStt(
+                client = clientForMock(wsUrl),
+                modelResolver = { "MiniCPM-o-4.5-Realtime" },
+                postInputSilenceMs = 500L,
+                finalWaitTimeoutMs = 2_000L,
+                chunkPaceMs = 0L,
+                silenceChunkPaceMs = 0L,
+                quietAfterTextMs = 100L,
+            )
+            val transcripts = withTimeout(4_000L) {
+                stt.recognize(flow {
+                    emit(AudioFrame(ByteArray(speechPcmBytes) { 9 }))
+                    delay(30L)
+                }).toList()
+            }
+            val speechFloatBytes = speechPcmBytes / 2 * 4
+            assertTrue(payloads.any { it == speechFloatBytes }, "payloads=$payloads")
+            assertEquals("开灯", transcripts.filterIsInstance<Transcript.Final>().lastOrNull()?.text)
         } finally {
             server.shutdown()
         }

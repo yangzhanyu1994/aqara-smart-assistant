@@ -1,6 +1,7 @@
 package com.aqaraassistant.app.voice
 
 import android.content.Context
+import com.aqaraassistant.voice.HoldToTalkAsrPolicy
 import com.aqaraassistant.voice.Transcript
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -16,6 +17,11 @@ import kotlinx.coroutines.withContext
  * 无需占用 `AudioRecord`，且不依赖任何远程 STT API Key，可直接配合按下说话与语音播报使用。
  */
 class OnDeviceSpeechCollector(private val context: Context) {
+    @Volatile private var latestInput: OnDeviceSpeechInput? = null
+
+    /** 最近一次识别会话的音量峰值。close 之后仍然可读。 */
+    val peakRmsDb: Float
+        get() = latestInput?.peakRmsDb ?: Float.NaN
 
     fun recognize(
         stopSignal: StateFlow<Boolean>,
@@ -24,6 +30,7 @@ class OnDeviceSpeechCollector(private val context: Context) {
         val input = withContext(Dispatchers.Main.immediate) {
             OnDeviceSpeechInput(context)
         }
+        latestInput = input
         var lastPartial: String? = null
         val sessionId = withContext(Dispatchers.Main.immediate) {
             input.start(locale)
@@ -67,7 +74,7 @@ class OnDeviceSpeechCollector(private val context: Context) {
                                         trySend(Transcript.Final(fallback))
                                         close()
                                     } else if (state.reason == OnDeviceSpeechInput.Failure.TimedOut) {
-                                        close(IllegalStateException("系统语音识别超时，请靠近麦克风重试或切换「面壁/豆包」识别"))
+                                        close(IllegalStateException(HoldToTalkAsrPolicy.recognizerTimeoutMessage(input.peakRmsDb)))
                                     } else {
                                         close()
                                     }
@@ -75,7 +82,7 @@ class OnDeviceSpeechCollector(private val context: Context) {
                                 OnDeviceSpeechInput.Failure.MicrophonePermission ->
                                     close(SecurityException("缺少麦克风权限"))
                                 OnDeviceSpeechInput.Failure.Unavailable ->
-                                    close(IllegalStateException("当前手机无可用系统语音识别服务，请在设置中切换为「面壁」或「豆包」识别"))
+                                    close(IllegalStateException("当前手机没有可用的系统语音识别服务"))
                                 else -> close(IllegalStateException("系统语音识别失败：${state.reason.name}"))
                             }
                         }

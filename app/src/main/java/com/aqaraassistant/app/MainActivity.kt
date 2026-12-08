@@ -2,6 +2,8 @@ package com.aqaraassistant.app
 
 import android.Manifest
 import android.os.Build
+import android.os.SystemClock
+import android.speech.SpeechRecognizer
 import android.app.Application
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -195,6 +197,13 @@ import com.aqaraassistant.voice.VoiceResolutionException
 import com.aqaraassistant.voice.VoiceResolutionFailure
 import com.aqaraassistant.voice.StreamingStt
 import com.aqaraassistant.voice.StreamingTts
+import com.aqaraassistant.voice.AudioFrame
+import com.aqaraassistant.voice.HoldToTalkAsrPolicy
+import com.aqaraassistant.voice.HoldToTalkCapture
+import com.aqaraassistant.voice.HoldToTalkEngine
+import com.aqaraassistant.voice.HoldToTalkPlan
+import com.aqaraassistant.voice.LoadedTextModel
+import com.aqaraassistant.voice.Pcm16Capture
 import com.aqaraassistant.voice.Transcript
 import com.aqaraassistant.voice.VoiceHost
 import com.aqaraassistant.voice.VoiceResolution
@@ -226,6 +235,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -657,27 +667,121 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         return resolved
     }
 
-    private fun recognizeSpeechFlow(onStopRegistered: (() -> Unit) -> Unit): kotlinx.coroutines.flow.Flow<Transcript> =
-        when (state.value.voicePrefs.sttProvider) {
-            VoiceSttProvider.ON_DEVICE -> {
+    private data class AsrAttempt(
+        val plan: HoldToTalkPlan,
+        val meter: Pcm16Capture.Meter?,
+        val startedAtMs: Long,
+        val flow: kotlinx.coroutines.flow.Flow<Transcript>,
+    )
+
+    private fun currentHoldPlan(): HoldToTalkPlan {
+        val spec = localModelManager.activeModelSpec()
+        val selected = when (state.value.voicePrefs.sttProvider) {
+            VoiceSttProvider.DOUBAO -> HoldToTalkEngine.DOUBAO
+            VoiceSttProvider.MODELBEST -> HoldToTalkEngine.MODELBEST_OMNI
+            VoiceSttProvider.ON_DEVICE -> HoldToTalkEngine.SYSTEM
+        }
+        return HoldToTalkAsrPolicy.plan(
+            selected = selected,
+            loadedModel = LoadedTextModel(
+                displayName = spec?.displayName,
+                family = spec?.family,
+                // 端侧 llama.cpp 没有音频编码器，也不会加载 mmproj / audio projector。
+                supportsAudio = false,
+            ),
+            systemAvailable = systemSpeechRecognizerAvailable(),
+            doubaoReady = state.value.voiceStt in usableVoiceCredentials,
+        )
+    }
+
+    private fun systemSpeechRecognizerAvailable(): Boolean = try {
+        SpeechRecognizer.isRecognitionAvailable(getApplication()) ||
+            SpeechRecognizer.isOnDeviceRecognitionAvailable(getApplication())
+    } catch (_: RuntimeException) {
+        false
+    }
+
+    private fun holdEngineReady(engine: HoldToTalkEngine): Boolean = when (engine) {
+        HoldToTalkEngine.SYSTEM -> systemSpeechRecognizerAvailable()
+        HoldToTalkEngine.DOUBAO -> state.value.voiceStt in usableVoiceCredentials
+        HoldToTalkEngine.MODELBEST_OMNI -> state.value.voiceModelBest in usableVoiceCredentials
+    }
+
+    private fun openAsrAttempt(
+        plan: HoldToTalkPlan = currentHoldPlan(),
+        onStopRegistered: (() -> Unit) -> Unit,
+    ): AsrAttempt {
+        val meter = if (
+            plan.engine == HoldToTalkEngine.DOUBAO || plan.engine == HoldToTalkEngine.MODELBEST_OMNI
+        ) {
+            Pcm16Capture.Meter()
+        } else {
+            null
+        }
+        val flow = when (plan.engine) {
+            HoldToTalkEngine.SYSTEM -> {
                 val stopFlag = MutableStateFlow(false)
                 onStopRegistered { stopFlag.value = true }
                 onDeviceSpeechCollector.recognize(stopFlag)
             }
-            VoiceSttProvider.MODELBEST -> {
+            HoldToTalkEngine.MODELBEST_OMNI -> {
                 val turn = azMicrophone.newTurn()
                 onStopRegistered { turn.finishInput() }
                 ModelBestRealtimeStt(
                     keys = { localSpeechKey(VOICE_MODELBEST) },
                     modelResolver = { resolveVerifiedModelBestSttModelId() },
-                ).recognize(turn.frames)
+                ).recognize(meteredFrames(turn.frames, meter))
             }
-            VoiceSttProvider.DOUBAO -> {
+            HoldToTalkEngine.DOUBAO -> {
                 val turn = azMicrophone.newTurn()
                 onStopRegistered { turn.finishInput() }
-                DoubaoRealtimeAsr { localSpeechKey(VOICE_STT) }.recognize(turn.frames)
+                DoubaoRealtimeAsr { localSpeechKey(VOICE_STT) }.recognize(meteredFrames(turn.frames, meter))
             }
         }
+        return AsrAttempt(plan, meter, SystemClock.elapsedRealtime(), flow)
+    }
+
+    private fun meteredFrames(
+        frames: kotlinx.coroutines.flow.Flow<AudioFrame>,
+        meter: Pcm16Capture.Meter?,
+    ): kotlinx.coroutines.flow.Flow<AudioFrame> =
+        if (meter == null) frames else frames.onEach { meter.accept(it.bytes) }
+
+    private fun captureOf(attempt: AsrAttempt, nowMs: Long = SystemClock.elapsedRealtime()): HoldToTalkCapture =
+        HoldToTalkCapture(
+            pcm = attempt.meter?.snapshot(),
+            holdDurationMs = (nowMs - attempt.startedAtMs).coerceAtLeast(0L),
+            recognizerPeakRms = if (attempt.plan.engine == HoldToTalkEngine.SYSTEM) {
+                onDeviceSpeechCollector.peakRmsDb.takeIf { it.isFinite() }
+            } else {
+                null
+            },
+        )
+
+    private fun logAsrAttempt(attempt: AsrAttempt?, transcript: String, error: String?) {
+        if (attempt == null) return
+        val outcome = when {
+            transcript.isNotBlank() -> "ok"
+            !error.isNullOrBlank() -> "error"
+            else -> "empty"
+        }
+        VoiceDiagnosticLogger.logHoldToTalk(
+            operationLogStore,
+            HoldToTalkAsrPolicy.logLine(
+                plan = attempt.plan,
+                capture = captureOf(attempt),
+                outcome = outcome,
+                transcriptChars = transcript.length,
+                detail = error,
+            ),
+        )
+    }
+
+    private fun emptyAsrHint(attempt: AsrAttempt?, error: String?): String {
+        if (!error.isNullOrBlank()) return error.take(160)
+        if (attempt == null) return "没有得到转写文字"
+        return HoldToTalkAsrPolicy.explainEmpty(attempt.plan, captureOf(attempt))
+    }
 
     private fun readinessInput(): AppReadinessInput {
         val snapshot = state.value
@@ -1260,9 +1364,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 }
             }
         }
-        val speechFlow = recognizeSpeechFlow { assistStopInput = it }
+        val attempt = openAsrAttempt { assistStopInput = it }
         try {
-            speechFlow.collect { item ->
+            attempt.flow.collect { item ->
                 when (item) {
                     is Transcript.Interim -> {
                         latestInterim = item.text
@@ -1293,6 +1397,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             assistPostSpeakIdleGate.disarm()
         }
         val heard = finalText.trim().ifBlank { latestInterim.trim() }
+        logAsrAttempt(attempt, heard, null)
         if (heard.isBlank()) return null
         return heard
     }
@@ -1336,9 +1441,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 scheduleListenIdleTimeout {
                     homeStopInput?.invoke()
                 }
-                val speechFlow = recognizeSpeechFlow { homeStopInput = it }
+                val attempt = openAsrAttempt { homeStopInput = it }
                 try {
-                    speechFlow.collect { item ->
+                    attempt.flow.collect { item ->
                         when (item) {
                             is Transcript.Interim -> {
                                 latestInterim = item.text
@@ -1367,8 +1472,19 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     homeStopInput = null
                 }
                 val heard = finalText.trim().ifBlank { latestInterim.trim() }
+                logAsrAttempt(attempt, heard, null)
                 if (heard.isBlank()) {
-                    homeBarStatusMutable.value = null
+                    val capture = captureOf(attempt)
+                    if (attempt.plan.reroutedFrom != null || capture.heardSpeech()) {
+                        homeBarStatusMutable.value = emptyAsrHint(attempt, null)
+                        homeBarClearHintJob?.cancel()
+                        homeBarClearHintJob = viewModelScope.launch {
+                            delay(3_500L)
+                            if (!homeBarActiveMutable.value) homeBarStatusMutable.value = null
+                        }
+                    } else {
+                        homeBarStatusMutable.value = null
+                    }
                     homeBarTranscriptMutable.value = null
                     return
                 }
@@ -1401,10 +1517,15 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     internal fun startHomeHoldToTalk() {
         if (!foreground || !hasMicrophonePermission()) return
-        if (!isCurrentSttUsable() ||
+        val plan = currentHoldPlan()
+        if (!holdEngineReady(plan.engine) ||
             !state.value.isWorkModelReady(localModelsState.value.activeLoadedModelId != null)
         ) {
-            homeBarStatusMutable.value = "请先在「我的」配置工作模型与语音识别"
+            homeBarStatusMutable.value = when {
+                !state.value.isWorkModelReady(localModelsState.value.activeLoadedModelId != null) ->
+                    "请先在「我的」配置工作模型与语音识别"
+                else -> plan.statusLine ?: "请先在「我的」配置语音识别"
+            }
             homeBarClearHintJob?.cancel()
             homeBarClearHintJob = viewModelScope.launch {
                 delay(3_500L)
@@ -1419,11 +1540,12 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         homeReleaseRequested.set(false)
         homeBarActiveMutable.value = true
         homeBarTranscriptMutable.value = null
-        homeBarStatusMutable.value = "🎙 正在听… 松手自动转写"
+        homeBarStatusMutable.value = plan.statusLine?.let { "🎙 $it" } ?: "🎙 正在听… 松手自动转写"
         homeVoiceJob = viewModelScope.launch {
             var latestInterim = ""
             var finalText = ""
             var errorText: String? = null
+            var attempt: AsrAttempt? = null
             try {
                 // Wait 180ms after aborting playback so speaker audio never leaks into mic
                 delay(180L)
@@ -1432,13 +1554,14 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     errorText = "按住时间太短，请按住说话"
                     return@launch
                 }
-                val speechFlow = recognizeSpeechFlow { stop ->
+                val opened = openAsrAttempt(plan) { stop ->
                     homeStopInput = stop
                     if (homeReleaseRequested.get()) {
                         stop()
                     }
                 }
-                speechFlow.collect { item ->
+                attempt = opened
+                opened.flow.collect { item ->
                     when (item) {
                         is Transcript.Interim -> {
                             latestInterim = item.text
@@ -1468,6 +1591,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 cancelListenIdleTimeout()
                 homeStopInput = null
                 val recognized = finalText.trim().ifBlank { latestInterim.trim() }
+                logAsrAttempt(attempt, recognized, errorText)
                 if (recognized.isNotBlank() && foreground) {
                     if (VoiceDismissMatcher.isDismiss(recognized)) {
                         try {
@@ -1498,7 +1622,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 } else {
                     homeBarTranscriptMutable.value = null
                     homeBarActiveMutable.value = false
-                    val hint = errorText ?: "未识别到清晰语音，请靠近麦克风重试"
+                    val hint = emptyAsrHint(attempt, errorText)
                     homeBarStatusMutable.value = hint
                     homeBarClearHintJob?.cancel()
                     homeBarClearHintJob = viewModelScope.launch {
@@ -1537,8 +1661,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     // --- Integrated Hold-to-Talk in AI Chat input box (interrupts playback anytime, zero echo bleed) ---
     internal fun startHoldToTalk() {
         if (!foreground || !hasMicrophonePermission()) return
-        if (!isCurrentSttUsable()) {
-            val hint = when (state.value.voicePrefs.sttProvider) {
+        val plan = currentHoldPlan()
+        if (!holdEngineReady(plan.engine)) {
+            val hint = plan.statusLine ?: when (state.value.voicePrefs.sttProvider) {
                 VoiceSttProvider.MODELBEST -> "请先在「我的 → 模型配置」保存面壁 ModelBest 语音 API Key。"
                 VoiceSttProvider.DOUBAO -> "请先在「我的 → 模型配置」配置豆包 STT，或切换为面壁/系统语音识别。"
                 VoiceSttProvider.ON_DEVICE -> "请先授权麦克风权限后重试系统语音识别。"
@@ -1556,11 +1681,12 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         holdReleaseRequested.set(false)
         holdActiveMutable.value = true
         holdTranscriptMutable.value = null
-        mutable.update { it.copy(assistantMode = V3AssistantMode.Idle, assistantHint = null) }
+        mutable.update { it.copy(assistantMode = V3AssistantMode.Idle, assistantHint = plan.statusLine) }
         holdJob = viewModelScope.launch {
             var latestInterim = ""
             var finalText = ""
             var errorMsg: String? = null
+            var attempt: AsrAttempt? = null
             try {
                 // Wait 180ms after stopping AudioTrack so playback audio is never captured by the mic
                 delay(180L)
@@ -1569,13 +1695,14 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     errorMsg = "按住时间太短，请按住说话"
                     return@launch
                 }
-                val speechFlow = recognizeSpeechFlow { stop ->
+                val opened = openAsrAttempt(plan) { stop ->
                     holdStopInput = stop
                     if (holdReleaseRequested.get()) {
                         stop()
                     }
                 }
-                speechFlow.collect { item ->
+                attempt = opened
+                opened.flow.collect { item ->
                     when (item) {
                         is Transcript.Interim -> {
                             latestInterim = item.text
@@ -1599,6 +1726,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 holdActiveMutable.value = false
                 holdStopInput = null
                 val recognized = finalText.trim().ifBlank { latestInterim.trim() }
+                logAsrAttempt(attempt, recognized, errorMsg)
                 holdTranscriptMutable.value = null
                 if (recognized.isNotBlank() && foreground) {
                     if (VoiceDismissMatcher.isDismiss(recognized)) {
@@ -1610,9 +1738,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                         sendText(recognized)
                     }
                 } else if (foreground) {
-                    val fallbackHint = errorMsg
-                        ?: "未识别到清晰语音，请靠近麦克风重试（当前：${state.value.voicePrefs.sttProvider.label}）"
-                    mutable.update { it.copy(assistantHint = fallbackHint) }
+                    mutable.update { it.copy(assistantHint = emptyAsrHint(attempt, errorMsg)) }
                 }
             }
         }
