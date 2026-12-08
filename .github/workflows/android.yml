@@ -122,15 +122,31 @@ jobs:
           nohup "$ANDROID_HOME/emulator/emulator" -avd aqara-ci -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -feature -Vulkan -memory 2048 -prop persist.sys.locale=zh-Hans-CN -prop persist.sys.language=zh -prop persist.sys.country=CN </dev/null >"$log" 2>&1 &
           emulator_pid=$!
           trap 'if [ "$?" -ne 0 ]; then adb devices -l; tail -n 100 "$log"; fi' EXIT
+          adb_state() {
+            adb -s emulator-5554 get-state 2>/dev/null || true
+          }
+          wait_until_device() {
+            local _
+            for _ in $(seq 1 30); do
+              if [ "$(adb_state)" = "device" ]; then
+                return 0
+              fi
+              sleep 1
+            done
+            echo 'Emulator adb stayed offline'
+            return 1
+          }
           wait_for_boot() {
-            local attempt
+            local attempt state boot
             for attempt in $(seq 1 90); do
               if ! kill -0 "$emulator_pid" 2>/dev/null; then
                 echo 'Android emulator process exited before boot'
                 exit 1
               fi
-              if [ "$(adb -s emulator-5554 get-state 2>/dev/null || true)" = 'device' ] &&
-                 [ "$(adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = '1' ]; then
+              state="$(adb_state)"
+              boot="$(adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null || true)"
+              boot="$(printf '%s' "$boot" | tr -d '\r')"
+              if [ "$state" = "device" ] && [ "$boot" = "1" ]; then
                 return 0
               fi
               sleep 3
@@ -161,14 +177,20 @@ jobs:
           sleep 2
           if ! locale_is_chinese; then
             echo 'Emulator booted outside Simplified Chinese; applying zh-Hans-CN and rebooting'
+            # adb root restarts adbd. The next shell command fails, and set -e
+            # aborts the job, while the device is still offline.
             adb -s emulator-5554 root || true
-            timeout 30 adb -s emulator-5554 wait-for-device
-            adb -s emulator-5554 shell settings put system system_locales zh-Hans-CN
-            adb -s emulator-5554 shell setprop persist.sys.locale zh-Hans-CN
-            adb -s emulator-5554 shell setprop persist.sys.language zh
-            adb -s emulator-5554 shell setprop persist.sys.country CN
+            wait_until_device
+            adb -s emulator-5554 shell settings put system system_locales zh-Hans-CN || true
+            if ! adb -s emulator-5554 shell setprop persist.sys.locale zh-Hans-CN; then
+              sleep 2
+              wait_until_device || true
+              adb -s emulator-5554 shell setprop persist.sys.locale zh-Hans-CN || true
+            fi
+            adb -s emulator-5554 shell setprop persist.sys.language zh || true
+            adb -s emulator-5554 shell setprop persist.sys.country CN || true
             adb -s emulator-5554 shell sync || true
-            boot_id_before="$(adb -s emulator-5554 shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')"
+            boot_id_before="$(adb -s emulator-5554 shell cat /proc/sys/kernel/random/boot_id 2>/dev/null | tr -d '\r' || true)"
             adb -s emulator-5554 reboot || true
             rebooted=0
             for _ in $(seq 1 40); do
