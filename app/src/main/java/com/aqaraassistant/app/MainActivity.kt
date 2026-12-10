@@ -1050,6 +1050,19 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 ownedSession = session
                 modelBestRealtimeSession = session
                 val replyBuffer = StringBuilder()
+                var pendingUserTranscript: String? = null
+                var committedUserTranscript: String? = null
+
+                // Only provider-supplied user text is saved; never invent a transcript
+                // when the native realtime model sends an audio-only/listen event.
+                fun commitUserTranscript() {
+                    val text = pendingUserTranscript?.takeIf { it.isNotBlank() } ?: return
+                    pendingUserTranscript = null
+                    if (committedUserTranscript == null) {
+                        committedUserTranscript = text
+                        appendChat(V3ChatRole.User, text)
+                    }
+                }
 
                 fun ensurePlayback(): com.aqaraassistant.voice.PlaybackOutput.Session {
                     val existing = activePlayback
@@ -1101,6 +1114,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                         is ModelBestRealtimeEvent.Listening -> {
                             val t = ev.transcript?.trim().orEmpty()
                             if (t.isNotEmpty()) {
+                                pendingUserTranscript = t
                                 voiceUserCaptionMutable.value = t
                                 realtimeVoiceStateMutable.value = VoiceState.Listening(turnId, t)
                                 if (VoiceDismissMatcher.isDismiss(t)) {
@@ -1111,6 +1125,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                             }
                         }
                         is ModelBestRealtimeEvent.SpokenDelta -> {
+                            commitUserTranscript()
                             if (!ev.text.isNullOrEmpty()) {
                                 replyBuffer.append(ev.text)
                                 voiceReplyCaptionMutable.value = replyBuffer.toString().takeLast(320)
@@ -1122,12 +1137,16 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                             }
                         }
                         is ModelBestRealtimeEvent.SpokenEnd -> {
+                            commitUserTranscript()
                             val spoken = ev.fullText?.takeIf { it.isNotBlank() } ?: replyBuffer.toString().trim()
                             replyBuffer.clear()
                             if (spoken.isNotBlank()) {
                                 voiceReplyCaptionMutable.value = spoken.take(450)
                                 appendChat(V3ChatRole.Assistant, spoken)
                             }
+                            pendingUserTranscript = null
+                            committedUserTranscript = null
+                            voiceUserCaptionMutable.value = null
                             activePlayback?.let { sink ->
                                 activePlayback = null
                                 drainingPlayback?.abort()
@@ -1161,6 +1180,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                             }
                         }
                         is ModelBestRealtimeEvent.ToolCallRequested -> {
+                            commitUserTranscript()
+                            val originalVoicePrompt = committedUserTranscript ?: "实时语音指令"
                             realtimeVoiceStateMutable.value = VoiceState.AwaitingDeviceResult(turnId)
                             launch {
                                 val argsObj = runCatching {
@@ -1174,7 +1195,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                                 val resultText = when (
                                     val outcome = executeChatToolWithVerification(
                                         proposal = proposal,
-                                        originalPrompt = voiceUserCaptionMutable.value ?: "实时语音指令",
+                                        originalPrompt = originalVoicePrompt,
                                         approvedConfirmationId = null,
                                     )
                                 ) {
