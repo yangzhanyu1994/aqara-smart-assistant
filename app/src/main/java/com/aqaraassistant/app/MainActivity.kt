@@ -527,6 +527,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         resolver = VoiceResolver { heard -> resolveVoiceTurn(heard) },
         executor = DeviceExecutor { DeviceOutcome.REJECTED },
         output = azPlayback,
+        onDiagnostic = { android.util.Log.i("AqaraPerformance", it) },
     )
     private val realtimeVoiceStateMutable = MutableStateFlow<VoiceState>(VoiceState.Idle)
     private val realtimeTurnSeq = AtomicLong(10_000L)
