@@ -45,15 +45,28 @@ class LocalMiniCpmGateway(
             throw LlmException(LlmFailure.INVALID_REQUEST)
         }
         val preferThinkingTemplate = !modelSpec.family.equals("MiniCPM-V", ignoreCase = true)
-        var parsed = runSinglePass(request, useThinkingTemplate = preferThinkingTemplate)
+        val turnConfig = LocalGenerationPolicy.forTurn(
+            generationConfig, modelSpec.id,
+            request.messages.filterIsInstance<LlmMessage.User>().lastOrNull()?.text.orEmpty(),
+            request.tools.isNotEmpty(),
+        )
+        val started = System.nanoTime()
+        var parsed = runSinglePass(request, useThinkingTemplate = preferThinkingTemplate, config = turnConfig)
         if (preferThinkingTemplate && parsed.generatedCount == 0 &&
             parsed.visibleText.isEmpty() && parsed.proposals.isEmpty()
         ) {
             // 部分量化模型在注入空 <think> 块时会直接吐出 EOG，自动退回无 <think> 模板重试一次
-            parsed = runSinglePass(request, useThinkingTemplate = false)
+            // Retrying the template must not restart the entire timeout budget.
+            val remaining = turnConfig.timeoutMs - (System.nanoTime() - started) / 1_000_000L
+            if (remaining <= 0L) throw LlmException(LlmFailure.TIMEOUT)
+            parsed = runSinglePass(request, useThinkingTemplate = false, config = turnConfig.copy(timeoutMs = remaining))
         }
 
-        if (parsed.proposals.isNotEmpty()) {
+        if (parsed.generatedCount >= turnConfig.maxTokens) {
+            // A capped generation can contain an incomplete sequence of tool actions.
+            // Never dispatch any proposals from such a sequence.
+            send(LlmEvent.Finished(LlmFinishReason.LENGTH))
+        } else if (parsed.proposals.isNotEmpty()) {
             for (proposal in parsed.proposals) {
                 send(LlmEvent.ToolProposed(proposal))
             }
@@ -72,6 +85,7 @@ class LocalMiniCpmGateway(
     private suspend fun ProducerScope<LlmEvent>.runSinglePass(
         request: LlmRequest,
         useThinkingTemplate: Boolean,
+        config: LocalGenerationConfig,
     ): PassOutcome {
         val toolSyntax = if (modelSpec.family.equals("MiniCPM-V", ignoreCase = true)) {
             LocalToolSyntax.QWEN_XML_TOOL_CALL
@@ -90,8 +104,8 @@ class LocalMiniCpmGateway(
         var emittedVisibleChars = 0
 
         val result = try {
-            withTimeoutOrNull(generationConfig.timeoutMs) {
-                engine.generate(prompt, generationConfig) { piece ->
+            withTimeoutOrNull(config.timeoutMs) {
+                engine.generate(prompt, config) { piece ->
                     if (firstTokenAt == null && piece.isNotEmpty()) {
                         firstTokenAt = (System.nanoTime() / 1_000_000L)
                     }
@@ -109,6 +123,7 @@ class LocalMiniCpmGateway(
 
         if (result == null) {
             engine.cancelGeneration()
+            onErrorRecorded(if (firstTokenAt == null) "端侧首字超时" else "端侧生成超时")
             throw LlmException(LlmFailure.TIMEOUT)
         }
 
