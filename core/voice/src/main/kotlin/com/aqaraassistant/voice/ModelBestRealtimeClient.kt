@@ -143,6 +143,14 @@ class ModelBestRealtimeClient internal constructor(
             headerParsed = false,
         )
 
+        // Only the documented O4.5 audio duplex mode uses listen boundaries.
+        private val o45Audio = !config.fcDuplex && !ModelBestModelCatalog.isO5ModelId(config.model) &&
+            config.mode.ifBlank { "audio" } == "audio" && config.generateAudio
+        private var o45DocumentedOutput = false
+        private var o45Speaking = false
+        private var o45ResponseId: String? = null
+        private var o45AudioBytes = 0L
+
         @Volatile private var webSocket: WebSocket? = null
         @Volatile private var unitTickerJob: Job? = null
         @Volatile private var queueFallbackJob: Job? = null
@@ -314,6 +322,25 @@ class ModelBestRealtimeClient internal constructor(
                         put("use_tts", config.generateAudio)
                     })
                 }
+            } else if (o45Audio) {
+                buildJsonObject {
+                    put("type", "session.init")
+                    put("payload", buildJsonObject {
+                        put("system_prompt", config.systemPrompt)
+                        put("config", buildJsonObject {
+                            put("length_penalty", 1.1)
+                        })
+                        config.ttsPromptAudioWav16kBase64?.let { wav ->
+                            val pcm = ModelBestVoiceReference.toFloat32Base64(wav)
+                            if (pcm != null) {
+                                put("voice", buildJsonObject {
+                                    put("ref_audio_base64", pcm)
+                                    put("tts_ref_audio_base64", pcm)
+                                })
+                            }
+                        }
+                    })
+                }
             } else {
                 buildJsonObject {
                     put("type", "session.init")
@@ -441,6 +468,10 @@ class ModelBestRealtimeClient internal constructor(
                     }
                 }
                 "response.output.delta" -> {
+                    if (o45Audio) {
+                        handleO45Output(json)
+                        return
+                    }
                     when (json["kind"]?.jsonPrimitive?.contentOrNull) {
                         "text" -> {
                             val text = json["text"]?.jsonPrimitive?.contentOrNull
@@ -469,8 +500,12 @@ class ModelBestRealtimeClient internal constructor(
                     publishEvent(ModelBestRealtimeEvent.Listening(t))
                 }
                 "response.done" -> {
-                    val full = json["full_text"]?.jsonPrimitive?.contentOrNull
-                    publishEvent(ModelBestRealtimeEvent.SpokenEnd(full, "turn_eos"))
+                    // Legacy/text endpoints may use done. Documented O4.5 audio
+                    // duplex instead ends a speaking interval on kind=listen.
+                    if (!o45Audio || !o45DocumentedOutput) {
+                        val full = json["full_text"]?.jsonPrimitive?.contentOrNull
+                        publishEvent(ModelBestRealtimeEvent.SpokenEnd(full, "turn_eos"))
+                    }
                 }
                 "response.warning" -> {
                     val msg = json["message"]?.jsonPrimitive?.contentOrNull ?: type
@@ -489,6 +524,7 @@ class ModelBestRealtimeClient internal constructor(
                 "session.closed" -> {
                     val reason = json["reason"]?.jsonPrimitive?.contentOrNull
                     if (!closed.getAndSet(true)) {
+                        finishO45Output("session_closed")
                         publishEvent(ModelBestRealtimeEvent.Closed(reason))
                         shutdownInternals()
                     }
@@ -496,6 +532,48 @@ class ModelBestRealtimeClient internal constructor(
                 // 思考过程、unit.started/committed 等其余未知事件按文档忽略或内部消费
                 else -> Unit
             }
+        }
+
+        private fun handleO45Output(json: JsonObject) {
+            val kind = json["kind"]?.jsonPrimitive?.contentOrNull
+            when (kind) {
+                "listen" -> {
+                    o45DocumentedOutput = true
+                    finishO45Output("listen")
+                    // Listen is a boundary even when the provider supplies no transcript.
+                    publishEvent(ModelBestRealtimeEvent.Listening(json["transcript"]?.jsonPrimitive?.contentOrNull))
+                }
+                "text", "audio" -> {
+                    o45DocumentedOutput = true
+                    o45Speaking = true
+                    // response_id associates chunks, not necessarily a new conversational turn.
+                    o45ResponseId = json["response_id"]?.jsonPrimitive?.contentOrNull ?: o45ResponseId
+                    if (kind == "text") {
+                        val text = json["text"]?.jsonPrimitive?.contentOrNull
+                        if (!text.isNullOrEmpty()) publishEvent(ModelBestRealtimeEvent.SpokenDelta(text, null))
+                    } else {
+                        val pcm = decodeAudioDelta(json["audio"]?.jsonPrimitive?.contentOrNull)
+                        if (pcm != null && pcm.isNotEmpty()) {
+                            o45AudioBytes += pcm.size.toLong()
+                            publishEvent(ModelBestRealtimeEvent.SpokenDelta(null, pcm))
+                        } else {
+                            publishEvent(ModelBestRealtimeEvent.Warning("面壁 O4.5 返回空白或无效音频分片"))
+                        }
+                    }
+                }
+            }
+        }
+
+        private fun finishO45Output(reason: String) {
+            if (!o45Audio || !o45Speaking) return
+            o45Speaking = false
+            // Do not log raw speech, transcript, response ID or credentials.
+            if (o45AudioBytes == 0L) {
+                publishEvent(ModelBestRealtimeEvent.Warning("面壁 O4.5 本轮未返回可播放音频"))
+            }
+            o45AudioBytes = 0L
+            o45ResponseId = null
+            publishEvent(ModelBestRealtimeEvent.SpokenEnd(null, reason))
         }
 
         private fun extractSpokenText(json: JsonObject): String? {
@@ -519,6 +597,11 @@ class ModelBestRealtimeClient internal constructor(
                 Base64.getDecoder().decode(b64)
             } catch (_: IllegalArgumentException) {
                 return null
+            }
+            if (o45Audio && o45DocumentedOutput) {
+                // Documented O4.5 audio is raw little-endian 24 kHz mono float32.
+                if (raw.size % 4 != 0) return null
+                return ModelBestAudioCodec.float32BytesToPcm16(raw)
             }
             return ModelBestAudioCodec.decodeWavOrPcmChunkTo24kPcm16(
                 chunk = raw,
