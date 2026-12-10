@@ -107,6 +107,17 @@ class AqaraDeviceController(
         UniversalReply.parseStatus(result.contentJson, endpointId)
     }
 
+    /** Bounded batch read; missing, foreign, or duplicate rows must never be attributed to another device. */
+    suspend fun readStatuses(endpointIds: List<String>): Map<String, AqaraDeviceStatus> = mutex.withLock {
+        val ids = endpointIds.filter { it.isNotBlank() }.distinct()
+        if (ids.isEmpty() || ids.size > 6) return@withLock emptyMap()
+        val args = JsonObject(mapOf("device_ids" to JsonArray(ids.map { JsonPrimitive(it) })))
+        val result = runtime.invoke(inquiryStatusTool, args.toString()) as? ToolResult.Success ?: return@withLock emptyMap()
+        ids.mapNotNull { id ->
+            UniversalReply.parseStatus(result.contentJson, id, requireExactId = true)?.let { id to it }
+        }.toMap()
+    }
+
     suspend fun setPower(endpointId: String, desired: AqaraPower): AqaraDeviceStatus? {
         val verified = setPowerVerified(endpointId, desired)
         return when (verified.outcome) {
@@ -399,14 +410,17 @@ private object UniversalReply {
         return if (raw.isNotEmpty()) mapOf("status" to raw) else emptyMap()
     }
 
-    fun parseStatus(source: String, endpointId: String): AqaraDeviceStatus? {
+    fun parseStatus(source: String, endpointId: String, requireExactId: Boolean = false): AqaraDeviceStatus? {
         val (cols, rows) = extractTable(extractPayloads(source)) ?: return null
         val idCol = cols["endpointid"] ?: return null
         val statusCol = cols["status"] ?: return null
-        val row = rows.firstOrNull { r ->
+        val matching = rows.filter { r ->
             (r.getOrNull(idCol) as? JsonPrimitive)?.content?.trim() == endpointId
-        } ?: rows.singleOrNull() ?: return null
+        }
+        val row = if (requireExactId) matching.singleOrNull() ?: return null
+            else matching.firstOrNull() ?: rows.singleOrNull() ?: return null
         val attrs = parseAttributes(row.getOrNull(statusCol))
+        if (requireExactId && attrs.isEmpty()) return null
         val online = attrs["online_offline"]?.lowercase() != "offline"
         val power = when (attrs["on_off"]?.lowercase() ?: attrs["switch"]?.lowercase()) {
             "on", "1", "true" -> AqaraPower.ON
