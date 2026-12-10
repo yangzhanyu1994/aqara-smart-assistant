@@ -346,7 +346,7 @@ fun V3SettingsScreen(
     val realtimeCallSelected = uiState.voicePrefs.callProvider != VoiceCallProvider.PIPELINE
     val sttReady = when (uiState.voicePrefs.sttProvider) {
         VoiceSttProvider.DOUBAO -> uiState.voiceStt in UsableStatuses
-        VoiceSttProvider.MODELBEST -> uiState.voiceModelBest in UsableStatuses
+        VoiceSttProvider.MODELBEST -> false
         VoiceSttProvider.ON_DEVICE -> true
     }
     val ttsReady = if (realtimeCallSelected || uiState.voicePrefs.ttsProvider == VoiceTtsProvider.MODELBEST) {
@@ -679,15 +679,15 @@ fun V3SettingsScreen(
                             ) {
                                 SettingRow(
                                     "识别引擎（按下说话 / 语音栏）",
-                                    "${uiState.voicePrefs.sttProvider.label} · 点击切换（豆包 / 面壁 / 手机系统）",
+                                    if (uiState.voicePrefs.sttProvider == VoiceSttProvider.MODELBEST) "旧面壁识别配置 · 点击改选豆包（云端）或手机系统" else "${uiState.voicePrefs.sttProvider.label} · 点击切换（豆包云端 / 手机系统）",
                                     ready = sttReady,
                                 ) { onCycleVoiceSttProvider() }
                                 if (uiState.voicePrefs.sttProvider == VoiceSttProvider.MODELBEST) {
                                     SettingRow(
-                                        "面壁语音转文字说明",
-                                        "复用面壁 Key（${uiState.voiceModelBest.label}）· 点击配置 Key",
-                                        ready = uiState.voiceModelBest in UsableStatuses,
-                                    ) { editor = Provider.ModelBestVoice }
+                                        "面壁实时通话与识别说明",
+                                        "实时通话不保证原文转写；点击选择独立识别引擎，面壁推理和播报不受影响",
+                                        ready = false,
+                                    ) { onCycleVoiceSttProvider() }
                                 }
                                 SettingRow(
                                     "豆包实时识别凭据",
