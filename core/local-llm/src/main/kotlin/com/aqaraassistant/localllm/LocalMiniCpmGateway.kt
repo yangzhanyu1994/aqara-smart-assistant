@@ -85,7 +85,7 @@ class LocalMiniCpmGateway(
             toolSyntax = toolSyntax,
         )
         val filter = MiniCpmStreamFilter()
-        val startedAt = System.currentTimeMillis()
+        val startedAt = (System.nanoTime() / 1_000_000L)
         var firstTokenAt: Long? = null
         var emittedVisibleChars = 0
 
@@ -93,7 +93,7 @@ class LocalMiniCpmGateway(
             withTimeoutOrNull(generationConfig.timeoutMs) {
                 engine.generate(prompt, generationConfig) { piece ->
                     if (firstTokenAt == null && piece.isNotEmpty()) {
-                        firstTokenAt = System.currentTimeMillis()
+                        firstTokenAt = (System.nanoTime() / 1_000_000L)
                     }
                     val visibleDelta = filter.feed(piece)
                     if (!visibleDelta.isNullOrEmpty()) {
@@ -128,8 +128,8 @@ class LocalMiniCpmGateway(
         }
 
         val generatedCount = result.getOrDefault(0)
-        val totalMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
-        val ttftMs = ((firstTokenAt ?: System.currentTimeMillis()) - startedAt).coerceAtLeast(0L)
+        val totalMs = ((System.nanoTime() / 1_000_000L) - startedAt).coerceAtLeast(1L)
+        val ttftMs = ((firstTokenAt ?: (System.nanoTime() / 1_000_000L)) - startedAt).coerceAtLeast(0L)
         val decodeMs = (totalMs - ttftMs).coerceAtLeast(1L)
         val tps = generatedCount * 1000f / totalMs.toFloat()
         val decodeTps = if (generatedCount > 1) {
