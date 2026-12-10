@@ -126,6 +126,21 @@ class HoldToTalkAsrPolicyTest {
         assertFalse(HoldToTalkAsrPolicy.recognizerRmsIndicatesSpeech(0.2f))
     }
 
+    @Test
+    fun arbitraryProviderErrorsCannotLeakPrivateText() {
+        val log = HoldToTalkAsrPolicy.logLine(
+            plan = HoldToTalkPlan(HoldToTalkEngine.SYSTEM, null, null, "system_recognizer"),
+            capture = HoldToTalkCapture(holdDurationMs = 900),
+            outcome = "error",
+            transcriptChars = 0,
+            detail = "客厅设备编号1234 用户口令abcdef http://private.local",
+        )
+        assertTrue(log.contains("detail=redacted"))
+        assertFalse(log.contains("客厅"))
+        assertFalse(log.contains("abcdef"))
+        assertFalse(log.contains("private.local"))
+    }
+
     private fun miniCpmV() = LoadedTextModel(
         displayName = "MiniCPM-V-4.7-1B (Q4_K_M)",
         family = "MiniCPM-V",
