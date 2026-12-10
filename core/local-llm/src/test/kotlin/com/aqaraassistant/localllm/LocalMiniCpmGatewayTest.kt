@@ -209,6 +209,33 @@ class LocalMiniCpmGatewayTest {
         assertEquals("llama_decode failed during prompt prefill", recordedReason)
     }
 
+    @Test
+    fun modelSpecificTuningPreservesComplexTaskBudget() {
+        val base = LocalGenerationConfig()
+        val main = LocalGenerationPolicy.forTurn(base, MiniCpmModelCatalog.MINICPM5_2B_ID, "你好", false)
+        val light = LocalGenerationPolicy.forTurn(base, MiniCpmModelCatalog.MINICPM_V_47_1B_ID, "你好", false)
+        assertEquals(128, main.maxTokens)
+        assertEquals(96, light.maxTokens)
+        val complex = LocalGenerationPolicy.forTurn(base, MiniCpmModelCatalog.MINICPM5_2B_ID, "关闭客厅灯", true)
+        assertEquals(base.maxTokens, complex.maxTokens)
+        assertEquals(0.20f, complex.temperature)
+        assertEquals(base, LocalGenerationPolicy.forTurn(base, "imported-model", "你好", false))
+        assertEquals(base, LocalGenerationPolicy.forTurn(base, MiniCpmModelCatalog.MINICPM_V_47_1B_ID, "详细解释设备原理", false))
+    }
+
+    @Test
+    fun cappedOutputCannotDispatchToolProposals() = runBlocking {
+        val engine = FakeLocalEngine(
+            loaded = true,
+            pieces = listOf("<function name=\"control_light\"><param name=\"action\">on</param></function>"),
+        )
+        val tool = LlmToolDefinition("control_light", "灯控", JsonObject(emptyMap()))
+        val gw = LocalMiniCpmGateway(sampleSpec, engine, LocalGenerationConfig(maxTokens = 1))
+        val events = gw.stream(LlmRequest(sampleSpec.id, listOf(LlmMessage.User("开灯")), listOf(tool))).toList()
+        assertTrue(events.none { it is LlmEvent.ToolProposed })
+        assertEquals(LlmFinishReason.LENGTH, events.filterIsInstance<LlmEvent.Finished>().single().reason)
+    }
+
     private class FakeLocalEngine(
         private var loaded: Boolean,
         private val pieces: List<String> = listOf("ok"),
