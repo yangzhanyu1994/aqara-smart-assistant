@@ -234,6 +234,31 @@ class VoiceHostTest {
     }
 
     @Test
+    fun diagnosticRecordsOneTerminalTurnWithoutPrivateText() = runTest {
+        val lines = mutableListOf<String>()
+        val host = VoiceHost(
+            this,
+            StreamingStt { flowOf(Transcript.Final("private-transcript")) },
+            VoiceResolver { VoiceResolution.Reply("private-reply") },
+            DeviceExecutor { error("must not execute") },
+            StreamingTts { flowOf(frame) },
+            Output(),
+            onDiagnostic = { lines.add(it) },
+        )
+        host.start(emptyFlow())
+        runCurrent()
+        assertIs<VoiceState.Completed>(host.state.value)
+        val line = lines.single()
+        assertTrue(line.startsWith("voice status=completed"))
+        assertTrue(Regex("asrMs=[0-9]+").containsMatchIn(line))
+        assertTrue(Regex("resolveMs=[0-9]+").containsMatchIn(line))
+        assertTrue(Regex("firstAudioMs=[0-9]+").containsMatchIn(line))
+        assertTrue(Regex("drainMs=[0-9]+").containsMatchIn(line))
+        assertTrue(line.contains("deviceMs=-1"))
+        assertTrue(!line.contains("private-"))
+    }
+
+    @Test
     fun interruptListeningCancelsRecognition() = runTest {
         var closed = false
         val host = VoiceHost(
