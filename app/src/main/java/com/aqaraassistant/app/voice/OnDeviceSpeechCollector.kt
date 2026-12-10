@@ -5,6 +5,7 @@ import com.aqaraassistant.voice.HoldToTalkAsrPolicy
 import com.aqaraassistant.voice.Transcript
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
@@ -31,7 +32,7 @@ class OnDeviceSpeechCollector(private val context: Context) {
             OnDeviceSpeechInput(context)
         }
         latestInput = input
-        var lastPartial: String? = null
+        try {
         val sessionId = withContext(Dispatchers.Main.immediate) {
             input.start(locale)
         }
@@ -52,13 +53,12 @@ class OnDeviceSpeechCollector(private val context: Context) {
                     is OnDeviceSpeechInput.State.Listening -> {
                         val partial = state.partial?.takeIf { it.isNotBlank() }
                         if (partial != null) {
-                            lastPartial = partial
                             trySend(Transcript.Interim(partial))
                         }
                     }
                     is OnDeviceSpeechInput.State.Result -> {
                         if (state.sessionId == sessionId) {
-                            trySend(Transcript.Final(state.transcript))
+                            send(Transcript.Final(state.transcript))
                             close()
                         }
                     }
@@ -69,11 +69,7 @@ class OnDeviceSpeechCollector(private val context: Context) {
                                 OnDeviceSpeechInput.Failure.NoMatch,
                                 OnDeviceSpeechInput.Failure.TimedOut,
                                 -> {
-                                    val fallback = lastPartial?.trim().orEmpty()
-                                    if (fallback.isNotBlank()) {
-                                        trySend(Transcript.Final(fallback))
-                                        close()
-                                    } else if (state.reason == OnDeviceSpeechInput.Failure.TimedOut) {
+                                    if (state.reason == OnDeviceSpeechInput.Failure.TimedOut) {
                                         close(IllegalStateException(HoldToTalkAsrPolicy.recognizerTimeoutMessage(input.peakRmsDb)))
                                     } else {
                                         close()
@@ -103,7 +99,9 @@ class OnDeviceSpeechCollector(private val context: Context) {
         awaitClose {
             stateWatcher.cancel()
             stopWatcher.cancel()
-            launch(Dispatchers.Main.immediate) {
+        }
+        } finally {
+            withContext(NonCancellable + Dispatchers.Main.immediate) {
                 runCatching { input.close() }
             }
         }
