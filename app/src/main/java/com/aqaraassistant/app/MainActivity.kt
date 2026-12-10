@@ -2219,10 +2219,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     ): String {
         val args = proposal.arguments
         return when (proposal.name) {
-            "list_home_devices" -> {
-                appendChat(V3ChatRole.Tool, "🏠 已查询家中全部设备实时状态")
-                buildCompactLocalHomeContextPrompt()
-            }
+            "list_home_devices" -> readWholeHomeStatusNow()
             "get_current_location" -> formatCurrentLocationForLlm(force = true)
             LlmCurrentTime.TOOL_NAME -> LlmCurrentTime.executeTool()
             CalendarLlmTools.LIST_CALENDARS_TOOL -> withContext(Dispatchers.IO) {
@@ -2508,11 +2505,75 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         return text
     }
 
+    /**
+     * Read-only fast path. Use a single controller, and report only status reads made
+     * during this request (not the UI's cached/optimistic power state).
+     */
+    private suspend fun readWholeHomeStatusNow(): String {
+        val snapshot = deviceBindings.toMap()
+        val hidden = prefs.hiddenIds()
+        val visible = snapshot.values.filter { it.stableId !in hidden }
+        if (visible.isEmpty()) return "当前没有已同步的可见设备，请先连接家庭并同步设备。"
+        val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
+        if (stored !is ProviderSecretStore.ReadResult.Available) return "【结果未知】未配置 Aqara 凭据，无法查询实时设备状态。"
+        val names = prefs.customNames()
+        val credentials = McpCredentialProvider { id -> if (id == AqaraMcp.serverId) stored.value else null }
+        val controller = AqaraDeviceController(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
+        val fresh = mutableMapOf<String, String>()
+        val completed = try {
+            kotlinx.coroutines.withTimeoutOrNull(12_000L) {
+                val endpoints = controller.discoverAll()
+                if (endpoints != null) {
+                    for (binding in visible) {
+                        coroutineContext.ensureActive()
+                        val exact = endpoints.filter { it.matchesCatalogId(binding.catalogId) }
+                        val ep = if (exact.isNotEmpty()) exact.singleOrNull() else endpoints.filter {
+                            it.deviceName == binding.deviceName && it.endpointName == binding.endpointName &&
+                                (binding.roomName.isEmpty() || it.roomName == binding.roomName)
+                        }.singleOrNull()
+                        if (ep == null) continue
+                        val status = try {
+                            kotlinx.coroutines.withTimeoutOrNull(2_500L) { controller.readStatus(ep.id) }
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (_: Exception) {
+                            null
+                        }
+                        status?.summary?.takeIf { it.isNotBlank() }?.let { fresh[binding.key] = it }
+                    }
+                }
+                true
+            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+            false
+        } finally {
+            withContext(NonCancellable) { controller.close() }
+        }
+        if (deviceBindings != snapshot) return "【结果未知】查询期间家庭设备列表发生变化，请重新查询。"
+        return com.aqaraassistant.agent.HomeStatusIntent.summarize(
+            visible.map { binding ->
+                com.aqaraassistant.agent.HomeStatusIntent.Reading(
+                    binding.roomName,
+                    names[binding.stableId] ?: defaultCardName(binding.endpointName, binding.deviceName),
+                    fresh[binding.key],
+                )
+            },
+            timedOut = completed == null,
+        )
+    }
+
     private suspend fun executeLlmWithHomeTools(
         prompt: String,
         forVoice: Boolean,
         approvedConfirmationId: String? = null,
     ): String {
+        if (com.aqaraassistant.agent.HomeStatusIntent.matches(prompt)) {
+            val report = readWholeHomeStatusNow()
+            if (!forVoice) appendChat(V3ChatRole.Assistant, report)
+            return report
+        }
         executeBulkLightIfMatched(prompt, forVoice)?.let { return it }
         canAutoReloadSavedLocalModel()?.let { savedId ->
             mutable.update { it.copy(assistantHint = "正在自动恢复端侧模型…") }
