@@ -978,6 +978,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
         modelBestRealtimeJob = viewModelScope.launch {
             var micCollectJob: Job? = null
+            var ownedSession: ModelBestRealtimeSession? = null
+            var activePlayback: com.aqaraassistant.voice.PlaybackOutput.Session? = null
+            var drainingPlayback: com.aqaraassistant.voice.PlaybackOutput.Session? = null
             try {
                 var effectiveModelId = modelId
                 var effectiveIsO5 = isO5
@@ -1033,13 +1036,17 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     ttsPromptAudioWav16kBase64 = refWavB64,
                 )
                 val session = client.connect(config)
+                ownedSession = session
                 modelBestRealtimeSession = session
-                var activePlayback: com.aqaraassistant.voice.PlaybackOutput.Session? = null
                 val replyBuffer = StringBuilder()
 
                 fun ensurePlayback(): com.aqaraassistant.voice.PlaybackOutput.Session {
                     val existing = activePlayback
-                    if (existing != null) return existing
+                    if (existing != null && modelBestPlaybackSession === existing) return existing
+                    // A new response supersedes interrupted or still-draining audio.
+                    existing?.abort()
+                    drainingPlayback?.abort()
+                    drainingPlayback = null
                     return azPlayback.open().also {
                         activePlayback = it
                         modelBestPlaybackSession = it
@@ -1054,13 +1061,27 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                         ModelBestRealtimeEvent.Ready -> {
                             voiceReplyCaptionMutable.value = "已接通面壁实时语音，直接说话即可"
                             realtimeVoiceStateMutable.value = VoiceState.Listening(turnId)
-                            if (micCollectJob == null) {
-                                val turn = azMicrophone.newTurn()
+                            if (micCollectJob?.isActive != true) {
+                                val turn = azMicrophone.newTurn(continuous = true)
                                 micStopInput = { turn.finishInput() }
                                 micCollectJob = launch(Dispatchers.IO) {
-                                    runCatching {
+                                    try {
                                         turn.frames.collect { frame ->
                                             session.sendAudioPcm16k(frame.bytes)
+                                        }
+                                        // A real-time session must not silently lose its microphone.
+                                        error("Continuous microphone ended")
+                                    } catch (c: CancellationException) {
+                                        throw c
+                                    } catch (_: Exception) {
+                                        withContext(Dispatchers.Main) {
+                                            if (modelBestRealtimeSession === session) {
+                                                val msg = "实时麦克风采集中断，请重连语音通话。"
+                                                voiceReplyCaptionMutable.value = msg
+                                                mutable.update { it.copy(assistantHint = msg) }
+                                                realtimeVoiceStateMutable.value = VoiceState.Failed(turnId, VoiceState.Phase.RECOGNITION, null)
+                                                session.close()
+                                            }
                                         }
                                     }
                                 }
@@ -1098,13 +1119,34 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                             }
                             activePlayback?.let { sink ->
                                 activePlayback = null
-                                modelBestPlaybackSession = null
+                                drainingPlayback?.abort()
+                                drainingPlayback = sink
                                 launch {
-                                    runCatching { sink.drain() }
-                                    realtimeVoiceStateMutable.value = VoiceState.Listening(turnId)
+                                    try {
+                                        sink.drain()
+                                    } catch (c: CancellationException) {
+                                        // Explicit interruption aborts the sink; don't resume stale state.
+                                        coroutineContext.ensureActive()
+                                    } catch (_: Exception) {
+                                        if (modelBestRealtimeSession === session && drainingPlayback === sink) {
+                                            voiceReplyCaptionMutable.value = "语音播放中断，请继续说话或重连。"
+                                        }
+                                    } finally {
+                                        if (drainingPlayback === sink) {
+                                            drainingPlayback = null
+                                            if (modelBestPlaybackSession === sink) modelBestPlaybackSession = null
+                                            if (modelBestRealtimeSession === session && activePlayback == null &&
+                                                realtimeVoiceStateMutable.value !is VoiceState.Failed
+                                            ) {
+                                                realtimeVoiceStateMutable.value = VoiceState.Listening(turnId)
+                                            }
+                                        }
+                                    }
                                 }
                             } ?: run {
-                                realtimeVoiceStateMutable.value = VoiceState.Listening(turnId)
+                                if (drainingPlayback == null && realtimeVoiceStateMutable.value !is VoiceState.Failed) {
+                                    realtimeVoiceStateMutable.value = VoiceState.Listening(turnId)
+                                }
                             }
                         }
                         is ModelBestRealtimeEvent.ToolCallRequested -> {
@@ -1146,7 +1188,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                             realtimeVoiceStateMutable.value = VoiceState.Failed(turnId, VoiceState.Phase.RESOLUTION, null)
                         }
                         is ModelBestRealtimeEvent.Closed -> {
-                            if (voiceCallActiveMutable.value) {
+                            if (voiceCallActiveMutable.value && realtimeVoiceStateMutable.value !is VoiceState.Failed) {
                                 realtimeVoiceStateMutable.value = VoiceState.Idle
                             }
                         }
@@ -1161,10 +1203,16 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 realtimeVoiceStateMutable.value = VoiceState.Failed(turnId, VoiceState.Phase.RECOGNITION, null)
             } finally {
                 micCollectJob?.cancel()
-                modelBestPlaybackSession?.abort()
-                modelBestPlaybackSession = null
-                modelBestRealtimeSession?.close()
-                modelBestRealtimeSession = null
+                val ownActive = activePlayback
+                val ownDraining = drainingPlayback
+                ownActive?.abort()
+                ownDraining?.abort()
+                if (modelBestPlaybackSession === ownActive || modelBestPlaybackSession === ownDraining) {
+                    modelBestPlaybackSession = null
+                }
+                val own = ownedSession
+                own?.close()
+                if (modelBestRealtimeSession === own) modelBestRealtimeSession = null
             }
         }
     }
@@ -1884,6 +1932,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         if (mode != ModelRunMode.ON_DEVICE && mode != ModelRunMode.HYBRID) return null
         if (localModelsState.value.activeLoadedModelId != null) return null
         val savedId = prefs.activeLocalModelId()?.takeIf { it.isNotBlank() } ?: return null
+        if (savedId == com.aqaraassistant.localllm.MiniCpmModelCatalog.MINICPM5_1B_ID) {
+            prefs.setActiveLocalModelId(null)
+            return null
+        }
         val downloaded = localModelsState.value.entries.any {
             it.spec.id == savedId && (it.state == LocalModelInstallState.DOWNLOADED || it.state == LocalModelInstallState.LOADED)
         }
