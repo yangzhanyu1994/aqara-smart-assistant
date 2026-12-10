@@ -284,4 +284,66 @@ class ModelBestRealtimeClientTest {
             runCatching { server.shutdown() }
         }
     }
+
+    @Test
+    fun o5AndO45KeepOneSessionAcrossThirtyMockTurns(): Unit = runBlocking {
+        for (fc in listOf(true, false)) {
+            val server = MockWebServer()
+            server.start()
+            var session: ModelBestRealtimeSession? = null
+            var pump: kotlinx.coroutines.Job? = null
+            try {
+                val receivedUnits = java.util.concurrent.atomic.AtomicInteger()
+                server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        webSocket.send("""{"type":"session.queue_done"}""")
+                    }
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        val obj = Json.parseToJsonElement(text).jsonObject
+                        when (obj["type"]?.jsonPrimitive?.content) {
+                            "session.init" -> webSocket.send("""{"type":"session.created"}""")
+                            "input.append" -> {
+                                val turn = receivedUnits.incrementAndGet()
+                                webSocket.send("""{"type":"response.listen","transcript":"问题$turn"}""")
+                                if (fc) {
+                                    webSocket.send("""{"type":"response.spoken.end","full_text":"回答$turn","reason":"turn_eos"}""")
+                                } else {
+                                    webSocket.send("""{"type":"response.done","full_text":"回答$turn"}""")
+                                }
+                            }
+                            "session.close" -> webSocket.close(1000, "bye")
+                        }
+                    }
+                }))
+                val opened = ModelBestRealtimeClient(OkHttpClient(), { "mock-key" }).connect(
+                    ModelBestRealtimeConfig(
+                        model = if (fc) "minicpm-o5-realtime" else "MiniCPM-o-4.5-Realtime",
+                        fcDuplex = fc,
+                        endpointBaseUrl = server.url("/v1/realtime").toString().replaceFirst("http://", "ws://"),
+                        unitIntervalMs = 60_000L,
+                    ),
+                )
+                session = opened
+                val events = Channel<ModelBestRealtimeEvent>(Channel.UNLIMITED)
+                pump = launch { opened.events.collect { events.send(it) } }
+                withTimeout(15_000L) {
+                    assertEquals(ModelBestRealtimeEvent.Ready, events.receive())
+                    repeat(30) { i ->
+                        opened.sendAudioPcm16k(ByteArray(32_000) { 1 })
+                        val listening = events.receive() as ModelBestRealtimeEvent.Listening
+                        assertEquals("问题${i + 1}", listening.transcript)
+                        val end = events.receive() as ModelBestRealtimeEvent.SpokenEnd
+                        assertEquals("回答${i + 1}", end.fullText)
+                    }
+                }
+                assertEquals(30, receivedUnits.get())
+                opened.close()
+            } finally {
+                session?.close()
+                pump?.cancel()
+                server.shutdown()
+            }
+        }
+    }
+
 }

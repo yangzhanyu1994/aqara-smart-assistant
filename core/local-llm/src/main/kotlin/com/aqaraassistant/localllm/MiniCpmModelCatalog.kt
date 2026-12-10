@@ -23,6 +23,7 @@ data class LocalModelSpec(
 
 object MiniCpmModelCatalog {
     const val MINICPM5_2B_ID = "minicpm5-2b-q4km"
+    // Retired preset ID retained only for settings migration; never offered for download.
     const val MINICPM5_1B_ID = "minicpm5-1b-q4km"
     const val MINICPM_V_47_1B_ID = "minicpm-v-4.7-1b-q4km"
 
@@ -43,23 +44,6 @@ object MiniCpmModelCatalog {
             mirrorUrl = "https://hf-mirror.com/openbmb/MiniCPM5-2B-GGUF/resolve/main/MiniCPM5-2B-Q4_K_M.gguf",
             recommended = true,
             description = "参赛主推文本 Agent 模型，2B 级别中文工具调用与多步推理能力强。",
-        ),
-        LocalModelSpec(
-            id = MINICPM5_1B_ID,
-            displayName = "MiniCPM5-1B (Q4_K_M)",
-            family = "MiniCPM5",
-            quantization = "Q4_K_M",
-            fileName = "MiniCPM5-1B-Q4_K_M.gguf",
-            sizeBytes = 688_065_920L,
-            minRamMb = 2560,
-            minStorageMb = 1024,
-            license = "Apache-2.0",
-            supportsTools = true,
-            supportsVision = false,
-            downloadUrl = "https://huggingface.co/openbmb/MiniCPM5-1B-GGUF/resolve/main/MiniCPM5-1B-Q4_K_M.gguf",
-            mirrorUrl = "https://hf-mirror.com/openbmb/MiniCPM5-1B-GGUF/resolve/main/MiniCPM5-1B-Q4_K_M.gguf",
-            recommended = false,
-            description = "极速轻量档（约 656MB），内存占用极低，适合快速响应与低功耗场景。",
         ),
         LocalModelSpec(
             id = MINICPM_V_47_1B_ID,

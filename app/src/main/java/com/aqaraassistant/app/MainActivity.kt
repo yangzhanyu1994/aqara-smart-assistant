@@ -495,11 +495,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 val stopSignal = standardVoiceOnDeviceStop ?: MutableStateFlow(false)
                 onDeviceSpeechCollector.recognize(stopSignal)
             }
-            VoiceSttProvider.MODELBEST -> {
-                ModelBestRealtimeStt(
-                    keys = { localSpeechKey(VOICE_MODELBEST) },
-                    modelResolver = { resolveVerifiedModelBestSttModelId() },
-                ).recognize(micFrames)
+            VoiceSttProvider.MODELBEST -> kotlinx.coroutines.flow.flow<Transcript> {
+                error("面壁实时通话不提供可靠原文转写，请手动选择豆包或手机系统识别。")
             }
             VoiceSttProvider.DOUBAO -> realtimeAsr.recognize(micFrames)
         }
@@ -609,8 +606,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     private fun holdSttStatus(snapshot: V3LocalHomeState): V3CredentialStatus = when (snapshot.voicePrefs.sttProvider) {
         VoiceSttProvider.DOUBAO -> snapshot.voiceStt
-        VoiceSttProvider.MODELBEST -> snapshot.voiceModelBest
-        VoiceSttProvider.ON_DEVICE -> V3CredentialStatus.Verified
+        VoiceSttProvider.MODELBEST -> V3CredentialStatus.NotConfigured
+        VoiceSttProvider.ON_DEVICE -> if (systemSpeechRecognizerAvailable()) V3CredentialStatus.Verified
+            else V3CredentialStatus.NotConfigured
     }
 
     private fun effectiveSttStatus(snapshot: V3LocalHomeState): V3CredentialStatus = when {
@@ -710,11 +708,12 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         false
     }
 
-    private fun holdEngineReady(engine: HoldToTalkEngine): Boolean = when (engine) {
-        HoldToTalkEngine.SYSTEM -> systemSpeechRecognizerAvailable()
-        HoldToTalkEngine.DOUBAO -> state.value.voiceStt in usableVoiceCredentials
-        HoldToTalkEngine.MODELBEST_OMNI -> state.value.voiceModelBest in usableVoiceCredentials
-    }
+    private fun holdEngineReady(engine: HoldToTalkEngine): Boolean =
+        HoldToTalkAsrPolicy.canStart(
+            HoldToTalkPlan(engine, null, null, "selected"),
+            systemAvailable = systemSpeechRecognizerAvailable(),
+            doubaoReady = state.value.voiceStt in usableVoiceCredentials,
+        )
 
     private fun openAsrAttempt(
         plan: HoldToTalkPlan = currentHoldPlan(),
@@ -733,14 +732,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 onStopRegistered { stopFlag.value = true }
                 onDeviceSpeechCollector.recognize(stopFlag)
             }
-            HoldToTalkEngine.MODELBEST_OMNI -> {
-                val turn = azMicrophone.newTurn()
-                onStopRegistered { turn.finishInput() }
-                ModelBestRealtimeStt(
-                    keys = { localSpeechKey(VOICE_MODELBEST) },
-                    modelResolver = { resolveVerifiedModelBestSttModelId() },
-                ).recognize(meteredFrames(turn.frames, meter))
-            }
+            HoldToTalkEngine.MODELBEST_OMNI -> error("请先明确选择独立语音识别引擎。")
             HoldToTalkEngine.DOUBAO -> {
                 val turn = azMicrophone.newTurn()
                 onStopRegistered { turn.finishInput() }
@@ -882,8 +874,11 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     return@launch
                 }
 
-                val sttKeyOk = prefsSnapshot.sttProvider == VoiceSttProvider.ON_DEVICE ||
-                    !localSpeechKey(VOICE_STT).isNullOrBlank()
+                val sttKeyOk = when (prefsSnapshot.sttProvider) {
+                    VoiceSttProvider.ON_DEVICE -> systemSpeechRecognizerAvailable()
+                    VoiceSttProvider.DOUBAO -> !localSpeechKey(VOICE_STT).isNullOrBlank()
+                    VoiceSttProvider.MODELBEST -> false
+                }
                 val ttsKeyOk = if (prefsSnapshot.ttsProvider == VoiceTtsProvider.MODELBEST) {
                     !localSpeechKey(VOICE_MODELBEST).isNullOrBlank()
                 } else {
@@ -924,29 +919,41 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private suspend fun buildOrLoadModelBestRefWavBase64(modelId: String, apiKey: String): String? =
+    private suspend fun buildOrLoadModelBestRefWavBase64(modelId: String, style: String, apiKey: String): String? =
         withContext(Dispatchers.IO) {
-            val cacheFile = File(getApplication<Application>().filesDir, "modelbest_ref_16k.wav")
-            if (cacheFile.exists() && cacheFile.length() > 1024L) {
-                return@withContext Base64.getEncoder().encodeToString(cacheFile.readBytes())
-            }
-            return@withContext runCatching {
-                val tts = ModelBestStreamingTts(keys = { apiKey }, model = modelId)
-                val pcmOut = ByteArrayOutputStream()
-                tts.synthesize("你好，我是智能家居语音助手。").collect { frame ->
-                    if (pcmOut.size() < 24_000 * 2 * 4) {
-                        pcmOut.write(frame.bytes)
+            val reference = com.aqaraassistant.voice.ModelBestVoiceReference
+            val cacheFile = File(getApplication<Application>().filesDir, reference.cacheName(modelId, style))
+            val atomic = android.util.AtomicFile(cacheFile)
+            try {
+                if (cacheFile.exists() && cacheFile.length() in 1L..128_044L) {
+                    val cached = atomic.readFully()
+                    if (reference.isUsable(cached)) {
+                        return@withContext Base64.getEncoder().encodeToString(cached)
                     }
                 }
-                val raw24k = pcmOut.toByteArray()
-                if (raw24k.isEmpty()) return@runCatching null
-                val wav16k = ModelBestAudioCodec.encodePcm16ToWav16k(
-                    pcm16Le = raw24k,
-                    sourceSampleRate = ModelBestAudioCodec.OUTPUT_SAMPLE_RATE_HZ,
-                )
-                cacheFile.writeBytes(wav16k)
+                val tts = ModelBestStreamingTts(keys = { apiKey }, model = modelId, stylePrefix = style)
+                val pcmOut = ByteArrayOutputStream()
+                tts.synthesize("你好，我是智能家居语音助手。").collect { frame ->
+                    val remaining = reference.MAX_PCM24K_BYTES - pcmOut.size()
+                    val count = minOf(remaining, frame.bytes.size).let { it - it % 2 }
+                    if (count > 0) pcmOut.write(frame.bytes, 0, count)
+                }
+                val wav16k = reference.fromPcm24k(pcmOut.toByteArray()) ?: return@withContext null
+                coroutineContext.ensureActive()
+                val output = atomic.startWrite()
+                try {
+                    output.write(wav16k)
+                    atomic.finishWrite(output)
+                } catch (e: Exception) {
+                    atomic.failWrite(output)
+                    throw e
+                }
                 Base64.getEncoder().encodeToString(wav16k)
-            }.getOrNull()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                null
+            }
         }
 
     private fun buildModelBestFunctionTools(): List<JsonObject> {
@@ -978,6 +985,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
         modelBestRealtimeJob = viewModelScope.launch {
             var micCollectJob: Job? = null
+            var ownedSession: ModelBestRealtimeSession? = null
+            var activePlayback: com.aqaraassistant.voice.PlaybackOutput.Session? = null
+            var drainingPlayback: com.aqaraassistant.voice.PlaybackOutput.Session? = null
             try {
                 var effectiveModelId = modelId
                 var effectiveIsO5 = isO5
@@ -1020,7 +1030,11 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
                 voiceReplyCaptionMutable.value = "正在连接面壁实时语音（$effectiveModelId）…"
                 val refWavB64 = if (effectiveIsO5) {
-                    buildOrLoadModelBestRefWavBase64(prefsSnapshot.modelBestTtsModel, apiKey)
+                    buildOrLoadModelBestRefWavBase64(
+                        prefsSnapshot.modelBestTtsModel,
+                        prefsSnapshot.modelBestTtsStyle,
+                        apiKey,
+                    ) ?: error("面壁参考音色未准备好，请重连，或选择标准通话管线与固定豆包音色。")
                 } else {
                     null
                 }
@@ -1033,13 +1047,30 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     ttsPromptAudioWav16kBase64 = refWavB64,
                 )
                 val session = client.connect(config)
+                ownedSession = session
                 modelBestRealtimeSession = session
-                var activePlayback: com.aqaraassistant.voice.PlaybackOutput.Session? = null
                 val replyBuffer = StringBuilder()
+                var pendingUserTranscript: String? = null
+                var committedUserTranscript: String? = null
+
+                // Only provider-supplied user text is saved; never invent a transcript
+                // when the native realtime model sends an audio-only/listen event.
+                fun commitUserTranscript() {
+                    val text = pendingUserTranscript?.takeIf { it.isNotBlank() } ?: return
+                    pendingUserTranscript = null
+                    if (committedUserTranscript == null) {
+                        committedUserTranscript = text
+                        appendChat(V3ChatRole.User, text)
+                    }
+                }
 
                 fun ensurePlayback(): com.aqaraassistant.voice.PlaybackOutput.Session {
                     val existing = activePlayback
-                    if (existing != null) return existing
+                    if (existing != null && modelBestPlaybackSession === existing) return existing
+                    // A new response supersedes interrupted or still-draining audio.
+                    existing?.abort()
+                    drainingPlayback?.abort()
+                    drainingPlayback = null
                     return azPlayback.open().also {
                         activePlayback = it
                         modelBestPlaybackSession = it
@@ -1054,13 +1085,27 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                         ModelBestRealtimeEvent.Ready -> {
                             voiceReplyCaptionMutable.value = "已接通面壁实时语音，直接说话即可"
                             realtimeVoiceStateMutable.value = VoiceState.Listening(turnId)
-                            if (micCollectJob == null) {
-                                val turn = azMicrophone.newTurn()
+                            if (micCollectJob?.isActive != true) {
+                                val turn = azMicrophone.newTurn(continuous = true)
                                 micStopInput = { turn.finishInput() }
                                 micCollectJob = launch(Dispatchers.IO) {
-                                    runCatching {
+                                    try {
                                         turn.frames.collect { frame ->
                                             session.sendAudioPcm16k(frame.bytes)
+                                        }
+                                        // A real-time session must not silently lose its microphone.
+                                        error("Continuous microphone ended")
+                                    } catch (c: CancellationException) {
+                                        throw c
+                                    } catch (_: Exception) {
+                                        withContext(Dispatchers.Main) {
+                                            if (modelBestRealtimeSession === session) {
+                                                val msg = "实时麦克风采集中断，请重连语音通话。"
+                                                voiceReplyCaptionMutable.value = msg
+                                                mutable.update { it.copy(assistantHint = msg) }
+                                                realtimeVoiceStateMutable.value = VoiceState.Failed(turnId, VoiceState.Phase.RECOGNITION, null)
+                                                session.close()
+                                            }
                                         }
                                     }
                                 }
@@ -1069,6 +1114,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                         is ModelBestRealtimeEvent.Listening -> {
                             val t = ev.transcript?.trim().orEmpty()
                             if (t.isNotEmpty()) {
+                                pendingUserTranscript = t
                                 voiceUserCaptionMutable.value = t
                                 realtimeVoiceStateMutable.value = VoiceState.Listening(turnId, t)
                                 if (VoiceDismissMatcher.isDismiss(t)) {
@@ -1079,6 +1125,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                             }
                         }
                         is ModelBestRealtimeEvent.SpokenDelta -> {
+                            commitUserTranscript()
                             if (!ev.text.isNullOrEmpty()) {
                                 replyBuffer.append(ev.text)
                                 voiceReplyCaptionMutable.value = replyBuffer.toString().takeLast(320)
@@ -1090,24 +1137,51 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                             }
                         }
                         is ModelBestRealtimeEvent.SpokenEnd -> {
+                            commitUserTranscript()
                             val spoken = ev.fullText?.takeIf { it.isNotBlank() } ?: replyBuffer.toString().trim()
                             replyBuffer.clear()
                             if (spoken.isNotBlank()) {
                                 voiceReplyCaptionMutable.value = spoken.take(450)
                                 appendChat(V3ChatRole.Assistant, spoken)
                             }
+                            pendingUserTranscript = null
+                            committedUserTranscript = null
+                            voiceUserCaptionMutable.value = null
                             activePlayback?.let { sink ->
                                 activePlayback = null
-                                modelBestPlaybackSession = null
+                                drainingPlayback?.abort()
+                                drainingPlayback = sink
                                 launch {
-                                    runCatching { sink.drain() }
-                                    realtimeVoiceStateMutable.value = VoiceState.Listening(turnId)
+                                    try {
+                                        sink.drain()
+                                    } catch (c: CancellationException) {
+                                        // Explicit interruption aborts the sink; don't resume stale state.
+                                        coroutineContext.ensureActive()
+                                    } catch (_: Exception) {
+                                        if (modelBestRealtimeSession === session && drainingPlayback === sink) {
+                                            voiceReplyCaptionMutable.value = "语音播放中断，请继续说话或重连。"
+                                        }
+                                    } finally {
+                                        if (drainingPlayback === sink) {
+                                            drainingPlayback = null
+                                            if (modelBestPlaybackSession === sink) modelBestPlaybackSession = null
+                                            if (modelBestRealtimeSession === session && activePlayback == null &&
+                                                realtimeVoiceStateMutable.value !is VoiceState.Failed
+                                            ) {
+                                                realtimeVoiceStateMutable.value = VoiceState.Listening(turnId)
+                                            }
+                                        }
+                                    }
                                 }
                             } ?: run {
-                                realtimeVoiceStateMutable.value = VoiceState.Listening(turnId)
+                                if (drainingPlayback == null && realtimeVoiceStateMutable.value !is VoiceState.Failed) {
+                                    realtimeVoiceStateMutable.value = VoiceState.Listening(turnId)
+                                }
                             }
                         }
                         is ModelBestRealtimeEvent.ToolCallRequested -> {
+                            commitUserTranscript()
+                            val originalVoicePrompt = committedUserTranscript ?: "实时语音指令"
                             realtimeVoiceStateMutable.value = VoiceState.AwaitingDeviceResult(turnId)
                             launch {
                                 val argsObj = runCatching {
@@ -1121,7 +1195,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                                 val resultText = when (
                                     val outcome = executeChatToolWithVerification(
                                         proposal = proposal,
-                                        originalPrompt = voiceUserCaptionMutable.value ?: "实时语音指令",
+                                        originalPrompt = originalVoicePrompt,
                                         approvedConfirmationId = null,
                                     )
                                 ) {
@@ -1146,7 +1220,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                             realtimeVoiceStateMutable.value = VoiceState.Failed(turnId, VoiceState.Phase.RESOLUTION, null)
                         }
                         is ModelBestRealtimeEvent.Closed -> {
-                            if (voiceCallActiveMutable.value) {
+                            if (voiceCallActiveMutable.value && realtimeVoiceStateMutable.value !is VoiceState.Failed) {
                                 realtimeVoiceStateMutable.value = VoiceState.Idle
                             }
                         }
@@ -1161,10 +1235,16 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 realtimeVoiceStateMutable.value = VoiceState.Failed(turnId, VoiceState.Phase.RECOGNITION, null)
             } finally {
                 micCollectJob?.cancel()
-                modelBestPlaybackSession?.abort()
-                modelBestPlaybackSession = null
-                modelBestRealtimeSession?.close()
-                modelBestRealtimeSession = null
+                val ownActive = activePlayback
+                val ownDraining = drainingPlayback
+                ownActive?.abort()
+                ownDraining?.abort()
+                if (modelBestPlaybackSession === ownActive || modelBestPlaybackSession === ownDraining) {
+                    modelBestPlaybackSession = null
+                }
+                val own = ownedSession
+                own?.close()
+                if (modelBestRealtimeSession === own) modelBestRealtimeSession = null
             }
         }
     }
@@ -1673,7 +1753,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         val plan = currentHoldPlan()
         if (!holdEngineReady(plan.engine)) {
             val hint = plan.statusLine ?: when (state.value.voicePrefs.sttProvider) {
-                VoiceSttProvider.MODELBEST -> "请先在「我的 → 模型配置」保存面壁 ModelBest 语音 API Key。"
+                VoiceSttProvider.MODELBEST -> "面壁实时通话不提供可靠转写，请在设置中手动选择豆包或手机系统识别。"
                 VoiceSttProvider.DOUBAO -> "请先在「我的 → 模型配置」配置豆包 STT，或切换为面壁/系统语音识别。"
                 VoiceSttProvider.ON_DEVICE -> "请先授权麦克风权限后重试系统语音识别。"
             }
@@ -1851,18 +1931,18 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         val hiddenIds = prefs.hiddenIds()
         val devicesCompact = deviceBindings.values
             .filter { it.stableId !in hiddenIds }
+            .sortedBy { it.key }
             .take(24)
             .joinToString(";") { binding ->
                 val display = customNames[binding.stableId] ?: defaultCardName(binding.endpointName, binding.deviceName)
-                val st = deviceStatusesByKey[binding.key]?.summary ?: "未知"
-                "${binding.roomName}:$display[$st]"
+                "${binding.roomName}:$display"
             }
         val scenes = (syncedScenes.map { it.name } + aiScenesMutable.value.map { it.name }).distinct().take(12)
         return buildString {
             append("你是家居AI助手，请用简短纯文本中文回复（勿用**星号）。仅可依据工具真实结果回答，严禁未调用工具或工具失败时谎称已控制成功。")
             append("\n开关/调亮度/调色温请直接调用 control_light（可同时传 action 和 brightness）；查询全屋灯具与设备状态请调用 list_home_devices。")
             append("\n关闭或打开某房间/全屋的所有灯会在本地一次完成；若仍要调用工具，用 set_devices_power，关灯时不要传 on、亮度或色温。")
-            if (devicesCompact.isNotBlank()) append("\n设备:$devicesCompact")
+            if (devicesCompact.isNotBlank()) append("\n设备索引（仅名称，状态必须实时查询）:$devicesCompact")
             if (scenes.isNotEmpty()) append("\n场景:${scenes.joinToString(",")}")
         }
     }
@@ -1884,6 +1964,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         if (mode != ModelRunMode.ON_DEVICE && mode != ModelRunMode.HYBRID) return null
         if (localModelsState.value.activeLoadedModelId != null) return null
         val savedId = prefs.activeLocalModelId()?.takeIf { it.isNotBlank() } ?: return null
+        if (savedId == com.aqaraassistant.localllm.MiniCpmModelCatalog.MINICPM5_1B_ID) {
+            prefs.setActiveLocalModelId(null)
+            return null
+        }
         val downloaded = localModelsState.value.entries.any {
             it.spec.id == savedId && (it.state == LocalModelInstallState.DOWNLOADED || it.state == LocalModelInstallState.LOADED)
         }
@@ -2172,10 +2256,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     ): String {
         val args = proposal.arguments
         return when (proposal.name) {
-            "list_home_devices" -> {
-                appendChat(V3ChatRole.Tool, "🏠 已查询家中全部设备实时状态")
-                buildCompactLocalHomeContextPrompt()
-            }
+            "list_home_devices" -> readWholeHomeStatusNow()
             "get_current_location" -> formatCurrentLocationForLlm(force = true)
             LlmCurrentTime.TOOL_NAME -> LlmCurrentTime.executeTool()
             CalendarLlmTools.LIST_CALENDARS_TOOL -> withContext(Dispatchers.IO) {
@@ -2461,11 +2542,84 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         return text
     }
 
+    /**
+     * Read-only fast path. Use a single controller, and report only status reads made
+     * during this request (not the UI's cached/optimistic power state).
+     */
+    private suspend fun readWholeHomeStatusNow(): String {
+        val snapshot = deviceBindings.toMap()
+        val hidden = prefs.hiddenIds()
+        val visible = snapshot.values.filter { it.stableId !in hidden }
+        if (visible.isEmpty()) return "当前没有已同步的可见设备，请先连接家庭并同步设备。"
+        val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
+        if (stored !is ProviderSecretStore.ReadResult.Available) return "【结果未知】未配置 Aqara 凭据，无法查询实时设备状态。"
+        val names = prefs.customNames()
+        val credentials = McpCredentialProvider { id -> if (id == AqaraMcp.serverId) stored.value else null }
+        val controller = AqaraDeviceController(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
+        val fresh = mutableMapOf<String, String>()
+        val completed = try {
+            kotlinx.coroutines.withTimeoutOrNull(12_000L) {
+                val endpoints = controller.discoverAll()
+                if (endpoints != null) {
+                    val matched = visible.mapNotNull { binding ->
+                        val exact = endpoints.filter { it.matchesCatalogId(binding.catalogId) }
+                        val ep = if (exact.isNotEmpty()) exact.singleOrNull() else endpoints.filter {
+                            it.deviceName == binding.deviceName && it.endpointName == binding.endpointName &&
+                                (binding.roomName.isEmpty() || it.roomName == binding.roomName)
+                        }.singleOrNull()
+                        ep?.let { binding.key to it.id }
+                    }
+                    // Reject ambiguous mappings before issuing reads. Up to six endpoints per
+                    // MCP call, to avoid one request and one model pass for every device.
+                    val unique = matched.groupBy { it.second }.values.mapNotNull { it.singleOrNull() }
+                    for (batch in unique.chunked(6)) {
+                        coroutineContext.ensureActive()
+                        val statuses = try {
+                            kotlinx.coroutines.withTimeoutOrNull(4_000L) {
+                                controller.readStatuses(batch.map { it.second })
+                            }.orEmpty()
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (_: Exception) {
+                            emptyMap()
+                        }
+                        for ((key, endpoint) in batch) {
+                            statuses[endpoint]?.summary?.takeIf { it.isNotBlank() }?.let { fresh[key] = it }
+                        }
+                    }
+                }
+                true
+            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+            false
+        } finally {
+            withContext(NonCancellable) { controller.close() }
+        }
+        if (deviceBindings != snapshot) return "【结果未知】查询期间家庭设备列表发生变化，请重新查询。"
+        return com.aqaraassistant.agent.HomeStatusIntent.summarize(
+            visible.map { binding ->
+                com.aqaraassistant.agent.HomeStatusIntent.Reading(
+                    binding.roomName,
+                    names[binding.stableId] ?: defaultCardName(binding.endpointName, binding.deviceName),
+                    fresh[binding.key],
+                )
+            },
+            timedOut = completed == null,
+        )
+    }
+
     private suspend fun executeLlmWithHomeTools(
         prompt: String,
         forVoice: Boolean,
         approvedConfirmationId: String? = null,
     ): String {
+        if (com.aqaraassistant.agent.HomeStatusIntent.matches(prompt)) {
+            val report = readWholeHomeStatusNow()
+            if (!forVoice) appendChat(V3ChatRole.Assistant, report)
+            return report
+        }
         executeBulkLightIfMatched(prompt, forVoice)?.let { return it }
         canAutoReloadSavedLocalModel()?.let { savedId ->
             mutable.update { it.copy(assistantHint = "正在自动恢复端侧模型…") }
@@ -4717,8 +4871,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     fun removeVoiceModelBest() = changeVoiceCredential(VOICE_MODELBEST, null)
 
     fun cycleVoiceSttProvider() {
-        val entries = VoiceSttProvider.entries
-        val cur = entries.indexOf(state.value.voicePrefs.sttProvider).coerceAtLeast(0)
+        // Legacy ModelBest choice stays visible until the user explicitly changes it.
+        val entries = listOf(VoiceSttProvider.DOUBAO, VoiceSttProvider.ON_DEVICE)
+        val cur = entries.indexOf(state.value.voicePrefs.sttProvider)
         val next = entries[(cur + 1) % entries.size]
         val updated = prefs.updateVoicePreferences { it.copy(sttProvider = next) }
         mutable.update { it.copy(voicePrefs = updated, assistantHint = null) }

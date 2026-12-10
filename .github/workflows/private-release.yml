@@ -101,7 +101,7 @@ jobs:
       - name: Compile and test release sources without signing credentials
         run: |
           bash ./gradlew --no-daemon --no-build-cache --no-configuration-cache \
-            :app:lintRelease :app:testReleaseUnitTest :core:host:test :core:mcp:test :core:llm:test :core:voice:test :core:skills:test
+            :app:lintRelease :app:testReleaseUnitTest :core:host:test :core:mcp:test :core:llm:test :core:local-llm:testReleaseUnitTest :core:agent:test :core:voice:test :core:skills:test
       - name: Sign the release APK with the project signing key
         env:
           KEYSTORE_B64: ${{ secrets.PRIVATE_ANDROID_KEYSTORE_B64 }}

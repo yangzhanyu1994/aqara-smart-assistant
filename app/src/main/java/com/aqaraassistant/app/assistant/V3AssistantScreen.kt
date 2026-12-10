@@ -535,16 +535,16 @@ private fun V3VoiceCallSurface(
     val statusLine = state.voiceCallStatusLine ?: "语音通话已就绪"
     val liveUserLine = state.voiceUserCaption?.trim().orEmpty()
     val replyLine = state.voiceReplyCaption?.trim().orEmpty()
-    val showLiveUser = state.mode == V3AssistantMode.Listening && liveUserLine.isNotBlank()
-    val showReplyCaption = replyLine.isNotBlank() &&
-        state.mode in setOf(V3AssistantMode.Processing, V3AssistantMode.Speaking, V3AssistantMode.Error)
+    val showLiveUser = liveUserLine.isNotBlank() && state.mode in setOf(V3AssistantMode.Listening, V3AssistantMode.Processing, V3AssistantMode.Speaking)
+    val showReplyCaption = replyLine.isNotBlank() && state.mode == V3AssistantMode.Speaking
     val lastUserInThread = state.messages.lastOrNull { it.role == V3ChatRole.User }?.text?.trim()
     val liveDiffersFromLast = showLiveUser && liveUserLine != lastUserInThread
-    val sheetExpanded = remember { mutableStateOf(true) }
+    val lastAssistantInThread = state.messages.lastOrNull { it.role == V3ChatRole.Assistant }?.text?.trim()
+    val liveReplyDiffersFromLast = showReplyCaption && replyLine != lastAssistantInThread
     val palette = com.aqaraassistant.designsystem.LocalV3Glass.current
 
-    LaunchedEffect(state.messages.size, liveUserLine, state.mode) {
-        val extra = if (liveDiffersFromLast) 1 else 0
+    LaunchedEffect(state.messages.size, liveUserLine, replyLine, state.mode) {
+        val extra = (if (liveDiffersFromLast) 1 else 0) + (if (liveReplyDiffersFromLast) 1 else 0)
         val target = state.messages.size + extra - 1
         if (target >= 0) {
             listState.animateScrollToItem(target)
@@ -552,7 +552,7 @@ private fun V3VoiceCallSurface(
     }
 
     BoxWithConstraints(modifier.fillMaxSize().background(palette.baseBg)) {
-        val orbSize = minOf(maxWidth * 0.55f, maxHeight * 0.28f, 220.dp).coerceAtLeast(160.dp)
+        val orbSize = minOf(maxWidth * 0.35f, maxHeight * 0.18f, 128.dp).coerceAtLeast(80.dp)
         FrostedBackdrop(roomBackdrop)
 
         Column(
@@ -613,36 +613,26 @@ private fun V3VoiceCallSurface(
                         textAlign = TextAlign.Center,
                     )
                 }
-                if (showLiveUser || showReplyCaption) {
-                    Spacer(Modifier.height(10.dp))
-                    val caption = when {
-                        showLiveUser -> liveUserLine
-                        else -> replyLine
-                    }
-                    Text(
-                        caption,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp),
-                        color = SecondaryText,
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
-                        textAlign = TextAlign.Center,
-                        maxLines = 3,
-                    )
-                }
+
             }
 
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                VoiceCallTranscriptSheet(
-                    expanded = sheetExpanded.value,
-                    onToggle = { sheetExpanded.value = !sheetExpanded.value },
-                    listState = listState,
-                    messages = state.messages,
-                    liveDiffersFromLast = liveDiffersFromLast,
-                    liveUserLine = liveUserLine,
-                    maxSheetHeight = maxHeight,
-                )
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(state.messages, key = { it.id }) { msg -> ChatBubble(msg) }
+                if (liveDiffersFromLast) {
+                    item("live-user") {
+                        ChatBubble(V3ChatMessage(-1L, V3ChatRole.User, liveUserLine, streaming = true), pending = true)
+                    }
+                }
+                if (liveReplyDiffersFromLast) {
+                    item("live-assistant") {
+                        ChatBubble(V3ChatMessage(-2L, V3ChatRole.Assistant, replyLine, streaming = true))
+                    }
+                }
             }
 
             VoiceCallBottomControls(
@@ -720,82 +710,6 @@ private fun VoiceCallTopBar(
         }
     }
 }
-
-@Composable
-private fun VoiceCallTranscriptSheet(
-    expanded: Boolean,
-    onToggle: () -> Unit,
-    listState: androidx.compose.foundation.lazy.LazyListState,
-    messages: List<V3ChatMessage>,
-    liveDiffersFromLast: Boolean,
-    liveUserLine: String,
-    maxSheetHeight: androidx.compose.ui.unit.Dp,
-) {
-    val sheetHeight = if (expanded) maxSheetHeight.coerceAtLeast(160.dp) else 52.dp
-    Column(Modifier.fillMaxWidth().height(sheetHeight)) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                .background(V3Glass.Fill)
-                .border(V3Glass.BorderWidth, V3Glass.Border, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                .clickable(role = Role.Button, onClick = onToggle)
-                .padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("对话记录", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            Text(if (expanded) "收起" else "展开", color = SecondaryText, fontSize = 13.sp)
-        }
-        if (expanded) {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .clip(RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp))
-                    .background(V3Glass.Fill.copy(alpha = 0.92f))
-                    .border(
-                        V3Glass.BorderWidth,
-                        V3Glass.Border,
-                        RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp),
-                    ),
-            ) {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    items(messages, key = { it.id }) { msg -> ChatBubble(msg) }
-                    if (liveDiffersFromLast) {
-                        item("live-user") {
-                            ChatBubble(
-                                message = V3ChatMessage(-1L, V3ChatRole.User, liveUserLine, streaming = true),
-                                pending = true,
-                            )
-                        }
-                    }
-                }
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(28.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(paletteFadeTop(), Color.Transparent),
-                            ),
-                        )
-                        .align(Alignment.TopCenter),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun paletteFadeTop(): Color =
-    com.aqaraassistant.designsystem.LocalV3Glass.current.baseBg.copy(alpha = 0.85f)
 
 @Composable
 private fun VoiceCallBottomControls(

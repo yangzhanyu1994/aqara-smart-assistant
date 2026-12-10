@@ -4,7 +4,7 @@ import com.aqaraassistant.llm.LlmToolDefinition
 
 /**
  * 确定性工具筛选器：
- * 针对轻量端侧模型（如 MiniCPM5-1B/2B），根据用户意图筛选最相关的 6~8 个工具，
+ * 针对 MiniCPM5-2B / MiniCPM-V-4.7-1B，按用户意图筛选有限数量的相关工具，
  * 避免注入全量 30+ MCP 工具和冗长 Schema 撑爆端侧上下文并降低准确率。
  */
 object ToolSelector {
@@ -63,6 +63,18 @@ object ToolSelector {
         fun addIfPresent(name: String) {
             if (picked.size >= maxLocalTools) return
             byName[name]?.let { picked[name] = it }
+        }
+
+        // A small tool budget must not hide the correct non-light device tool.
+        // Only prioritize existing tools; all authorization and readback stay in the host.
+        val nonLightTarget = listOf("空调", "窗帘", "风扇", "插座", "门锁", "安防", "加湿器", "净化器")
+            .any { lower.contains(it) }
+        val explicitDeviceAction = listOf("打开", "开启", "关闭", "关掉", "关上", "调到", "调至", "设置", "拉开", "拉上", "解锁", "锁上")
+            .any { lower.contains(it) }
+        if (nonLightTarget && explicitDeviceAction) {
+            addIfPresent("aqara__device_status_control")
+            addIfPresent("aqara__device_status_inquiry")
+            addIfPresent("list_home_devices")
         }
 
         if (queryOrCheckKeywords.any { lower.contains(it) }) {

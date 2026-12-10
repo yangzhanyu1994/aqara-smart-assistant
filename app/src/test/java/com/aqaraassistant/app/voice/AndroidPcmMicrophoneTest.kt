@@ -93,6 +93,38 @@ class AndroidPcmMicrophoneTest {
         assertTrue(device.closed)
     }
 
+    @Test fun continuousCallKeepsCapturingPastSingleTurnLimit() = runTest {
+        var now = 0L
+        var reads = 0
+        val device = Fake()
+        val mic = AndroidPcmMicrophone({ true }, { true }, { device },
+            StandardTestDispatcher(testScheduler), { now })
+        val turn = mic.newTurn(continuous = true)
+        device.source = { data, offset, count ->
+            data.fill(12, offset, offset + count)
+            reads++
+            now = 46_000_000_000L
+            if (reads == 2) turn.finishInput()
+            count
+        }
+        assertEquals(2, turn.frames.toList().size)
+        assertTrue(device.closed)
+    }
+
+    @Test fun ordinaryTurnStillStopsAtRecordingLimit() = runTest {
+        var now = 0L
+        val device = Fake()
+        val mic = AndroidPcmMicrophone({ true }, { true }, { device },
+            StandardTestDispatcher(testScheduler), { now })
+        device.source = { data, offset, count ->
+            data.fill(12, offset, offset + count)
+            now = 46_000_000_000L
+            count
+        }
+        assertEquals(1, mic.newTurn().frames.toList().size)
+        assertTrue(device.closed)
+    }
+
     private class Fake : Pcm16Recorder {
         var started = false
         var closed = false
