@@ -22,6 +22,19 @@ object ModelBestVoiceReference {
         return wav.takeIf(::isUsable)
     }
 
+    /** O4.5 requires raw float32 PCM, not the RIFF/WAV container used by O5. */
+    fun toFloat32Base64(wavBase64: String): String? {
+        val wav = try {
+            java.util.Base64.getDecoder().decode(wavBase64)
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+        if (!isUsable(wav)) return null
+        return java.util.Base64.getEncoder().encodeToString(
+            ModelBestAudioCodec.pcm16ToFloat32Bytes(wav.copyOfRange(44, wav.size)),
+        )
+    }
+
     /** Accept only our canonical 16 kHz mono PCM16 WAV and reject silence/corruption. */
     fun isUsable(wav: ByteArray): Boolean {
         if (wav.size !in (44 + 16_000)..MAX_WAV_BYTES || wav.size % 2 != 0) return false
