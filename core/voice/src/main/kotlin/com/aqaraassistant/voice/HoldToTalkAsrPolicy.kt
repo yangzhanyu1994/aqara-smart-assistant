@@ -151,42 +151,28 @@ object HoldToTalkAsrPolicy {
         systemAvailable: Boolean,
         doubaoReady: Boolean,
     ): HoldToTalkPlan = when (selected) {
-        HoldToTalkEngine.MODELBEST_OMNI -> routeOmni(loadedModel, systemAvailable, doubaoReady)
-        HoldToTalkEngine.SYSTEM -> if (systemAvailable) {
-            HoldToTalkPlan(HoldToTalkEngine.SYSTEM, null, null, "system_recognizer")
-        } else if (doubaoReady) {
-            HoldToTalkPlan(
-                engine = HoldToTalkEngine.DOUBAO,
-                reroutedFrom = HoldToTalkEngine.SYSTEM,
-                statusLine = "手机系统语音识别不可用，已改用豆包识别",
-                reasonCode = "system_unavailable_fallback_doubao",
-            )
-        } else {
-            HoldToTalkPlan(
-                engine = HoldToTalkEngine.SYSTEM,
-                reroutedFrom = null,
-                statusLine = "当前手机没有可用的系统语音识别服务",
-                reasonCode = "system_unavailable",
-            )
-        }
-        HoldToTalkEngine.DOUBAO -> if (doubaoReady) {
-            HoldToTalkPlan(HoldToTalkEngine.DOUBAO, null, null, "doubao")
-        } else if (systemAvailable) {
-            HoldToTalkPlan(
-                engine = HoldToTalkEngine.SYSTEM,
-                reroutedFrom = HoldToTalkEngine.DOUBAO,
-                statusLine = "豆包识别未配置，已改用手机系统识别",
-                reasonCode = "doubao_unready_fallback_system",
-            )
-        } else {
-            HoldToTalkPlan(
-                engine = HoldToTalkEngine.DOUBAO,
-                reroutedFrom = null,
-                statusLine = "请先配置豆包语音识别，或切换手机系统识别",
-                reasonCode = "doubao_unready",
-            )
-        }
+        HoldToTalkEngine.MODELBEST_OMNI -> routeOmni(loadedModel)
+        HoldToTalkEngine.SYSTEM -> HoldToTalkPlan(
+            engine = HoldToTalkEngine.SYSTEM,
+            reroutedFrom = null,
+            statusLine = if (systemAvailable) null else "手机系统语音识别不可用，请手动选择已配置的豆包识别。",
+            reasonCode = if (systemAvailable) "system_recognizer" else "system_unavailable",
+        )
+        HoldToTalkEngine.DOUBAO -> HoldToTalkPlan(
+            engine = HoldToTalkEngine.DOUBAO,
+            reroutedFrom = null,
+            statusLine = if (doubaoReady) null else "请先配置豆包语音识别，或手动切换手机系统识别。",
+            reasonCode = if (doubaoReady) "doubao" else "doubao_unready",
+        )
     }
+
+    /** The user must choose the actual audio recipient; credentials alone do not authorize fallback. */
+    fun canStart(plan: HoldToTalkPlan, systemAvailable: Boolean, doubaoReady: Boolean): Boolean =
+        when (plan.engine) {
+            HoldToTalkEngine.SYSTEM -> systemAvailable
+            HoldToTalkEngine.DOUBAO -> doubaoReady
+            HoldToTalkEngine.MODELBEST_OMNI -> false
+        }
 
     /**
      * 把一段已经录好的 PCM16 送进分片器。非空缓冲区必须原样覆盖到分片里，再决定是否改道。
@@ -260,47 +246,18 @@ object HoldToTalkAsrPolicy {
         return line.take(240)
     }
 
-    private fun routeOmni(
-        loadedModel: LoadedTextModel?,
-        systemAvailable: Boolean,
-        doubaoReady: Boolean,
-    ): HoldToTalkPlan {
-        val localNote = localAudioNote(loadedModel)
+    private fun routeOmni(loadedModel: LoadedTextModel?): HoldToTalkPlan {
         val reason = buildString {
             append("modelbest_omni_no_user_transcript")
             if (loadedModel != null && !loadedModel.supportsAudio) append(";local_gguf_no_audio_encoder")
             if (loadedModel?.family?.contains("MiniCPM-V", ignoreCase = true) == true) append(";minicpm_v")
         }
-        return when {
-            systemAvailable -> HoldToTalkPlan(
-                engine = HoldToTalkEngine.SYSTEM,
-                reroutedFrom = HoldToTalkEngine.MODELBEST_OMNI,
-                statusLine = "面壁 MiniCPM-o 不返回转写（$localNote），已改用手机系统识别",
-                reasonCode = reason,
-            )
-            doubaoReady -> HoldToTalkPlan(
-                engine = HoldToTalkEngine.DOUBAO,
-                reroutedFrom = HoldToTalkEngine.MODELBEST_OMNI,
-                statusLine = "面壁 MiniCPM-o 不返回转写（$localNote），已改用豆包识别",
-                reasonCode = reason,
-            )
-            else -> HoldToTalkPlan(
-                engine = HoldToTalkEngine.MODELBEST_OMNI,
-                reroutedFrom = null,
-                statusLine = "面壁 MiniCPM-o 只回对话、不转写；$localNote。本机无系统识别，也未配置豆包",
-                reasonCode = "$reason;no_fallback",
-            )
-        }
-    }
-
-    private fun localAudioNote(loadedModel: LoadedTextModel?): String {
-        if (loadedModel != null && !loadedModel.supportsAudio) {
-            val name = loadedModel.displayName?.takeIf { it.isNotBlank() }
-                ?: loadedModel.family?.takeIf { it.isNotBlank() }
-                ?: "端侧模型"
-            return "端侧 $name 无音频编码器"
-        }
-        return "端侧模型不接收这段麦克风音频"
+        return HoldToTalkPlan(
+            engine = HoldToTalkEngine.MODELBEST_OMNI,
+            reroutedFrom = null,
+            statusLine = "面壁实时通话不提供可靠原文转写。请手动选择豆包或手机系统识别；面壁模型推理和播报仍可使用。",
+            reasonCode = "$reason;explicit_selection_required",
+        )
     }
 
     private fun engineLimitation(plan: HoldToTalkPlan): String {
