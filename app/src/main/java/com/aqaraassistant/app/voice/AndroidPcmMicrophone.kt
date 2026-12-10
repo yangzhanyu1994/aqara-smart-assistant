@@ -37,13 +37,15 @@ internal class AndroidPcmMicrophone(
     private val factory: () -> Pcm16Recorder,
     private val dispatcher: CoroutineDispatcher,
     private val clockNanos: () -> Long,
+    private val continuousFactory: () -> Pcm16Recorder = factory,
 ) {
     constructor(context: Context, isForeground: () -> Boolean) : this(
         hasPermission = permissionProbe(context),
         isForeground = isForeground,
-        factory = ::openAudioRecord,
+        factory = { openAudioRecord(false) },
         dispatcher = Dispatchers.IO,
         clockNanos = System::nanoTime,
+        continuousFactory = { openAudioRecord(true) },
     )
 
     private val running = AtomicBoolean(false)
@@ -71,7 +73,7 @@ internal class AndroidPcmMicrophone(
             try {
                 try {
                     requireAccess()
-                    val opened = factory()
+                    val opened = if (continuous) continuousFactory() else factory()
                     recorder = opened
                     requireAccess()
                     opened.start()
@@ -158,13 +160,13 @@ private fun permissionProbe(context: Context): () -> Boolean {
 }
 
 @SuppressLint("MissingPermission") // AndroidPcmMicrophone rechecks before opening, start, read, and handoff.
-private fun openAudioRecord(): Pcm16Recorder {
+private fun openAudioRecord(continuous: Boolean): Pcm16Recorder {
     val bytes = AudioRecord.getMinBufferSize(
         SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
     )
     if (bytes <= 0 || bytes > SAMPLE_RATE * 4) fail(MicrophoneFailure.HARDWARE)
     val record = AudioRecord.Builder()
-        .setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+        .setAudioSource(if (continuous) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION)
         .setAudioFormat(
             AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                 .setSampleRate(SAMPLE_RATE).setChannelMask(AudioFormat.CHANNEL_IN_MONO).build(),
@@ -175,6 +177,16 @@ private fun openAudioRecord(): Pcm16Recorder {
         record.release()
         fail(MicrophoneFailure.HARDWARE)
     }
+    // Device support varies; do not make unsupported acoustic effects a
+    // prerequisite for recording. Keep their lifetime tied to this recorder.
+    val echoCanceler = if (continuous && android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
+        runCatching { android.media.audiofx.AcousticEchoCanceler.create(record.audioSessionId) }.getOrNull()
+    } else null
+    val noiseSuppressor = if (continuous && android.media.audiofx.NoiseSuppressor.isAvailable()) {
+        runCatching { android.media.audiofx.NoiseSuppressor.create(record.audioSessionId) }.getOrNull()
+    } else null
+    runCatching { echoCanceler?.enabled = true }
+    runCatching { noiseSuppressor?.enabled = true }
     return object : Pcm16Recorder {
         override fun start() {
             record.startRecording()
@@ -190,6 +202,8 @@ private fun openAudioRecord(): Pcm16Recorder {
             try {
                 if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) record.stop()
             } finally {
+                runCatching { echoCanceler?.release() }
+                runCatching { noiseSuppressor?.release() }
                 record.release()
             }
         }
