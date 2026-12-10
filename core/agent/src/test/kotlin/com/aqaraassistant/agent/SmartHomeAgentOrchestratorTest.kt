@@ -78,6 +78,21 @@ class SmartHomeAgentOrchestratorTest {
     }
 
     @Test
+    fun toolSelectorKeepsNonLightControlAvailableWithFourToolBudget() {
+        for (prompt in listOf("空调调到26度", "关闭客厅窗帘", "开启风扇", "打开插座")) {
+            val selected = ToolSelector.selectToolsForPrompt(
+                prompt = prompt,
+                allTools = sampleTools(),
+                isLocalModel = true,
+                maxLocalTools = 4,
+            )
+            assertTrue(selected.size <= 4, prompt)
+            assertEquals("aqara__device_status_control", selected.first().name, prompt)
+            assertTrue(selected.any { it.name == "aqara__device_status_inquiry" }, prompt)
+        }
+    }
+
+    @Test
     fun blocksFabricatedSuccessClaimWhenZeroToolsCalledButAllowsQuestions() = runBlocking {
         // 1) 显式要求开灯调亮度，但模型未调用任何工具却口头宣称“已打开” -> 必须被拦截降级
         val lyingGateway = object : LlmGateway {
