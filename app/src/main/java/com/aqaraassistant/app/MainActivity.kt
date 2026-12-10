@@ -107,6 +107,7 @@ import com.aqaraassistant.app.aqaramcp.McpToolRiskLevel
 import com.aqaraassistant.agent.AgentConfig
 import com.aqaraassistant.agent.AgentExecutionStatus
 import com.aqaraassistant.agent.AgentStepTrace
+import com.aqaraassistant.agent.performanceDiagnosticLine
 import com.aqaraassistant.agent.AgentToolExecutor
 import com.aqaraassistant.agent.BulkLightBatch
 import com.aqaraassistant.agent.BulkLightCommand
@@ -2650,6 +2651,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             )
             activeToolStatusMutable.value = null
             lastAgentTracesMutable.value = result.traces
+            android.util.Log.i("AqaraPerformance", result.performanceDiagnosticLine())
 
             val displayReply = if (isHybridFallback && result.reply.isNotBlank()) {
                 "${result.reply}\n\n（由混合模式授权云端回退：$modelLabel）"
