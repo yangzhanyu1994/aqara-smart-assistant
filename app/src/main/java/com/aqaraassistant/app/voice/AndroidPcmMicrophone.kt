@@ -51,9 +51,9 @@ internal class AndroidPcmMicrophone(
     private val running = AtomicBoolean(false)
 
     /** Continuous calls are explicitly opted in; normal turns keep the recording limit. */
-    fun newTurn(continuous: Boolean = false): Turn = Turn(continuous)
+    fun newTurn(continuous: Boolean = false, echoCancellation: Boolean = false): Turn = Turn(continuous, echoCancellation)
 
-    internal inner class Turn(private val continuous: Boolean) {
+    internal inner class Turn(private val continuous: Boolean, private val echoCancellation: Boolean) {
         private val collected = AtomicBoolean(false)
         private val finished = AtomicBoolean(false)
 
@@ -73,7 +73,7 @@ internal class AndroidPcmMicrophone(
             try {
                 try {
                     requireAccess()
-                    val opened = if (continuous) continuousFactory() else factory()
+                    val opened = if (echoCancellation) continuousFactory() else factory()
                     recorder = opened
                     requireAccess()
                     opened.start()
@@ -185,8 +185,8 @@ private fun openAudioRecord(continuous: Boolean): Pcm16Recorder {
     val noiseSuppressor = if (continuous && android.media.audiofx.NoiseSuppressor.isAvailable()) {
         runCatching { android.media.audiofx.NoiseSuppressor.create(record.audioSessionId) }.getOrNull()
     } else null
-    runCatching { echoCanceler?.enabled = true }
-    runCatching { noiseSuppressor?.enabled = true }
+    runCatching { echoCanceler?.setEnabled(true) }
+    runCatching { noiseSuppressor?.setEnabled(true) }
     return object : Pcm16Recorder {
         override fun start() {
             record.startRecording()
