@@ -1910,18 +1910,18 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         val hiddenIds = prefs.hiddenIds()
         val devicesCompact = deviceBindings.values
             .filter { it.stableId !in hiddenIds }
+            .sortedBy { it.key }
             .take(24)
             .joinToString(";") { binding ->
                 val display = customNames[binding.stableId] ?: defaultCardName(binding.endpointName, binding.deviceName)
-                val st = deviceStatusesByKey[binding.key]?.summary ?: "未知"
-                "${binding.roomName}:$display[$st]"
+                "${binding.roomName}:$display"
             }
         val scenes = (syncedScenes.map { it.name } + aiScenesMutable.value.map { it.name }).distinct().take(12)
         return buildString {
             append("你是家居AI助手，请用简短纯文本中文回复（勿用**星号）。仅可依据工具真实结果回答，严禁未调用工具或工具失败时谎称已控制成功。")
             append("\n开关/调亮度/调色温请直接调用 control_light（可同时传 action 和 brightness）；查询全屋灯具与设备状态请调用 list_home_devices。")
             append("\n关闭或打开某房间/全屋的所有灯会在本地一次完成；若仍要调用工具，用 set_devices_power，关灯时不要传 on、亮度或色温。")
-            if (devicesCompact.isNotBlank()) append("\n设备:$devicesCompact")
+            if (devicesCompact.isNotBlank()) append("\n设备索引（仅名称，状态必须实时查询）:$devicesCompact")
             if (scenes.isNotEmpty()) append("\n场景:${scenes.joinToString(",")}")
         }
     }
