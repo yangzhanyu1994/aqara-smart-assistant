@@ -328,18 +328,7 @@ object HoldToTalkAsrPolicy {
 
     private fun formatFixed(value: Double): String = String.format(Locale.US, "%.4f", value)
 
-    private fun sanitizeDetail(raw: String?): String {
-        if (raw.isNullOrBlank()) return ""
-        val lower = raw.lowercase(Locale.US)
-        if ("bearer" in lower || "api key" in lower || "apikey" in lower || "authorization" in lower) {
-            return "redacted"
-        }
-        if (TOKEN_LIKE.containsMatchIn(raw)) return "redacted"
-        val kept = raw.filter { ch ->
-            ch.isLetterOrDigit() || ch in '\u4e00'..'\u9fff' || ch in " ._:-"
-        }
-        return kept.trim().take(60)
-    }
-
-    private val TOKEN_LIKE = Regex("[A-Za-z0-9_\\-]{24,}")
+    // Do not persist arbitrary provider or recognizer error text.
+    private fun sanitizeDetail(raw: String?): String =
+        if (raw.isNullOrBlank()) "" else "redacted"
 }
