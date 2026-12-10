@@ -2524,22 +2524,31 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             kotlinx.coroutines.withTimeoutOrNull(12_000L) {
                 val endpoints = controller.discoverAll()
                 if (endpoints != null) {
-                    for (binding in visible) {
-                        coroutineContext.ensureActive()
+                    val matched = visible.mapNotNull { binding ->
                         val exact = endpoints.filter { it.matchesCatalogId(binding.catalogId) }
                         val ep = if (exact.isNotEmpty()) exact.singleOrNull() else endpoints.filter {
                             it.deviceName == binding.deviceName && it.endpointName == binding.endpointName &&
                                 (binding.roomName.isEmpty() || it.roomName == binding.roomName)
                         }.singleOrNull()
-                        if (ep == null) continue
-                        val status = try {
-                            kotlinx.coroutines.withTimeoutOrNull(2_500L) { controller.readStatus(ep.id) }
+                        ep?.let { binding.key to it.id }
+                    }
+                    // Reject ambiguous mappings before issuing reads. Up to six endpoints per
+                    // MCP call, to avoid one request and one model pass for every device.
+                    val unique = matched.groupBy { it.second }.values.mapNotNull { it.singleOrNull() }
+                    for (batch in unique.chunked(6)) {
+                        coroutineContext.ensureActive()
+                        val statuses = try {
+                            kotlinx.coroutines.withTimeoutOrNull(4_000L) {
+                                controller.readStatuses(batch.map { it.second })
+                            }.orEmpty()
                         } catch (c: CancellationException) {
                             throw c
                         } catch (_: Exception) {
-                            null
+                            emptyMap()
                         }
-                        status?.summary?.takeIf { it.isNotBlank() }?.let { fresh[binding.key] = it }
+                        for ((key, endpoint) in batch) {
+                            statuses[endpoint]?.summary?.takeIf { it.isNotBlank() }?.let { fresh[key] = it }
+                        }
                     }
                 }
                 true
