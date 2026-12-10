@@ -48,9 +48,10 @@ internal class AndroidPcmMicrophone(
 
     private val running = AtomicBoolean(false)
 
-    fun newTurn(): Turn = Turn()
+    /** Continuous calls are explicitly opted in; normal turns keep the recording limit. */
+    fun newTurn(continuous: Boolean = false): Turn = Turn(continuous)
 
-    internal inner class Turn {
+    internal inner class Turn(private val continuous: Boolean) {
         private val collected = AtomicBoolean(false)
         private val finished = AtomicBoolean(false)
 
@@ -75,7 +76,7 @@ internal class AndroidPcmMicrophone(
                     requireAccess()
                     opened.start()
                     val started = clockNanos()
-                    capture@ while (clockNanos() - started < MAX_DURATION_NANOS) {
+                    capture@ while (continuous || clockNanos() - started < MAX_DURATION_NANOS) {
                         currentCoroutineContext().ensureActive()
                         requireAccess()
                         val available = pcm.size - length
