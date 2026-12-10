@@ -9,7 +9,7 @@ import kotlin.test.assertTrue
 
 class HoldToTalkAsrPolicyTest {
     @Test
-    fun recordedSpeechIsForwardedInFullAndFallsBackOffMiniCpmV() {
+    fun recordedSpeechIsForwardedInFullButOmniRequiresExplicitSelection() {
         val pcm = tone(durationMs = 500, amplitude = 6000)
         val forwarded = HoldToTalkAsrPolicy.forwardPcm(pcm)
 
@@ -29,12 +29,13 @@ class HoldToTalkAsrPolicyTest {
             systemAvailable = true,
             doubaoReady = false,
         )
-        assertEquals(HoldToTalkEngine.SYSTEM, plan.engine)
-        assertEquals(HoldToTalkEngine.MODELBEST_OMNI, plan.reroutedFrom)
+        assertEquals(HoldToTalkEngine.MODELBEST_OMNI, plan.engine)
+        assertEquals(null, plan.reroutedFrom)
+        assertFalse(HoldToTalkAsrPolicy.canStart(plan, systemAvailable = true, doubaoReady = true))
         assertTrue(plan.reasonCode.contains("minicpm_v"))
         assertTrue(plan.reasonCode.contains("no_audio_encoder"))
         val status = plan.statusLine.orEmpty()
-        assertTrue(status.contains("无音频编码器"))
+        assertTrue(status.contains("手动选择豆包"))
         assertTrue(status.contains("手机系统识别"))
         assertFalse(status.contains("靠近麦克风"))
 
@@ -48,8 +49,8 @@ class HoldToTalkAsrPolicyTest {
         assertTrue(log.contains("model_returned_empty"))
         assertTrue(log.contains("bytes=${pcm.size}"))
         assertTrue(log.contains("audio_nonzero"))
-        assertTrue(log.contains("engine=system"))
-        assertTrue(log.contains("from=modelbest_omni"))
+        assertTrue(log.contains("engine=modelbest_omni"))
+        assertTrue(log.contains("explicit_selection_required"))
         assertFalse(log.contains("Bearer"))
     }
 
@@ -81,7 +82,7 @@ class HoldToTalkAsrPolicyTest {
     }
 
     @Test
-    fun oneSecondChunksKeepTheTailAndDoubaoIsTheSecondFallback() {
+    fun oneSecondChunksKeepTheTailAndCloudFallbackRequiresSelection() {
         val pcm = ByteArray(40_000) { index -> (index % 97).toByte() }
         val forwarded = HoldToTalkAsrPolicy.forwardPcm(pcm, chunkBytes = 32_000)
         assertEquals(listOf(32_000, 8_000), forwarded.chunks.map { it.size })
@@ -93,8 +94,9 @@ class HoldToTalkAsrPolicyTest {
             systemAvailable = false,
             doubaoReady = true,
         )
-        assertEquals(HoldToTalkEngine.DOUBAO, plan.engine)
-        assertEquals(HoldToTalkEngine.MODELBEST_OMNI, plan.reroutedFrom)
+        assertEquals(HoldToTalkEngine.MODELBEST_OMNI, plan.engine)
+        assertEquals(null, plan.reroutedFrom)
+        assertFalse(HoldToTalkAsrPolicy.canStart(plan, systemAvailable = false, doubaoReady = true))
         assertTrue(plan.statusLine.orEmpty().contains("豆包"))
 
         val stuck = HoldToTalkAsrPolicy.plan(
@@ -104,7 +106,7 @@ class HoldToTalkAsrPolicyTest {
             doubaoReady = false,
         )
         assertEquals(HoldToTalkEngine.MODELBEST_OMNI, stuck.engine)
-        assertTrue(stuck.reasonCode.contains("no_fallback"))
+        assertTrue(stuck.reasonCode.contains("explicit_selection_required"))
         assertFalse(stuck.statusLine.orEmpty().contains("靠近麦克风"))
     }
 
@@ -139,6 +141,17 @@ class HoldToTalkAsrPolicyTest {
         assertFalse(log.contains("客厅"))
         assertFalse(log.contains("abcdef"))
         assertFalse(log.contains("private.local"))
+    }
+
+    @Test
+    fun selectedSystemDoesNotUploadToConfiguredCloudAndViceVersa() {
+        val system = HoldToTalkAsrPolicy.plan(HoldToTalkEngine.SYSTEM, null, false, true)
+        assertEquals(HoldToTalkEngine.SYSTEM, system.engine)
+        assertFalse(HoldToTalkAsrPolicy.canStart(system, false, true))
+        val doubao = HoldToTalkAsrPolicy.plan(HoldToTalkEngine.DOUBAO, null, true, false)
+        assertEquals(HoldToTalkEngine.DOUBAO, doubao.engine)
+        assertFalse(HoldToTalkAsrPolicy.canStart(doubao, true, false))
+        assertTrue(HoldToTalkAsrPolicy.canStart(doubao, false, true))
     }
 
     private fun miniCpmV() = LoadedTextModel(
