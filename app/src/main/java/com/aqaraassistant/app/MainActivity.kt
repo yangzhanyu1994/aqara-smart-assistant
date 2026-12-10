@@ -1097,7 +1097,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                             voiceReplyCaptionMutable.value = "已接通面壁实时语音，直接说话即可"
                             realtimeVoiceStateMutable.value = VoiceState.Listening(turnId)
                             if (micCollectJob?.isActive != true) {
-                                val turn = azMicrophone.newTurn(continuous = true)
+                                val turn = azMicrophone.newTurn(continuous = true, echoCancellation = !effectiveIsO5)
                                 micStopInput = { turn.finishInput() }
                                 micCollectJob = launch(Dispatchers.IO) {
                                     try {
