@@ -495,11 +495,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 val stopSignal = standardVoiceOnDeviceStop ?: MutableStateFlow(false)
                 onDeviceSpeechCollector.recognize(stopSignal)
             }
-            VoiceSttProvider.MODELBEST -> {
-                ModelBestRealtimeStt(
-                    keys = { localSpeechKey(VOICE_MODELBEST) },
-                    modelResolver = { resolveVerifiedModelBestSttModelId() },
-                ).recognize(micFrames)
+            VoiceSttProvider.MODELBEST -> kotlinx.coroutines.flow.flow<Transcript> {
+                error("面壁实时通话不提供可靠原文转写，请手动选择豆包或手机系统识别。")
             }
             VoiceSttProvider.DOUBAO -> realtimeAsr.recognize(micFrames)
         }
@@ -609,8 +606,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     private fun holdSttStatus(snapshot: V3LocalHomeState): V3CredentialStatus = when (snapshot.voicePrefs.sttProvider) {
         VoiceSttProvider.DOUBAO -> snapshot.voiceStt
-        VoiceSttProvider.MODELBEST -> snapshot.voiceModelBest
-        VoiceSttProvider.ON_DEVICE -> V3CredentialStatus.Verified
+        VoiceSttProvider.MODELBEST -> V3CredentialStatus.NotConfigured
+        VoiceSttProvider.ON_DEVICE -> if (systemSpeechRecognizerAvailable()) V3CredentialStatus.Verified
+            else V3CredentialStatus.NotConfigured
     }
 
     private fun effectiveSttStatus(snapshot: V3LocalHomeState): V3CredentialStatus = when {
@@ -710,11 +708,12 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         false
     }
 
-    private fun holdEngineReady(engine: HoldToTalkEngine): Boolean = when (engine) {
-        HoldToTalkEngine.SYSTEM -> systemSpeechRecognizerAvailable()
-        HoldToTalkEngine.DOUBAO -> state.value.voiceStt in usableVoiceCredentials
-        HoldToTalkEngine.MODELBEST_OMNI -> state.value.voiceModelBest in usableVoiceCredentials
-    }
+    private fun holdEngineReady(engine: HoldToTalkEngine): Boolean =
+        HoldToTalkAsrPolicy.canStart(
+            HoldToTalkPlan(engine, null, null, "selected"),
+            systemAvailable = systemSpeechRecognizerAvailable(),
+            doubaoReady = state.value.voiceStt in usableVoiceCredentials,
+        )
 
     private fun openAsrAttempt(
         plan: HoldToTalkPlan = currentHoldPlan(),
@@ -733,14 +732,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 onStopRegistered { stopFlag.value = true }
                 onDeviceSpeechCollector.recognize(stopFlag)
             }
-            HoldToTalkEngine.MODELBEST_OMNI -> {
-                val turn = azMicrophone.newTurn()
-                onStopRegistered { turn.finishInput() }
-                ModelBestRealtimeStt(
-                    keys = { localSpeechKey(VOICE_MODELBEST) },
-                    modelResolver = { resolveVerifiedModelBestSttModelId() },
-                ).recognize(meteredFrames(turn.frames, meter))
-            }
+            HoldToTalkEngine.MODELBEST_OMNI -> error("请先明确选择独立语音识别引擎。")
             HoldToTalkEngine.DOUBAO -> {
                 val turn = azMicrophone.newTurn()
                 onStopRegistered { turn.finishInput() }
@@ -882,8 +874,11 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     return@launch
                 }
 
-                val sttKeyOk = prefsSnapshot.sttProvider == VoiceSttProvider.ON_DEVICE ||
-                    !localSpeechKey(VOICE_STT).isNullOrBlank()
+                val sttKeyOk = when (prefsSnapshot.sttProvider) {
+                    VoiceSttProvider.ON_DEVICE -> systemSpeechRecognizerAvailable()
+                    VoiceSttProvider.DOUBAO -> !localSpeechKey(VOICE_STT).isNullOrBlank()
+                    VoiceSttProvider.MODELBEST -> false
+                }
                 val ttsKeyOk = if (prefsSnapshot.ttsProvider == VoiceTtsProvider.MODELBEST) {
                     !localSpeechKey(VOICE_MODELBEST).isNullOrBlank()
                 } else {
@@ -1721,7 +1716,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         val plan = currentHoldPlan()
         if (!holdEngineReady(plan.engine)) {
             val hint = plan.statusLine ?: when (state.value.voicePrefs.sttProvider) {
-                VoiceSttProvider.MODELBEST -> "请先在「我的 → 模型配置」保存面壁 ModelBest 语音 API Key。"
+                VoiceSttProvider.MODELBEST -> "面壁实时通话不提供可靠转写，请在设置中手动选择豆包或手机系统识别。"
                 VoiceSttProvider.DOUBAO -> "请先在「我的 → 模型配置」配置豆包 STT，或切换为面壁/系统语音识别。"
                 VoiceSttProvider.ON_DEVICE -> "请先授权麦克风权限后重试系统语音识别。"
             }
@@ -4769,8 +4764,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     fun removeVoiceModelBest() = changeVoiceCredential(VOICE_MODELBEST, null)
 
     fun cycleVoiceSttProvider() {
-        val entries = VoiceSttProvider.entries
-        val cur = entries.indexOf(state.value.voicePrefs.sttProvider).coerceAtLeast(0)
+        // Legacy ModelBest choice stays visible until the user explicitly changes it.
+        val entries = listOf(VoiceSttProvider.DOUBAO, VoiceSttProvider.ON_DEVICE)
+        val cur = entries.indexOf(state.value.voicePrefs.sttProvider)
         val next = entries[(cur + 1) % entries.size]
         val updated = prefs.updateVoicePreferences { it.copy(sttProvider = next) }
         mutable.update { it.copy(voicePrefs = updated, assistantHint = null) }
