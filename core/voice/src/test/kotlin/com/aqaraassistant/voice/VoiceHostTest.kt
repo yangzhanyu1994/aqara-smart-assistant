@@ -205,11 +205,11 @@ class VoiceHostTest {
         assertEquals(2, sink.enqueued)
         assertTrue(sink.drained)
         assertTrue(sink.aborted)
-        assertEquals(VoiceState.Completed(1, null), host.state.value)
+        assertEquals(VoiceState.Failed(1, VoiceState.Phase.PLAYBACK, null, synthesisFailure = DoubaoTtsFailure.PROTOCOL), host.state.value)
     }
 
     @Test
-    fun synthesisFailureAfterReplyStillCompletesTurn() = runTest {
+    fun synthesisFailureAfterReplyReportsFailure() = runTest {
         val host = VoiceHost(
             this, recognized, VoiceResolver { VoiceResolution.Reply("你好。") },
             DeviceExecutor { error("must not execute") },
@@ -218,11 +218,11 @@ class VoiceHostTest {
         )
         host.start(emptyFlow())
         runCurrent()
-        assertEquals(VoiceState.Completed(1, null), host.state.value)
+        assertEquals(VoiceState.Failed(1, VoiceState.Phase.PLAYBACK, null, synthesisFailure = DoubaoTtsFailure.TRANSPORT), host.state.value)
     }
 
     @Test
-    fun emptySynthesisStillCompletesAfterReplyText() = runTest {
+    fun emptySynthesisReportsProtocolFailure() = runTest {
         val host = VoiceHost(
             this, recognized, VoiceResolver { VoiceResolution.Reply("你好。") },
             DeviceExecutor { error("ordinary conversation must not execute a tool") },
@@ -230,7 +230,32 @@ class VoiceHostTest {
         )
         host.start(emptyFlow())
         runCurrent()
-        assertEquals(VoiceState.Completed(1, null), host.state.value)
+        assertEquals(VoiceState.Failed(1, VoiceState.Phase.PLAYBACK, null, synthesisFailure = DoubaoTtsFailure.PROTOCOL), host.state.value)
+    }
+
+    @Test
+    fun diagnosticRecordsOneTerminalTurnWithoutPrivateText() = runTest {
+        val lines = mutableListOf<String>()
+        val host = VoiceHost(
+            this,
+            StreamingStt { flowOf(Transcript.Final("private-transcript")) },
+            VoiceResolver { VoiceResolution.Reply("private-reply") },
+            DeviceExecutor { error("must not execute") },
+            StreamingTts { flowOf(frame) },
+            Output(),
+            onDiagnostic = { lines.add(it) },
+        )
+        host.start(emptyFlow())
+        runCurrent()
+        assertIs<VoiceState.Completed>(host.state.value)
+        val line = lines.single()
+        assertTrue(line.startsWith("voice status=completed"))
+        assertTrue(Regex("asrMs=[0-9]+").containsMatchIn(line))
+        assertTrue(Regex("resolveMs=[0-9]+").containsMatchIn(line))
+        assertTrue(Regex("firstAudioMs=[0-9]+").containsMatchIn(line))
+        assertTrue(Regex("drainMs=[0-9]+").containsMatchIn(line))
+        assertTrue(line.contains("deviceMs=-1"))
+        assertTrue(!line.contains("private-"))
     }
 
     @Test

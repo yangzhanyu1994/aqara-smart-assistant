@@ -114,11 +114,39 @@ class VoiceHost(
     private val tts: StreamingTts,
     private val output: PlaybackOutput,
     private val deviceSpeech: DeviceSpeech = DeviceSpeech(),
+    private val onDiagnostic: (String) -> Unit = {},
 ) {
     private class Turn(val id: Long) {
         lateinit var job: Job
         var playback: PlaybackOutput.Session? = null
         var terminal: VoiceState? = null
+        val startedAt = System.nanoTime()
+        var recognitionMs: Long? = null
+        var resolutionMs: Long? = null
+        var deviceMs: Long? = null
+        var firstAudioMs: Long? = null
+        var drainMs: Long? = null
+
+        fun elapsedMs(since: Long): Long = ((System.nanoTime() - since) / 1_000_000L).coerceAtLeast(0L)
+
+        fun diagnostic(state: VoiceState): String {
+            val status = when (state) {
+                is VoiceState.Completed -> "completed"
+                is VoiceState.Failed -> "failed"
+                is VoiceState.NoSpeech -> "no_speech"
+                is VoiceState.Interrupted -> "interrupted"
+                else -> "unknown"
+            }
+            val device = when (state) {
+                is VoiceState.Completed -> state.outcome
+                is VoiceState.Failed -> state.outcome
+                else -> null
+            }
+            return "voice status=$status totalMs=${elapsedMs(startedAt)}" +
+                " asrMs=${recognitionMs ?: -1L} resolveMs=${resolutionMs ?: -1L}" +
+                " deviceMs=${deviceMs ?: -1L} firstAudioMs=${firstAudioMs ?: -1L}" +
+                " drainMs=${drainMs ?: -1L} device=${device?.name ?: "none"}"
+        }
     }
 
     private val lock = Any()
@@ -178,13 +206,18 @@ class VoiceHost(
         true
     }
 
-    private fun finish(turn: Turn, newState: VoiceState) = synchronized(lock) {
-        if (turn.terminal != null) return@synchronized
-        turn.terminal = newState
-        if (active === turn) {
-            detach()
-            mutableState.value = newState
+    private fun finish(turn: Turn, newState: VoiceState) {
+        val line = synchronized(lock) {
+            if (turn.terminal != null) return
+            turn.terminal = newState
+            if (active === turn) {
+                detach()
+                mutableState.value = newState
+            }
+            turn.diagnostic(newState)
         }
+        // Diagnostics must never alter the execution result or hold the audio lock.
+        runCatching { onDiagnostic(line) }
     }
 
     /** Plays already-enqueued PCM before teardown when synthesis fails mid-stream. */
@@ -210,6 +243,7 @@ class VoiceHost(
                 it is Transcript.Final
             } as? Transcript.Final
 
+            turn.recognitionMs = turn.elapsedMs(turn.startedAt)
             val transcript = result?.text?.trim().orEmpty()
             if (transcript.isEmpty()) {
                 finish(turn, VoiceState.NoSpeech(turn.id))
@@ -217,19 +251,27 @@ class VoiceHost(
             }
             phase = VoiceState.Phase.RESOLUTION
             if (!transition(turn, VoiceState.Resolving(turn.id))) return
-            val resolution = resolver.resolve(transcript)
+            val resolveStarted = System.nanoTime()
+            val resolution = try {
+                resolver.resolve(transcript)
+            } finally {
+                turn.resolutionMs = turn.elapsedMs(resolveStarted)
+            }
             val replies = when (resolution) {
                 is VoiceResolution.Reply -> flowOf(resolution.text)
                 is VoiceResolution.StreamingReply -> resolution.sentences.buffer(1)
                 is VoiceResolution.DeviceRequest -> {
                     if (!transition(turn, VoiceState.AwaitingDeviceResult(turn.id))) return
                     coroutineContext.ensureActive()
+                    val deviceStarted = System.nanoTime()
                     val reported = try {
                         executor.execute(resolution)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
                         DeviceOutcome.UNKNOWN
+                    } finally {
+                        turn.deviceMs = turn.elapsedMs(deviceStarted)
                     }
                     outcome = reported
                     flowOf(when (reported) {
@@ -254,6 +296,7 @@ class VoiceHost(
                     }
                 }
                 var receivedAudio = false
+                val synthesisStarted = System.nanoTime()
                 tts.synthesize(reply).collect frames@{ frame ->
                     if (frame.bytes.isEmpty()) return@frames
                     receivedAudio = true
@@ -262,6 +305,7 @@ class VoiceHost(
                             throw CancellationException("Playback turn no longer active")
                         }
                         sink.enqueue(frame)
+                        if (turn.firstAudioMs == null) turn.firstAudioMs = turn.elapsedMs(synthesisStarted)
                         if (mutableState.value !is VoiceState.Speaking) {
                             mutableState.value = VoiceState.Speaking(turn.id, outcome)
                         }
@@ -271,7 +315,12 @@ class VoiceHost(
             }
             val sink = checkNotNull(playback) { "No completed speech segment" }
             coroutineContext.ensureActive()
-            sink.drain()
+            val drainStarted = System.nanoTime()
+            try {
+                sink.drain()
+            } finally {
+                turn.drainMs = turn.elapsedMs(drainStarted)
+            }
             coroutineContext.ensureActive()
             finish(turn, VoiceState.Completed(turn.id, outcome))
         } catch (cancelled: CancellationException) {
@@ -290,7 +339,7 @@ class VoiceHost(
         } catch (tts: DoubaoTtsException) {
             if (phase == VoiceState.Phase.PLAYBACK) {
                 drainPlaybackBestEffort(turn)
-                finish(turn, VoiceState.Completed(turn.id, outcome))
+                finish(turn, VoiceState.Failed(turn.id, phase, outcome, synthesisFailure = tts.reason))
             } else {
                 finish(
                     turn,

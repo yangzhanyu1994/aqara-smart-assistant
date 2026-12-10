@@ -78,6 +78,21 @@ data class AgentTurnResult(
     val credentialVerified: Boolean = false,
 )
 
+/**
+ * Fixed-field diagnostic record. Never include prompts, replies, model identifiers,
+ * tool names, tool arguments or raw tool payloads in persistent diagnostics.
+ */
+fun AgentTurnResult.performanceDiagnosticLine(): String = buildString {
+    append("agent status=").append(status.name)
+    append(" local=").append(metrics.isLocalModel)
+    append(" totalMs=").append(metrics.totalMs.coerceAtLeast(0L))
+    append(" ttftMs=").append(metrics.ttftMs?.coerceAtLeast(0L) ?: -1L)
+    append(" calls=").append(metrics.toolCallsCount.coerceAtLeast(0))
+    append(" selected=").append(metrics.selectedToolsCount.coerceAtLeast(0))
+    append(" toolMs=").append(traces.sumOf { it.durationMs.coerceAtLeast(0L) })
+    append(" toolRounds=").append(traces.maxOfOrNull { it.round } ?: 0)
+}
+
 /** 智能体运行约束配置。 */
 data class AgentConfig(
     val maxRounds: Int = 6,

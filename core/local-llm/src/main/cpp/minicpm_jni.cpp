@@ -221,13 +221,12 @@ std::string shorten_gpu_name(const std::string & raw) {
 
 // 返回值：1=继续，0=回调主动中止，-1=Java回调抛出异常
 int emit_bytes(JNIEnv * env, jobject callback, jmethodID on_bytes, const char * data, size_t len) {
-    if (len == 0) return 1;
     jbyteArray arr = env->NewByteArray(static_cast<jsize>(len));
     if (!arr) {
         set_last_error("Failed to allocate byte array for token callback");
         return -1;
     }
-    env->SetByteArrayRegion(arr, 0, static_cast<jsize>(len), reinterpret_cast<const jbyte *>(data));
+    if (len > 0) env->SetByteArrayRegion(arr, 0, static_cast<jsize>(len), reinterpret_cast<const jbyte *>(data));
     jboolean keep_going = env->CallBooleanMethod(callback, on_bytes, arr);
     env->DeleteLocalRef(arr);
     if (env->ExceptionCheck()) {
@@ -560,6 +559,12 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeGenerate(
 
     try {
         ThreadpoolPauseGuard pause_guard{session->threadpool};
+        // Poll Kotlin cancellation even before a visible token is emitted (including warmup).
+        auto check_cancel = [&]() -> int {
+            if (session->cancel_requested.load(std::memory_order_acquire)) return -3;
+            const int rc = emit_bytes(env, callback, on_bytes, nullptr, 0);
+            return rc < 0 ? -5 : (rc == 0 ? -3 : 0);
+        };
         // 1) Tokenize（parse_special=true 以识别 <|im_start|> 等控制标记）
         int32_t n_prompt_est = -llama_tokenize(
             vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
@@ -613,9 +618,9 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeGenerate(
 
         // 2) 分批增量 Prefill（跳过已命中的 Prefix KV Cache）
         for (int32_t offset = static_cast<int32_t>(common_prefix); offset < n_prompt; offset += session->n_batch) {
-            if (session->cancel_requested.load(std::memory_order_acquire)) {
+            if (const int rc = check_cancel(); rc != 0) {
                 session->cached_tokens.clear();
-                return -3; // CANCELLED
+                return rc;
             }
             int32_t chunk = std::min<int32_t>(session->n_batch, n_prompt - offset);
             llama_batch batch = llama_batch_get_one(prompt_tokens.data() + offset, chunk);
@@ -626,6 +631,10 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeGenerate(
             }
         }
 
+        if (const int rc = check_cancel(); rc != 0) {
+            session->cached_tokens.clear();
+            return rc;
+        }
         if (warmup_only) {
             session->cached_tokens = std::move(prompt_tokens);
             set_last_error("");
@@ -664,9 +673,9 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeGenerate(
         char piece_buf[256];
 
         for (int32_t step = 0; step < max_new; ++step) {
-            if (session->cancel_requested.load(std::memory_order_acquire)) {
+            if (const int rc = check_cancel(); rc != 0) {
                 session->cached_tokens.clear();
-                return -3;
+                return rc;
             }
             llama_token next_tok = llama_sampler_sample(sampler, session->ctx, -1);
             if (llama_vocab_is_eog(vocab, next_tok)) {
@@ -739,6 +748,10 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeGenerate(
             }
         }
 
+        if (const int rc = check_cancel(); rc != 0) {
+            session->cached_tokens.clear();
+            return rc;
+        }
         session->cached_tokens = std::move(new_cached_tokens);
         if (generated == 0) {
             set_last_error("Model emitted EOG immediately (0 tokens, n_prompt=" + std::to_string(n_prompt) + ")");

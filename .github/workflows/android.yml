@@ -78,7 +78,7 @@ jobs:
 
   emulator-smoke:
     name: Android 35 emulator launch
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/cursor/') || startsWith(github.head_ref, 'cursor/') || startsWith(github.ref, 'refs/heads/m1/') || startsWith(github.head_ref, 'm1/') || startsWith(github.ref, 'refs/heads/m2/') || startsWith(github.head_ref, 'm2/') || github.ref == 'refs/heads/prep/m3-on-v3' || github.ref == 'refs/heads/prep/m4-voice-v3' || github.ref == 'refs/heads/integration/v3-voice-offline' || github.ref == 'refs/heads/integration/handset-acceptance' || github.ref == 'refs/heads/prep/gemini-text-selection' || github.ref == 'refs/heads/integration/handset-feature-batch'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stability/v1.2.0' || github.head_ref == 'stability/v1.2.0' || startsWith(github.ref, 'refs/heads/cursor/') || startsWith(github.head_ref, 'cursor/') || startsWith(github.ref, 'refs/heads/m1/') || startsWith(github.head_ref, 'm1/') || startsWith(github.ref, 'refs/heads/m2/') || startsWith(github.head_ref, 'm2/') || github.ref == 'refs/heads/prep/m3-on-v3' || github.ref == 'refs/heads/prep/m4-voice-v3' || github.ref == 'refs/heads/integration/v3-voice-offline' || github.ref == 'refs/heads/integration/handset-acceptance' || github.ref == 'refs/heads/prep/gemini-text-selection' || github.ref == 'refs/heads/integration/handset-feature-batch'
     needs: build
     env:
       AQARA_TEST_PACKAGE: ${{ (github.ref == 'refs/heads/integration/handset-feature-batch') && 'com.aqaraassistant.app.v3preview' || 'com.aqaraassistant.app.m1check' }}

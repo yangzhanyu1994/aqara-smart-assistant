@@ -23,6 +23,7 @@ internal fun interface NativeTokenCallback {
 class NativeLlamaEngine : LocalInferenceEngine {
 
     private val mutex = Mutex()
+    private val handleLifetime = Any()
     @Volatile private var handle: Long = 0L
     @Volatile private var currentPath: String? = null
     @Volatile private var nativeLoadError: String? = null
@@ -63,39 +64,29 @@ class NativeLlamaEngine : LocalInferenceEngine {
             return@withContext Result.failure(IllegalStateException(nativeLoadError ?: "原生库不可用"))
         }
         // 进入 mutex 前先中止在途推理，确保切模型立刻响应不卡死
-        val active = handle
-        if (active != 0L) nativeCancel(active)
+        cancelGeneration()
         mutex.withLock {
-            if (handle != 0L) {
-                nativeUnloadModel(handle)
-                handle = 0L
-                currentPath = null
-                backendSummary = ""
-            }
+            clearHandle()
             val optimalThreads = threads.coerceIn(1, Runtime.getRuntime().availableProcessors().coerceIn(2, 6))
             val newHandle = nativeLoadModel(modelPath, contextTokens, optimalThreads, useGpu)
             if (newHandle == 0L) {
                 val err = nativeGetLastError().ifBlank { "模型加载失败" }
                 return@withLock Result.failure(IllegalStateException(err))
             }
-            handle = newHandle
-            currentPath = modelPath
-            backendSummary = nativeGetBackendInfo(newHandle)
+            synchronized(handleLifetime) {
+                currentPath = modelPath
+                backendSummary = nativeGetBackendInfo(newHandle)
+                handle = newHandle
+            }
             Result.success(Unit)
         }
     }
 
     override suspend fun unloadModel() {
         withContext(Dispatchers.IO) {
-            val h = handle
-            if (h != 0L) nativeCancel(h)
+            cancelGeneration()
             mutex.withLock {
-                if (handle != 0L) {
-                    nativeUnloadModel(handle)
-                    handle = 0L
-                    currentPath = null
-                    backendSummary = ""
-                }
+                clearHandle()
             }
         }
     }
@@ -130,10 +121,18 @@ class NativeLlamaEngine : LocalInferenceEngine {
         }
     }
 
-    override fun cancelGeneration() {
+    private fun clearHandle() = synchronized(handleLifetime) {
         val h = handle
-        if (h != 0L) {
-            nativeCancel(h)
+        handle = 0L
+        currentPath = null
+        backendSummary = ""
+        if (h != 0L) nativeUnloadModel(h)
+    }
+
+    override fun cancelGeneration() {
+        synchronized(handleLifetime) {
+            val h = handle
+            if (h != 0L) nativeCancel(h)
         }
     }
 

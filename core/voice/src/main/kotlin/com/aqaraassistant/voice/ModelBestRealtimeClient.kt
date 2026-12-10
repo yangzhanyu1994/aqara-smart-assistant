@@ -184,7 +184,7 @@ class ModelBestRealtimeClient internal constructor(
                         baseMsg
                     }.take(180)
                     if (!closed.getAndSet(true)) {
-                        eventChannel.trySend(ModelBestRealtimeEvent.Error(msg))
+                        publishEvent(ModelBestRealtimeEvent.Error(msg))
                         shutdownInternals()
                     }
                 }
@@ -195,7 +195,7 @@ class ModelBestRealtimeClient internal constructor(
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     if (!closed.getAndSet(true)) {
-                        eventChannel.trySend(ModelBestRealtimeEvent.Closed(reason.ifBlank { null }))
+                        publishEvent(ModelBestRealtimeEvent.Closed(reason.ifBlank { null }))
                         shutdownInternals()
                     }
                 }
@@ -384,7 +384,7 @@ class ModelBestRealtimeClient internal constructor(
                 "session.queued" -> {
                     queueFallbackJob?.cancel()
                     val pos = json["position"]?.jsonPrimitive?.intOrNull
-                    eventChannel.trySend(ModelBestRealtimeEvent.Queued(pos))
+                    publishEvent(ModelBestRealtimeEvent.Queued(pos))
                 }
                 "session.queue_done" -> {
                     queueFallbackJob?.cancel()
@@ -395,20 +395,20 @@ class ModelBestRealtimeClient internal constructor(
                     initSent.set(true)
                     if (created.compareAndSet(false, true)) {
                         startFcUnitTicker()
-                        eventChannel.trySend(ModelBestRealtimeEvent.Ready)
+                        publishEvent(ModelBestRealtimeEvent.Ready)
                     }
                 }
                 "response.spoken.delta" -> {
                     val text = extractSpokenText(json)
                     val pcm24k = decodeAudioDelta(json["audio"]?.jsonPrimitive?.contentOrNull)
                     if (!text.isNullOrEmpty() || (pcm24k != null && pcm24k.isNotEmpty())) {
-                        eventChannel.trySend(ModelBestRealtimeEvent.SpokenDelta(text, pcm24k))
+                        publishEvent(ModelBestRealtimeEvent.SpokenDelta(text, pcm24k))
                     }
                 }
                 "response.spoken.end" -> {
                     val fullText = json["full_text"]?.jsonPrimitive?.contentOrNull
                     val reason = json["reason"]?.jsonPrimitive?.contentOrNull
-                    eventChannel.trySend(ModelBestRealtimeEvent.SpokenEnd(fullText, reason))
+                    publishEvent(ModelBestRealtimeEvent.SpokenEnd(fullText, reason))
                 }
                 "response.tool_call.done" -> {
                     val hasError = json["error"] != null && json["error"] !is kotlinx.serialization.json.JsonNull
@@ -423,13 +423,13 @@ class ModelBestRealtimeClient internal constructor(
                         argsEl is JsonObject -> argsEl.toString()
                         else -> "{}"
                     }
-                    eventChannel.trySend(ModelBestRealtimeEvent.ToolCallRequested(toolCallId, name, argsJson))
+                    publishEvent(ModelBestRealtimeEvent.ToolCallRequested(toolCallId, name, argsJson))
                 }
                 "response.output_text.delta" -> {
                     val text = json["text"]?.jsonPrimitive?.contentOrNull
                         ?: json["delta"]?.jsonPrimitive?.contentOrNull
                     if (!text.isNullOrEmpty()) {
-                        eventChannel.trySend(ModelBestRealtimeEvent.SpokenDelta(text, null))
+                        publishEvent(ModelBestRealtimeEvent.SpokenDelta(text, null))
                     }
                 }
                 "response.output_audio.delta" -> {
@@ -437,7 +437,7 @@ class ModelBestRealtimeClient internal constructor(
                         ?: json["delta"]?.jsonPrimitive?.contentOrNull
                     val pcm24k = decodeAudioDelta(b64)
                     if (pcm24k != null && pcm24k.isNotEmpty()) {
-                        eventChannel.trySend(ModelBestRealtimeEvent.SpokenDelta(null, pcm24k))
+                        publishEvent(ModelBestRealtimeEvent.SpokenDelta(null, pcm24k))
                     }
                 }
                 "response.output.delta" -> {
@@ -445,7 +445,7 @@ class ModelBestRealtimeClient internal constructor(
                         "text" -> {
                             val text = json["text"]?.jsonPrimitive?.contentOrNull
                             if (!text.isNullOrEmpty()) {
-                                eventChannel.trySend(ModelBestRealtimeEvent.SpokenDelta(text, null))
+                                publishEvent(ModelBestRealtimeEvent.SpokenDelta(text, null))
                             }
                         }
                         "audio" -> {
@@ -453,28 +453,28 @@ class ModelBestRealtimeClient internal constructor(
                                 ?: json["delta"]?.jsonPrimitive?.contentOrNull
                             val pcm24k = decodeAudioDelta(b64)
                             if (pcm24k != null && pcm24k.isNotEmpty()) {
-                                eventChannel.trySend(ModelBestRealtimeEvent.SpokenDelta(null, pcm24k))
+                                publishEvent(ModelBestRealtimeEvent.SpokenDelta(null, pcm24k))
                             }
                         }
                         "listen" -> {
                             val t = json["text"]?.jsonPrimitive?.contentOrNull
                                 ?: json["transcript"]?.jsonPrimitive?.contentOrNull
-                            eventChannel.trySend(ModelBestRealtimeEvent.Listening(t))
+                            publishEvent(ModelBestRealtimeEvent.Listening(t))
                         }
                     }
                 }
                 "response.listen" -> {
                     val t = json["text"]?.jsonPrimitive?.contentOrNull
                         ?: json["transcript"]?.jsonPrimitive?.contentOrNull
-                    eventChannel.trySend(ModelBestRealtimeEvent.Listening(t))
+                    publishEvent(ModelBestRealtimeEvent.Listening(t))
                 }
                 "response.done" -> {
                     val full = json["full_text"]?.jsonPrimitive?.contentOrNull
-                    eventChannel.trySend(ModelBestRealtimeEvent.SpokenEnd(full, "turn_eos"))
+                    publishEvent(ModelBestRealtimeEvent.SpokenEnd(full, "turn_eos"))
                 }
                 "response.warning" -> {
                     val msg = json["message"]?.jsonPrimitive?.contentOrNull ?: type
-                    eventChannel.trySend(ModelBestRealtimeEvent.Warning(msg))
+                    publishEvent(ModelBestRealtimeEvent.Warning(msg))
                 }
                 "error" -> {
                     val msg = json["message"]?.jsonPrimitive?.contentOrNull
@@ -482,14 +482,14 @@ class ModelBestRealtimeClient internal constructor(
                         ?: json["code"]?.jsonPrimitive?.contentOrNull
                         ?: "ModelBest 实时会话错误"
                     if (!closed.getAndSet(true)) {
-                        eventChannel.trySend(ModelBestRealtimeEvent.Error(msg))
+                        publishEvent(ModelBestRealtimeEvent.Error(msg))
                         shutdownInternals()
                     }
                 }
                 "session.closed" -> {
                     val reason = json["reason"]?.jsonPrimitive?.contentOrNull
                     if (!closed.getAndSet(true)) {
-                        eventChannel.trySend(ModelBestRealtimeEvent.Closed(reason))
+                        publishEvent(ModelBestRealtimeEvent.Closed(reason))
                         shutdownInternals()
                     }
                 }
@@ -529,7 +529,24 @@ class ModelBestRealtimeClient internal constructor(
 
         private fun sendJson(obj: JsonObject) {
             if (closed.get()) return
-            runCatching { webSocket?.send(obj.toString()) }
+            val accepted = runCatching { webSocket?.send(obj.toString()) == true }.getOrDefault(false)
+            if (!accepted && closed.compareAndSet(false, true)) {
+                publishEvent(ModelBestRealtimeEvent.Error("实时语音连接发送失败"))
+                webSocket?.cancel()
+                shutdownInternals()
+            }
+        }
+
+        // Fail the session explicitly if the bounded consumer queue cannot keep up.
+        // Never silently discard tool requests, speech boundaries or audio chunks.
+        private fun publishEvent(event: ModelBestRealtimeEvent) {
+            val result = eventChannel.trySend(event)
+            if (result.isFailure && !result.isClosed) {
+                closed.set(true)
+                eventChannel.close(IllegalStateException("Realtime event queue overflow"))
+                webSocket?.cancel()
+                shutdownInternals()
+            }
         }
 
         private fun shutdownInternals() {

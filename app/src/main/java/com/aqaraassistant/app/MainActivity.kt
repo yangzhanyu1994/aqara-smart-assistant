@@ -107,6 +107,7 @@ import com.aqaraassistant.app.aqaramcp.McpToolRiskLevel
 import com.aqaraassistant.agent.AgentConfig
 import com.aqaraassistant.agent.AgentExecutionStatus
 import com.aqaraassistant.agent.AgentStepTrace
+import com.aqaraassistant.agent.performanceDiagnosticLine
 import com.aqaraassistant.agent.AgentToolExecutor
 import com.aqaraassistant.agent.BulkLightBatch
 import com.aqaraassistant.agent.BulkLightCommand
@@ -526,6 +527,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         resolver = VoiceResolver { heard -> resolveVoiceTurn(heard) },
         executor = DeviceExecutor { DeviceOutcome.REJECTED },
         output = azPlayback,
+        onDiagnostic = { android.util.Log.i("AqaraPerformance", it) },
     )
     private val realtimeVoiceStateMutable = MutableStateFlow<VoiceState>(VoiceState.Idle)
     private val realtimeTurnSeq = AtomicLong(10_000L)
@@ -2650,6 +2652,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             )
             activeToolStatusMutable.value = null
             lastAgentTracesMutable.value = result.traces
+            android.util.Log.i("AqaraPerformance", result.performanceDiagnosticLine())
 
             val displayReply = if (isHybridFallback && result.reply.isNotBlank()) {
                 "${result.reply}\n\n（由混合模式授权云端回退：$modelLabel）"

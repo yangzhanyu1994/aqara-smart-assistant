@@ -35,7 +35,7 @@ class SmartHomeAgentOrchestrator(
         onRoundStarting: suspend (round: Int, bubbleText: String) -> Unit = { _, _ -> },
         onToolExecuting: suspend (toolName: String) -> Unit = {},
     ): AgentTurnResult {
-        val startedAt = System.currentTimeMillis()
+        val startedAt = (System.nanoTime() / 1_000_000L)
         var firstTokenAt: Long? = null
         val history = messages.toMutableList()
         val allowedToolNames = selectedTools.map { it.name }.toSet()
@@ -73,7 +73,7 @@ class SmartHomeAgentOrchestrator(
                     when (event) {
                         is LlmEvent.TextDelta -> {
                             if (firstTokenAt == null && event.text.isNotEmpty()) {
-                                firstTokenAt = System.currentTimeMillis()
+                                firstTokenAt = (System.nanoTime() / 1_000_000L)
                             }
                             val remaining = 4_000 - buffer.length
                             if (remaining > 0) buffer.append(event.text.take(remaining))
@@ -144,7 +144,7 @@ class SmartHomeAgentOrchestrator(
 
                         totalToolCalls++
                         onToolExecuting(proposal.name)
-                        val toolStart = System.currentTimeMillis()
+                        val toolStart = (System.nanoTime() / 1_000_000L)
                         val outcome = try {
                             withTimeoutOrNull(config.singleToolTimeoutMs) {
                                 executor.execute(proposal, approvedConfirmationId)
@@ -154,7 +154,7 @@ class SmartHomeAgentOrchestrator(
                         } catch (_: Exception) {
                             ToolExecutionOutcome.Failed("工具「${proposal.name}」执行遇到参数或内部异常。")
                         }
-                        val toolElapsed = System.currentTimeMillis() - toolStart
+                        val toolElapsed = (System.nanoTime() / 1_000_000L) - toolStart
 
                         when (outcome) {
                             is ToolExecutionOutcome.NeedsConfirmation -> {
@@ -417,7 +417,7 @@ class SmartHomeAgentOrchestrator(
         isLocalModel = config.isLocalModel,
         modelName = modelName,
         ttftMs = firstTokenAt?.let { (it - startedAt).coerceAtLeast(0L) },
-        totalMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(0L),
+        totalMs = ((System.nanoTime() / 1_000_000L) - startedAt).coerceAtLeast(0L),
         toolCallsCount = toolCalls,
         selectedToolsCount = selectedTools,
     )
