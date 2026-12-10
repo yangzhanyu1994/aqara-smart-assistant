@@ -187,6 +187,25 @@ class McpSecurityHardeningTest {
         assertEquals(AqaraPower.ON, verifiedResult.actualStatus?.power)
     }
 
+    @Test
+    fun batchStatusReadsOnceAndNeverAssignsSingleReturnedRowToMissingDevice() = runBlocking {
+        val session = ScriptedAqaraSession(ArrayDeque(listOf(statusReply("ep-1", "{'on_off': 'on'}"))))
+        val controller = AqaraDeviceController(
+            factory = McpSessionFactory { _, _ -> session },
+            credentials = McpCredentialProvider { "tok" },
+        )
+        try {
+            val statuses = controller.readStatuses(listOf("ep-1", "ep-2"))
+            assertEquals(setOf("ep-1"), statuses.keys)
+            assertEquals(AqaraPower.ON, statuses["ep-1"]?.power)
+            assertNull(statuses["ep-2"])
+            assertEquals(1, session.readCount)
+            assertEquals(0, session.writeCount)
+        } finally {
+            controller.close()
+        }
+    }
+
     private fun statusReply(epId: String, statusStr: String): McpToolReply = McpToolReply(
         buildJsonObject {
             put(
@@ -210,6 +229,8 @@ class McpSecurityHardeningTest {
     ) : McpSession {
         var writeCount = 0
             private set
+        var readCount = 0
+            private set
 
         override suspend fun listTools(cursor: String?): McpToolPage = McpToolPage(
             listOf("device_base_inquiry", "device_status_inquiry", "device_status_control")
@@ -226,7 +247,10 @@ class McpSecurityHardeningTest {
                     },
                 )
             }
-            "device_status_inquiry" -> statusReplies.removeFirstOrNull() ?: McpToolReply(JsonObject(emptyMap()))
+            "device_status_inquiry" -> {
+                readCount++
+                statusReplies.removeFirstOrNull() ?: McpToolReply(JsonObject(emptyMap()))
+            }
             else -> McpToolReply(JsonObject(emptyMap()))
         }
 
