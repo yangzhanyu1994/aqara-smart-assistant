@@ -290,7 +290,7 @@ class VoiceHost(
         } catch (tts: DoubaoTtsException) {
             if (phase == VoiceState.Phase.PLAYBACK) {
                 drainPlaybackBestEffort(turn)
-                finish(turn, VoiceState.Completed(turn.id, outcome))
+                finish(turn, VoiceState.Failed(turn.id, phase, outcome, synthesisFailure = tts.reason))
             } else {
                 finish(
                     turn,
