@@ -104,6 +104,13 @@ class ModelBestRealtimeClient internal constructor(
             "缺少有效的 ModelBest API Key"
         }
         val effectiveMode = if (config.fcDuplex) "audio" else config.mode.ifBlank { "audio" }
+        if (!config.fcDuplex && !ModelBestModelCatalog.isO5ModelId(config.model) &&
+            effectiveMode == "audio" && config.generateAudio && config.ttsPromptAudioWav16kBase64 != null
+        ) {
+            require(ModelBestVoiceReference.toFloat32Base64(config.ttsPromptAudioWav16kBase64) != null) {
+                "O4.5 参考音频格式无效或没有有效声音"
+            }
+        }
         val httpBase = config.endpointBaseUrl
             .replaceFirst("wss://", "https://")
             .replaceFirst("ws://", "http://")
@@ -203,6 +210,7 @@ class ModelBestRealtimeClient internal constructor(
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     if (!closed.getAndSet(true)) {
+                        finishO45Output("socket_closed")
                         publishEvent(ModelBestRealtimeEvent.Closed(reason.ifBlank { null }))
                         shutdownInternals()
                     }
@@ -433,9 +441,11 @@ class ModelBestRealtimeClient internal constructor(
                     }
                 }
                 "response.spoken.end" -> {
-                    val fullText = json["full_text"]?.jsonPrimitive?.contentOrNull
-                    val reason = json["reason"]?.jsonPrimitive?.contentOrNull
-                    publishEvent(ModelBestRealtimeEvent.SpokenEnd(fullText, reason))
+                    if (!o45Audio || !o45DocumentedOutput) {
+                        val fullText = json["full_text"]?.jsonPrimitive?.contentOrNull
+                        val reason = json["reason"]?.jsonPrimitive?.contentOrNull
+                        publishEvent(ModelBestRealtimeEvent.SpokenEnd(fullText, reason))
+                    }
                 }
                 "response.tool_call.done" -> {
                     val hasError = json["error"] != null && json["error"] !is kotlinx.serialization.json.JsonNull
