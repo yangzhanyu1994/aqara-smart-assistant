@@ -919,29 +919,41 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private suspend fun buildOrLoadModelBestRefWavBase64(modelId: String, apiKey: String): String? =
+    private suspend fun buildOrLoadModelBestRefWavBase64(modelId: String, style: String, apiKey: String): String? =
         withContext(Dispatchers.IO) {
-            val cacheFile = File(getApplication<Application>().filesDir, "modelbest_ref_16k.wav")
-            if (cacheFile.exists() && cacheFile.length() > 1024L) {
-                return@withContext Base64.getEncoder().encodeToString(cacheFile.readBytes())
-            }
-            return@withContext runCatching {
-                val tts = ModelBestStreamingTts(keys = { apiKey }, model = modelId)
-                val pcmOut = ByteArrayOutputStream()
-                tts.synthesize("你好，我是智能家居语音助手。").collect { frame ->
-                    if (pcmOut.size() < 24_000 * 2 * 4) {
-                        pcmOut.write(frame.bytes)
+            val reference = com.aqaraassistant.voice.ModelBestVoiceReference
+            val cacheFile = File(getApplication<Application>().filesDir, reference.cacheName(modelId, style))
+            val atomic = android.util.AtomicFile(cacheFile)
+            try {
+                if (cacheFile.exists() && cacheFile.length() in 1L..128_044L) {
+                    val cached = atomic.readFully()
+                    if (reference.isUsable(cached)) {
+                        return@withContext Base64.getEncoder().encodeToString(cached)
                     }
                 }
-                val raw24k = pcmOut.toByteArray()
-                if (raw24k.isEmpty()) return@runCatching null
-                val wav16k = ModelBestAudioCodec.encodePcm16ToWav16k(
-                    pcm16Le = raw24k,
-                    sourceSampleRate = ModelBestAudioCodec.OUTPUT_SAMPLE_RATE_HZ,
-                )
-                cacheFile.writeBytes(wav16k)
+                val tts = ModelBestStreamingTts(keys = { apiKey }, model = modelId, stylePrefix = style)
+                val pcmOut = ByteArrayOutputStream()
+                tts.synthesize("你好，我是智能家居语音助手。").collect { frame ->
+                    val remaining = reference.MAX_PCM24K_BYTES - pcmOut.size()
+                    val count = minOf(remaining, frame.bytes.size).let { it - it % 2 }
+                    if (count > 0) pcmOut.write(frame.bytes, 0, count)
+                }
+                val wav16k = reference.fromPcm24k(pcmOut.toByteArray()) ?: return@withContext null
+                coroutineContext.ensureActive()
+                val output = atomic.startWrite()
+                try {
+                    output.write(wav16k)
+                    atomic.finishWrite(output)
+                } catch (e: Exception) {
+                    atomic.failWrite(output)
+                    throw e
+                }
                 Base64.getEncoder().encodeToString(wav16k)
-            }.getOrNull()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                null
+            }
         }
 
     private fun buildModelBestFunctionTools(): List<JsonObject> {
@@ -1018,7 +1030,11 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
                 voiceReplyCaptionMutable.value = "正在连接面壁实时语音（$effectiveModelId）…"
                 val refWavB64 = if (effectiveIsO5) {
-                    buildOrLoadModelBestRefWavBase64(prefsSnapshot.modelBestTtsModel, apiKey)
+                    buildOrLoadModelBestRefWavBase64(
+                        prefsSnapshot.modelBestTtsModel,
+                        prefsSnapshot.modelBestTtsStyle,
+                        apiKey,
+                    ) ?: error("面壁参考音色未准备好，请重连，或选择标准通话管线与固定豆包音色。")
                 } else {
                     null
                 }
