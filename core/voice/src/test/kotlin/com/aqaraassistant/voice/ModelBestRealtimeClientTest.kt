@@ -346,4 +346,90 @@ class ModelBestRealtimeClientTest {
         }
     }
 
+
+    @Test
+    fun o45DocumentedDuplexKeepsAllSentencesAndAudioUntilListenAcrossThirtyTurns(): Unit = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        var session: ModelBestRealtimeSession? = null
+        var pump: kotlinx.coroutines.Job? = null
+        try {
+            val referencePcm = ByteArray(48_000) { if (it % 2 == 0) 0 else 16 }
+            val wav = requireNotNull(ModelBestVoiceReference.fromPcm24k(referencePcm))
+            val expectedReference = ModelBestAudioCodec.pcm16ToFloat32Bytes(wav.copyOfRange(44, wav.size))
+            val receivedInit = kotlinx.coroutines.CompletableDeferred<JsonObject>()
+            val audio1 = ModelBestAudioCodec.pcm16ToFloat32Bytes(ByteArray(480) { 1 })
+            val audio2 = ModelBestAudioCodec.pcm16ToFloat32Bytes(ByteArray(960) { 2 })
+            val b64First = Base64.getEncoder().encodeToString(audio1)
+            val b64Second = Base64.getEncoder().encodeToString(audio2)
+            val turns = java.util.concurrent.atomic.AtomicInteger()
+            server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    webSocket.send("""{"type":"session.queue_done"}""")
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    val frame = Json.parseToJsonElement(text).jsonObject
+                    when (frame["type"]?.jsonPrimitive?.content) {
+                        "session.init" -> {
+                            receivedInit.complete(frame)
+                            webSocket.send("""{"type":"session.created"}""")
+                            webSocket.send("""{"type":"response.output.delta","kind":"listen"}""")
+                        }
+                        "input.append" -> {
+                            val i = turns.incrementAndGet()
+                            webSocket.send("""{"type":"response.output.delta","kind":"text","response_id":"r-${i}-1","text":"第一句话。"}""")
+                            webSocket.send("""{"type":"response.output.delta","kind":"audio","response_id":"r-${i}-1","audio":"$b64First"}""")
+                            // A non-protocol completion event must not truncate this reply.
+                            webSocket.send("""{"type":"response.done","full_text":"第一句话。"}""")
+                            webSocket.send("""{"type":"response.output.delta","kind":"text","response_id":"r-${i}-2","text":"第二句话。"}""")
+                            webSocket.send("""{"type":"response.output.delta","kind":"audio","response_id":"r-${i}-2","audio":"$b64Second"}""")
+                            webSocket.send("""{"type":"response.output.delta","kind":"listen"}""")
+                        }
+                        "session.close" -> webSocket.close(1000, "bye")
+                    }
+                }
+            }))
+            val opened = ModelBestRealtimeClient(OkHttpClient(), { "mock-key" }).connect(
+                ModelBestRealtimeConfig(
+                    model = ModelBestRealtimeConfig.DEFAULT_O45_MODEL,
+                    fcDuplex = false,
+                    ttsPromptAudioWav16kBase64 = Base64.getEncoder().encodeToString(wav),
+                    endpointBaseUrl = server.url("/v1/realtime").toString().replaceFirst("http://", "ws://"),
+                ),
+            )
+            session = opened
+            val events = Channel<ModelBestRealtimeEvent>(Channel.UNLIMITED)
+            pump = launch { opened.events.collect { events.send(it) } }
+            withTimeout(15_000L) {
+                val payload = receivedInit.await()["payload"]!!.jsonObject
+                val voice = payload["voice"]!!.jsonObject
+                for (key in listOf("ref_audio_base64", "tts_ref_audio_base64")) {
+                    assertTrue(expectedReference.contentEquals(Base64.getDecoder().decode(voice[key]!!.jsonPrimitive.content)))
+                }
+                assertEquals(ModelBestRealtimeEvent.Ready, events.receive())
+                assertEquals(ModelBestRealtimeEvent.Listening(null), events.receive())
+                repeat(30) {
+                    opened.sendAudioPcm16k(ByteArray(32_000) { 1 })
+                    val firstText = events.receive() as ModelBestRealtimeEvent.SpokenDelta
+                    val firstAudio = events.receive() as ModelBestRealtimeEvent.SpokenDelta
+                    val secondText = events.receive() as ModelBestRealtimeEvent.SpokenDelta
+                    val secondAudio = events.receive() as ModelBestRealtimeEvent.SpokenDelta
+                    assertEquals("第一句话。", firstText.text)
+                    assertEquals("第二句话。", secondText.text)
+                    assertTrue(ModelBestAudioCodec.float32BytesToPcm16(audio1).contentEquals(firstAudio.pcm24k!!))
+                    assertTrue(ModelBestAudioCodec.float32BytesToPcm16(audio2).contentEquals(secondAudio.pcm24k!!))
+                    assertEquals(ModelBestRealtimeEvent.SpokenEnd(null, "listen"), events.receive())
+                    assertEquals(ModelBestRealtimeEvent.Listening(null), events.receive())
+                }
+            }
+            assertEquals(30, turns.get())
+            opened.close()
+        } finally {
+            session?.close()
+            pump?.cancel()
+            server.shutdown()
+        }
+    }
+
 }

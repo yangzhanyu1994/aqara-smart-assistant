@@ -988,6 +988,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             var ownedSession: ModelBestRealtimeSession? = null
             var activePlayback: com.aqaraassistant.voice.PlaybackOutput.Session? = null
             var drainingPlayback: com.aqaraassistant.voice.PlaybackOutput.Session? = null
+            var drainJob: Job? = null
             try {
                 var effectiveModelId = modelId
                 var effectiveIsO5 = isO5
@@ -1029,20 +1030,22 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 }
 
                 voiceReplyCaptionMutable.value = "正在连接面壁实时语音（$effectiveModelId）…"
-                val refWavB64 = if (effectiveIsO5) {
-                    buildOrLoadModelBestRefWavBase64(
-                        prefsSnapshot.modelBestTtsModel,
-                        prefsSnapshot.modelBestTtsStyle,
-                        apiKey,
-                    ) ?: error("面壁参考音色未准备好，请重连，或选择标准通话管线与固定豆包音色。")
-                } else {
-                    null
-                }
+                // O4.5 uses a stable reference too; the client converts the validated
+                // canonical WAV to the raw float32 PCM required by its own protocol.
+                val referenceStyle = if (!effectiveIsO5 && prefsSnapshot.modelBestTtsStyle.isBlank()) {
+                    "(温柔、语速平缓)"
+                } else prefsSnapshot.modelBestTtsStyle
+                voiceReplyCaptionMutable.value = "正在准备固定参考音色…"
+                val refWavB64 = kotlinx.coroutines.withTimeoutOrNull(25_000L) {
+                    buildOrLoadModelBestRefWavBase64(prefsSnapshot.modelBestTtsModel, referenceStyle, apiKey)
+                } ?: error("面壁参考音色未准备好，请重连，或选择标准通话管线与固定豆包音色。")
                 val client = ModelBestRealtimeClient { apiKey }
                 val config = ModelBestRealtimeConfig(
                     model = effectiveModelId,
                     fcDuplex = effectiveIsO5,
-                    systemPrompt = buildCompactLocalHomeContextPrompt() + "\n请用自然简短的口语回复。",
+                    systemPrompt = buildCompactLocalHomeContextPrompt() +
+                        "\n请用自然简短的口语回复。" +
+                        if (effectiveIsO5) "" else "保持参考音色，语速适中、语调平稳、情绪温和；完整读出回答，不要突然改换声线或大声喊叫。",
                     tools = if (effectiveIsO5) buildModelBestFunctionTools() else emptyList(),
                     ttsPromptAudioWav16kBase64 = refWavB64,
                 )
@@ -1052,6 +1055,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 val replyBuffer = StringBuilder()
                 var pendingUserTranscript: String? = null
                 var committedUserTranscript: String? = null
+                var suppressInterruptedAudio = false
+                val playbackInProgress = java.util.concurrent.atomic.AtomicBoolean(false)
+                var receivedPcmBytes = 0L
 
                 // Only provider-supplied user text is saved; never invent a transcript
                 // when the native realtime model sends an audio-only/listen event.
@@ -1064,12 +1070,17 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     }
                 }
 
-                fun ensurePlayback(): com.aqaraassistant.voice.PlaybackOutput.Session {
+                suspend fun ensurePlayback(): com.aqaraassistant.voice.PlaybackOutput.Session {
                     val existing = activePlayback
                     if (existing != null && modelBestPlaybackSession === existing) return existing
-                    // A new response supersedes interrupted or still-draining audio.
                     existing?.abort()
-                    drainingPlayback?.abort()
+                    if (!effectiveIsO5) {
+                        // Never cancel a normally completed O4.5 interval just because
+                        // the next interval is already arriving over the network.
+                        drainJob?.join()
+                    } else {
+                        drainingPlayback?.abort()
+                    }
                     drainingPlayback = null
                     return azPlayback.open().also {
                         activePlayback = it
@@ -1086,12 +1097,17 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                             voiceReplyCaptionMutable.value = "已接通面壁实时语音，直接说话即可"
                             realtimeVoiceStateMutable.value = VoiceState.Listening(turnId)
                             if (micCollectJob?.isActive != true) {
-                                val turn = azMicrophone.newTurn(continuous = true)
+                                val turn = azMicrophone.newTurn(continuous = true, echoCancellation = !effectiveIsO5)
                                 micStopInput = { turn.finishInput() }
                                 micCollectJob = launch(Dispatchers.IO) {
                                     try {
                                         turn.frames.collect { frame ->
-                                            session.sendAudioPcm16k(frame.bytes)
+                                            // If the user disabled voice interruption, suppress
+                                            // speaker leakage but keep duplex input cadence alive.
+                                            val bytes = if (!effectiveIsO5 && playbackInProgress.get() &&
+                                                !prefsSnapshot.allowInterrupt
+                                            ) ByteArray(frame.bytes.size) else frame.bytes
+                                            session.sendAudioPcm16k(bytes)
                                         }
                                         // A real-time session must not silently lose its microphone.
                                         error("Continuous microphone ended")
@@ -1132,8 +1148,17 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                             }
                             val pcm = ev.pcm24k
                             if (pcm != null && pcm.isNotEmpty()) {
-                                realtimeVoiceStateMutable.value = VoiceState.Speaking(turnId, null)
-                                ensurePlayback().enqueue(com.aqaraassistant.voice.AudioFrame(pcm))
+                                if (!effectiveIsO5 && activePlayback != null && modelBestPlaybackSession == null) {
+                                    // Explicit tap-to-interrupt invalidated this interval.
+                                    suppressInterruptedAudio = true
+                                }
+                                if (!suppressInterruptedAudio) {
+                                    val sink = ensurePlayback()
+                                    playbackInProgress.set(true)
+                                    realtimeVoiceStateMutable.value = VoiceState.Speaking(turnId, null)
+                                    sink.enqueue(com.aqaraassistant.voice.AudioFrame(pcm))
+                                    receivedPcmBytes += pcm.size.toLong()
+                                }
                             }
                         }
                         is ModelBestRealtimeEvent.SpokenEnd -> {
@@ -1147,11 +1172,16 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                             pendingUserTranscript = null
                             committedUserTranscript = null
                             voiceUserCaptionMutable.value = null
+                            if (!effectiveIsO5) {
+                                android.util.Log.d("ModelBestO45", "interval_end pcm_ms=${receivedPcmBytes / 48L} interrupted=$suppressInterruptedAudio")
+                            }
+                            receivedPcmBytes = 0L
+                            suppressInterruptedAudio = false
                             activePlayback?.let { sink ->
                                 activePlayback = null
                                 drainingPlayback?.abort()
                                 drainingPlayback = sink
-                                launch {
+                                drainJob = launch {
                                     try {
                                         sink.drain()
                                     } catch (c: CancellationException) {
@@ -1165,6 +1195,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                                         if (drainingPlayback === sink) {
                                             drainingPlayback = null
                                             if (modelBestPlaybackSession === sink) modelBestPlaybackSession = null
+                                            if (activePlayback == null) playbackInProgress.set(false)
                                             if (modelBestRealtimeSession === session && activePlayback == null &&
                                                 realtimeVoiceStateMutable.value !is VoiceState.Failed
                                             ) {
@@ -1175,6 +1206,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                                 }
                             } ?: run {
                                 if (drainingPlayback == null && realtimeVoiceStateMutable.value !is VoiceState.Failed) {
+                                    playbackInProgress.set(false)
                                     realtimeVoiceStateMutable.value = VoiceState.Listening(turnId)
                                 }
                             }
@@ -1220,6 +1252,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                             realtimeVoiceStateMutable.value = VoiceState.Failed(turnId, VoiceState.Phase.RESOLUTION, null)
                         }
                         is ModelBestRealtimeEvent.Closed -> {
+                            if (!effectiveIsO5) drainJob?.join()
                             if (voiceCallActiveMutable.value && realtimeVoiceStateMutable.value !is VoiceState.Failed) {
                                 realtimeVoiceStateMutable.value = VoiceState.Idle
                             }
