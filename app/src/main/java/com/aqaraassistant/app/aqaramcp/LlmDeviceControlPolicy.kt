@@ -231,7 +231,7 @@ object LlmDeviceControlPolicy {
     private val allLightsQueries = setOf(
         "所有灯", "全部灯", "全屋灯", "全屋的灯", "全部灯具", "所有灯具",
         "家中所有灯", "家里所有灯", "全屋灯光", "所有灯光", "全部照明",
-        "灯", "alllights", "all",
+        "alllights", "all",
     )
 
     /**

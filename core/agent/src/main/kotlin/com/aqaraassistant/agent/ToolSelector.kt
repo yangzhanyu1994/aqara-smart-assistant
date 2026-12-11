@@ -46,6 +46,9 @@ object ToolSelector {
         "日志", "记录", "刚才", "操作历史",
     )
 
+    private val hostOnly = Regex("^(请)?(帮我)?(记住[^，。！？?]{1,72}|现在几点了?|今天星期几|今天几号|今天几月几号)[。？?]?$")
+    fun isHostOnlyRequest(prompt: String): Boolean = hostOnly.matches(prompt.trim())
+
     fun selectToolsForPrompt(
         prompt: String,
         allTools: List<LlmToolDefinition>,
@@ -54,7 +57,13 @@ object ToolSelector {
         maxCloudTools: Int = 32,
     ): List<LlmToolDefinition> {
         if (allTools.isEmpty()) return emptyList()
-        val lower = prompt.lowercase()
+        val lower = prompt.trim().lowercase()
+        if (isHostOnlyRequest(prompt)) {
+            val names = if ("记住" in lower) listOf("save_memory_fact", "query_memory_graph")
+                else listOf("get_current_time")
+            return names.mapNotNull { name -> allTools.firstOrNull { it.name == name } }
+                .take(if (isLocalModel) maxLocalTools else maxCloudTools)
+        }
         // Reserve slots before device words in the embedded action consume them.
         val schedule = automationKeywords.any { lower.contains(it) } || "延迟" in lower
         val remember = memoryKeywords.any { lower.contains(it) }

@@ -46,6 +46,16 @@ class LightCommandsTest {
         }
     }
 
+    @Test fun localTimeRequestSkipsDeviceDiscovery() {
+        val tools = listOf("control_light", "get_current_time", "run_scene")
+            .map { LlmToolDefinition(it, it, JsonObject(emptyMap())) }
+        for (local in listOf(true, false)) {
+            assertEquals(listOf("get_current_time"),
+                ToolSelector.selectToolsForPrompt("现在几点了？", tools, local).map { it.name })
+        }
+        assertTrue(!ToolSelector.isHostOnlyRequest("现在几点了，关灯"))
+    }
+
     @Test fun relativeRequiresFreshFocus() {
         val last = LightCommands.Focus("1", "客厅主灯", 10L, 40, 60)
         assertEquals(30, LightCommands.follow("再暗一点", last, 90_010L)?.percent)

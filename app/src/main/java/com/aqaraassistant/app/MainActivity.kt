@@ -2288,8 +2288,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         val all = deviceBindings.values.filter { it.stableId !in hidden }
         val inRoom = if (room.isNotEmpty()) all.filter { it.roomName.equals(room, true) } else all
         if (q.contains("所有") || q.contains("全部") || q.equals("all_lights", true) || q.equals("all", true)) {
-            val lights = inRoom.filter { it.isLight || it.switchable }
-            return if (lights.isNotEmpty()) lights else inRoom
+            val lights = inRoom.filter { it.isLight }
+            return lights
         }
         val single = findDeviceBindingByQuery(if (room.isNotEmpty() && !q.contains(room, true)) "$room$q" else q, preferSwitchable = true)
         return listOfNotNull(single).filter { it in inRoom }
@@ -2382,16 +2382,20 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             }
             "run_scene" -> {
                 val query = (args["scene_name"] as? JsonPrimitive)?.content?.trim().orEmpty()
-                val aiMatch = aiScenesMutable.value.firstOrNull { it.name.equals(query, true) }
-                    ?: aiScenesMutable.value.firstOrNull { it.name.contains(query, true) || query.contains(it.name, true) }
+                if (query.isBlank()) return "【已拒绝】请说明场景名称。"
+                if (syncedScenes.isEmpty()) loadScenesInternal()
+                val names = aiScenesMutable.value.map { it.name } + syncedScenes.map { it.name }
+                val exact = names.filter { it.equals(query, true) }
+                val chosen = (if (exact.isNotEmpty()) exact else names.filter {
+                    it.isNotBlank() && (it.contains(query, true) || query.contains(it, true))
+                }).singleOrNull() ?: return "【已拒绝】请提供唯一的场景全名。"
+                val aiMatch = aiScenesMutable.value.singleOrNull { it.name == chosen }
                 if (aiMatch != null) {
                     val res = executeAiActions(aiMatch.actions)
                     appendChat(V3ChatRole.Tool, "✦ 已执行 AI 场景「${aiMatch.name}」：$res")
                     return "已执行 AI 场景「${aiMatch.name}」：$res"
                 }
-                if (syncedScenes.isEmpty()) loadScenesInternal()
-                val target = syncedScenes.firstOrNull { it.name.equals(query, ignoreCase = true) }
-                    ?: syncedScenes.firstOrNull { it.name.contains(query, ignoreCase = true) || query.contains(it.name, ignoreCase = true) }
+                val target = syncedScenes.singleOrNull { it.name == chosen }
                     ?: return "未找到名称匹配「$query」的场景。"
                 val ok = runSceneInternal(target)
                 if (ok) {
@@ -2406,7 +2410,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             }
             BulkLightIntent.TOOL_NAME -> {
                 val command = BulkLightIntent.commandFromArguments(args)
-                    ?: return "批量开关只接受 power=on 或 power=off，不能附带亮度、色温或颜色。"
+                    ?: return "【已拒绝】批量开关只接受 power=on 或 power=off。"
+                if (BulkLightIntent.parse(originalPrompt) != command) return "【已拒绝】请明确批量开关的房间与范围。"
                 if (deviceBindings.isEmpty()) return "家中设备目录尚未加载，无法批量控制灯具。"
                 runBulkLight(command)
             }
@@ -2459,11 +2464,11 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     }
                     if (action != "off" && brightness != null) {
                         val ok = directSetDeviceBrightness(binding, brightness)
-                        notes += if (ok) "亮度已调至 ${brightness.coerceIn(1, 100)}%" else "亮度调节失败"
+                        notes += if (ok) "亮度已调至 ${brightness.coerceIn(1, 100)}%" else "亮度调节暂无法确认"
                     }
                     if (action != "off" && kelvin != null) {
                         val ok = directSetDeviceColorTemp(binding, kelvin)
-                        notes += if (ok) "色温已调至 ${kelvin.coerceIn(2700, 6500)}K" else "色温调节失败"
+                        notes += if (ok) "色温已调至 ${kelvin.coerceIn(2700, 6500)}K" else "色温调节暂无法确认"
                     }
                     if (action != "off" && !color.isNullOrBlank()) {
                         val ok = directSetDeviceColor(binding, color, fallbackName = color)
@@ -2525,12 +2530,16 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         ) return null
         val target = command.target
         if (!follow && !target.contains("灯")) return null
+        if (target == "灯" || target == "灯光") return "请告诉我要控制哪个房间的哪盏灯。"
         if (LlmDeviceControlPolicy.isAllLightsQuery(target, prompt, command.power)) return null
         val key = LightCommands.resolve(target, candidates(lightsOnly = true), exact = true)
             ?: return "无法唯一确定「$target」，请说出房间和完整灯名。"
         val binding = deviceBindings[key] ?: return "设备列表已更新，请重新指定灯名。"
         if (follow && binding.stableId != previous?.id) return "目标已变化，请重新指定灯名。"
         val before = deviceStatusesByKey[key]?.brightnessPercent
+        if (follow && command.percent != null && before != previous?.brightness) {
+            return "当前亮度有变化，请直接指定目标亮度。"
+        }
         val args = buildJsonObject {
             put("device_name", target)
             command.power?.let { put("action", it) }
@@ -2539,7 +2548,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
         val proposal = LlmToolProposal(callId = "local-$epoch", name = "control_light", arguments = args)
         android.util.Log.i("AqaraPerformance", "localLight resolveMs=" + (SystemClock.elapsedRealtime() - now))
-        val result = executeChatToolWithVerification(proposal, prompt, null, binding)
+        val result = kotlinx.coroutines.withTimeoutOrNull(20_000L) {
+            executeChatToolWithVerification(proposal, prompt, null, binding)
+        } ?: return "设备操作超时，结果未确认，请先检查状态。"
+        android.util.Log.i("AqaraPerformance", "localLight totalMs=" + (SystemClock.elapsedRealtime() - now))
         return when (result) {
             is ToolExecutionOutcome.Success -> {
                 if (epoch == lightEpoch && result.verified && command.power != "off" &&
@@ -2598,6 +2610,11 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     rebuildHomeFromSnapshot()
                 }
                 if (!verified) syncAllDeviceStatusesInBackground()
+                if (verified && action != null && prefs.proactiveIntelligencePrefs().enabled) {
+                    com.aqaraassistant.app.proactive.ProactiveOperationLogger.logDeviceControl(
+                        getApplication(), AiSceneAction(binding.deviceName, binding.roomName, action),
+                    )
+                }
             }
             val msg = "「" + (args["device_name"] as? JsonPrimitive)?.content + "」" + result.message
             return when (result.outcome) {
@@ -2794,7 +2811,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
 
         val homeTools = smartHomeToolDefinitions()
-        val aqaraTools = if (toolsEnabled &&
+        val hostOnly = ToolSelector.isHostOnlyRequest(prompt)
+        val aqaraTools = if (toolsEnabled && !hostOnly &&
             com.aqaraassistant.app.readiness.AppSessionReadiness.credentialUsable(state.value.aqara)
         ) {
             withContext(Dispatchers.IO) {
@@ -2803,7 +2821,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         } else {
             emptyList()
         }
-        val customTools = if (toolsEnabled) {
+        val customTools = if (toolsEnabled && !hostOnly) {
             com.aqaraassistant.app.custommcp.CustomMcpLlmBridge.toLlmDefinitions(
                 state.value.customMcpServers,
                 customMcpSchemaMap,
@@ -2825,7 +2843,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         val isLocalClient = client.capabilities.isLocal
         val historyMessages = mutableListOf<LlmMessage>(
             LlmMessage.System(
-                if (isLocalClient) {
+                if (hostOnly) {
+                    "只使用本轮提供的工具，简短中文回答。保存偏好须明确请求并核实结果，不执行设备操作。"
+                } else if (isLocalClient) {
                     buildString {
                         append(buildCompactLocalHomeContextPrompt(prompt))
                         if (forVoice) append(" 适合语音简短播报。")
@@ -3058,8 +3078,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     private suspend fun resolveEndpointId(controller: AqaraDeviceController, binding: DeviceBinding): String? {
         endpointIdByKey[binding.key]?.let { return it }
         val discovered = controller.discoverAll() ?: return null
-        val matched = discovered.firstOrNull { it.matchesCatalogId(binding.catalogId) }
-            ?: discovered.firstOrNull {
+        if (deviceBindings[binding.key] != binding) return null
+        val byId = discovered.filter { it.matchesCatalogId(binding.catalogId) }
+        val matched = if (byId.isNotEmpty()) byId.singleOrNull() ?: return null
+            else discovered.singleOrNull {
                 it.deviceName == binding.deviceName && it.endpointName == binding.endpointName &&
                     (binding.roomName.isEmpty() || it.roomName == binding.roomName)
             } ?: return null
@@ -3178,7 +3200,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         val controller = AqaraDeviceController(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
         return try {
             val epId = resolveEndpointId(controller, binding) ?: return false
-            val ok = controller.setBrightness(epId, percent)
+            val ok = controller.setBrightnessVerified(epId, percent).outcome == DeviceVerifyOutcome.VERIFIED
             if (ok) {
                 val clamped = percent.coerceIn(1, 100)
                 val prev = deviceStatusesByKey[binding.key]
@@ -3206,7 +3228,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         val controller = AqaraDeviceController(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
         return try {
             val epId = resolveEndpointId(controller, binding) ?: return false
-            val ok = controller.setColorTemperature(epId, kelvin)
+            val ok = controller.setColorTemperatureVerified(epId, kelvin).outcome == DeviceVerifyOutcome.VERIFIED
             if (ok) {
                 val clamped = kelvin.coerceIn(2700, 6500)
                 val prev = deviceStatusesByKey[binding.key]
@@ -4378,6 +4400,21 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             return ToolExecutionOutcome.Failed("【已拒绝】$reason")
         }
 
+        if (proposal.name == "control_light" && pinnedLight == null) {
+            val name = (proposal.arguments["device_name"] as? JsonPrimitive)?.content.orEmpty()
+            val power = (proposal.arguments["action"] as? JsonPrimitive)?.content
+            val requested = LightCommands.parse(originalPrompt)
+            if (requested != null && requested.target.contains("灯")) {
+                val available = candidates(lightsOnly = true)
+                val expected = LightCommands.resolve(requested.target, available, exact = true)
+                if (expected == null || expected != LightCommands.resolve(name, available)) {
+                    return ToolExecutionOutcome.Failed("【已拒绝】目标与原始指令不一致或不唯一。")
+                }
+            }
+            if (LlmDeviceControlPolicy.isAllLightsQuery(name, originalPrompt, power) &&
+                BulkLightIntent.parse(originalPrompt)?.let { it.room == null && it.deviceType == null } != true
+            ) return ToolExecutionOutcome.Failed("【已拒绝】未明确要求控制全屋所有灯。")
+        }
         val targetBinding = if (proposal.name == "control_light") {
             val q = (proposal.arguments["device_name"] as? JsonPrimitive)?.content?.trim().orEmpty()
             findDeviceBindingByQuery(q, preferSwitchable = true)
@@ -5167,6 +5204,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
         val job = viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
+                if (provider == "aqara") aqaraMcpChatRuntime.shutdown()
                 if (secret == null) secrets.remove(provider) else secrets.save(provider, secret.trim())
             }
             val status = when (result) {
@@ -5607,6 +5645,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     fun selectRoom(id: String) {
+        clearLightFocus()
         clearLight()
         mutable.update { old ->
             val home = old.home.home ?: return@update old
