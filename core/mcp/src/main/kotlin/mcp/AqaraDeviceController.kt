@@ -154,7 +154,7 @@ class AqaraDeviceController(
                 message = "设备控制请求被服务拒绝或返回业务错误",
             )
         }
-        val readDelaysMs = longArrayOf(450L, 900L, 1_350L)
+        val readDelaysMs = longArrayOf(180L, 1_170L, 1_350L)
         var lastParsed: AqaraDeviceStatus? = null
         for (delayMs in readDelaysMs) {
             kotlinx.coroutines.delay(delayMs)
@@ -215,7 +215,7 @@ class AqaraDeviceController(
         }
         val readArgs = JsonObject(mapOf("device_ids" to JsonArray(listOf(JsonPrimitive(endpointId)))))
         var lastParsed: AqaraDeviceStatus? = null
-        for (delayMs in longArrayOf(400L, 800L)) {
+        for (delayMs in longArrayOf(180L, 1_020L)) {
             kotlinx.coroutines.delay(delayMs)
             val read = runtime.invoke(inquiryStatusTool, readArgs.toString()) as? ToolResult.Success
             val parsed = read?.let { UniversalReply.parseStatus(it.contentJson, endpointId) }
@@ -267,7 +267,7 @@ class AqaraDeviceController(
         }
         val readArgs = JsonObject(mapOf("device_ids" to JsonArray(listOf(JsonPrimitive(endpointId)))))
         var lastParsed: AqaraDeviceStatus? = null
-        for (delayMs in longArrayOf(400L, 800L)) {
+        for (delayMs in longArrayOf(180L, 1_020L)) {
             kotlinx.coroutines.delay(delayMs)
             val read = runtime.invoke(inquiryStatusTool, readArgs.toString()) as? ToolResult.Success
             val parsed = read?.let { UniversalReply.parseStatus(it.contentJson, endpointId) }

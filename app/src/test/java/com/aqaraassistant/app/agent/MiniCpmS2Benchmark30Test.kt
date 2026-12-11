@@ -230,7 +230,7 @@ class MiniCpmS2Benchmark30Test {
             prompt = prompt,
             allTools = fullToolCatalog,
             isLocalModel = true,
-            maxLocalTools = 8,
+            maxLocalTools = ToolSelector.LOCAL_LIMIT,
         ),
         config: AgentConfig = AgentConfig(isLocalModel = true, maxRounds = 6, maxToolCalls = 8),
         approvedConfirmationId: String? = null,
@@ -326,14 +326,14 @@ class MiniCpmS2Benchmark30Test {
                 assertEquals(3, targets.size)
             })
 
-            add(BenchmarkCase("A05", "Scene A - 睡前排查", "ToolSelector 将 28 个全量工具裁剪至 <=8 个端侧工具") {
+            add(BenchmarkCase("A05", "Scene A - 睡前排查", "ToolSelector 将 28 个全量工具裁剪至 <=4 个端侧工具") {
                 val picked = ToolSelector.selectToolsForPrompt(
                     prompt = "睡觉前检查客厅门窗传感器和主灯开关状态",
                     allTools = fullToolCatalog,
                     isLocalModel = true,
-                    maxLocalTools = 8,
+                    maxLocalTools = ToolSelector.LOCAL_LIMIT,
                 )
-                assertTrue(picked.size in 1..8)
+                assertTrue(picked.size in 1..ToolSelector.LOCAL_LIMIT)
                 assertTrue(picked.any { it.name == "aqara__device_status_inquiry" || it.name == "list_home_devices" })
                 assertFalse(picked.any { it.name == "Notion__create_page" })
             })
