@@ -8,6 +8,7 @@ import com.aqaraassistant.llm.LlmToolDefinition
  * 避免注入全量 30+ MCP 工具和冗长 Schema 撑爆端侧上下文并降低准确率。
  */
 object ToolSelector {
+    const val LOCAL_LIMIT = 4
 
     private val coreControlTools = listOf(
         "list_home_devices",
@@ -45,24 +46,52 @@ object ToolSelector {
         "日志", "记录", "刚才", "操作历史",
     )
 
+    private val hostOnly = Regex("^(请)?(帮我)?(记住[^，。！？?]{1,72}|现在几点了?|今天星期几|今天几号|今天几月几号)[。？?]?$")
+    fun isHostOnlyRequest(prompt: String): Boolean = hostOnly.matches(prompt.trim())
+
     fun selectToolsForPrompt(
         prompt: String,
         allTools: List<LlmToolDefinition>,
         isLocalModel: Boolean,
-        maxLocalTools: Int = 8,
+        maxLocalTools: Int = LOCAL_LIMIT,
         maxCloudTools: Int = 32,
     ): List<LlmToolDefinition> {
         if (allTools.isEmpty()) return emptyList()
-        if (!isLocalModel) {
-            return allTools.take(maxCloudTools)
+        val lower = prompt.trim().lowercase()
+        if (isHostOnlyRequest(prompt)) {
+            val names = if ("记住" in lower) listOf("save_memory_fact", "query_memory_graph")
+                else listOf("get_current_time")
+            return names.mapNotNull { name -> allTools.firstOrNull { it.name == name } }
+                .take(if (isLocalModel) maxLocalTools else maxCloudTools)
         }
-        val lower = prompt.lowercase()
+        // Reserve slots before device words in the embedded action consume them.
+        val schedule = automationKeywords.any { lower.contains(it) } || "延迟" in lower
+        val remember = memoryKeywords.any { lower.contains(it) }
+        val createScene = "创建场景" in lower || "创建模式" in lower
+        val priority = buildList {
+            if (remember) addAll(listOf("save_memory_fact", "query_memory_graph"))
+            if (schedule) addAll(listOf("create_automation", "propose_local_automation",
+                "aqara__automation_base_inquiry", "aqara__automation_enable_disable"))
+            if (createScene) add("create_ai_scene")
+        }
+        if (!isLocalModel) {
+            if (priority.isEmpty()) return allTools.take(maxCloudTools)
+            return allTools.sortedByDescending { it.name in priority }.take(maxCloudTools)
+        }
         val byName = allTools.associateBy { it.name }
         val picked = linkedMapOf<String, LlmToolDefinition>()
 
         fun addIfPresent(name: String) {
             if (picked.size >= maxLocalTools) return
             byName[name]?.let { picked[name] = it }
+        }
+
+        priority.forEach { addIfPresent(it) }
+        if (remember || schedule || createScene) {
+            addIfPresent("list_home_devices")
+            addIfPresent("get_current_time")
+            // Never substitute a live switch operation for a deferred request.
+            return picked.values.toList()
         }
 
         // A small tool budget must not hide the correct non-light device tool.
@@ -98,12 +127,6 @@ object ToolSelector {
             addIfPresent("create_ai_scene")
         }
 
-        if (automationKeywords.any { lower.contains(it) }) {
-            addIfPresent("create_automation")
-            addIfPresent("propose_local_automation")
-            addIfPresent("aqara__automation_base_inquiry")
-            addIfPresent("aqara__automation_enable_disable")
-        }
 
         if (calendarTimeKeywords.any { lower.contains(it) }) {
             addIfPresent("get_current_time")
@@ -115,10 +138,6 @@ object ToolSelector {
             addIfPresent("get_current_location")
         }
 
-        if (memoryKeywords.any { lower.contains(it) }) {
-            addIfPresent("save_memory_fact")
-            addIfPresent("query_memory_graph")
-        }
 
         if (logKeywords.any { lower.contains(it) }) {
             addIfPresent("read_local_operation_log")

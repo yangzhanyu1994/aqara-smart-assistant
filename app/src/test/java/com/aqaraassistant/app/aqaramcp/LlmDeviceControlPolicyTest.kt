@@ -87,6 +87,7 @@ class LlmDeviceControlPolicyTest {
 
     @Test
     fun allLightsQueryRespectsRoomScopeAndWholeHomePhrases() {
+        assertFalse(LlmDeviceControlPolicy.isAllLightsQuery("灯", "打开灯", "on"))
         assertTrue(LlmDeviceControlPolicy.isAllLightsQuery("客厅主灯", "把灯都关了", "off"))
         assertTrue(LlmDeviceControlPolicy.isAllLightsQuery("所有灯", "关掉所有灯", "off"))
         assertFalse(LlmDeviceControlPolicy.isAllLightsQuery("客厅主灯", "把客厅主灯关了", "off"))
