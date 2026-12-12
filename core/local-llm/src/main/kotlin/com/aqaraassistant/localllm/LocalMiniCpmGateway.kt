@@ -101,6 +101,7 @@ class LocalMiniCpmGateway(
         val filter = MiniCpmStreamFilter()
         val startedAt = (System.nanoTime() / 1_000_000L)
         var firstTokenAt: Long? = null
+        var firstVisibleAt: Long? = null
         var emittedVisibleChars = 0
 
         val result = try {
@@ -111,6 +112,7 @@ class LocalMiniCpmGateway(
                     }
                     val visibleDelta = filter.feed(piece)
                     if (!visibleDelta.isNullOrEmpty()) {
+                        if (firstVisibleAt == null && visibleDelta.isNotBlank()) firstVisibleAt = System.nanoTime() / 1_000_000L
                         emittedVisibleChars += visibleDelta.length
                         send(LlmEvent.TextDelta(visibleDelta))
                     }
@@ -137,6 +139,7 @@ class LocalMiniCpmGateway(
 
         filter.flushTail()?.let { tail ->
             if (tail.isNotEmpty()) {
+                if (firstVisibleAt == null && tail.isNotBlank()) firstVisibleAt = System.nanoTime() / 1_000_000L
                 emittedVisibleChars += tail.length
                 send(LlmEvent.TextDelta(tail))
             }
@@ -156,6 +159,7 @@ class LocalMiniCpmGateway(
             LocalInferenceStats(
                 modelId = modelSpec.id,
                 ttftMs = ttftMs,
+                firstVisibleMs = firstVisibleAt?.minus(startedAt),
                 totalMs = totalMs,
                 generatedTokens = generatedCount,
                 tokensPerSecond = tps,

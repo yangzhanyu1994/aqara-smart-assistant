@@ -49,6 +49,15 @@ object ToolSelector {
     private val hostOnly = Regex("^(请)?(帮我)?(记住[^，。！？?]{1,72}|现在几点了?|今天星期几|今天几号|今天几月几号)[。？?]?$")
     fun isHostOnlyRequest(prompt: String): Boolean = hostOnly.matches(prompt.trim())
 
+    private val toolHints = queryOrCheckKeywords + sceneKeywords + automationKeywords + calendarTimeKeywords +
+        locationKeywords + memoryKeywords + logKeywords + listOf("延迟", "联网", "搜索", "加湿器", "净化器",
+            "调到", "调至", "拉开", "拉上", "关上", "解锁", "锁上", "执行", "调用", "运行", "再暗", "再亮")
+
+    fun mayNeedTools(prompt: String): Boolean {
+        val lower = prompt.lowercase()
+        return isHostOnlyRequest(prompt) || toolHints.any { it in lower }
+    }
+
     fun selectToolsForPrompt(
         prompt: String,
         allTools: List<LlmToolDefinition>,

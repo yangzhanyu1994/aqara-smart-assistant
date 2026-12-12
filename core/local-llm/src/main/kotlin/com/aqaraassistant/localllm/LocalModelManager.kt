@@ -86,7 +86,7 @@ class LocalModelManager internal constructor(
     private val resourceReader: () -> DeviceResourceSnapshot,
     private val httpClient: OkHttpClient = defaultHttpClient(),
 ) {
-    constructor(context: Context, engine: LocalInferenceEngine = NativeLlamaEngine()) : this(
+    constructor(context: Context, engine: LocalInferenceEngine = NativeLlamaEngine(context.applicationContext)) : this(
         modelsDir = File(context.applicationContext.filesDir, "local_models").apply { mkdirs() },
         prefsStorage = SharedPrefsImportedRegistry(context.applicationContext),
         engine = engine,
@@ -335,11 +335,21 @@ class LocalModelManager internal constructor(
         }
     }
 
-    /** 后台预热系统提示词 Prefix KV Cache，显著缩短首轮对话 TTFT。 */
+    fun selectPartialGpu(enabled: Boolean) {
+        (engine as? NativeLlamaEngine)?.partialGpu = enabled
+    }
+
+    suspend fun tuneCpu(force: Boolean, idle: () -> Boolean) {
+        val notice = (engine as? NativeLlamaEngine)?.calibrate(force, idle)
+        if (notice != null) refreshSnapshot(notice)
+        else if (force) refreshSnapshot("未完成调优，保留原设置。请在 CPU 模式、手机空闲且温度正常时重试。")
+    }
+
+    /** Precompute the exact common prefix used by the local chat template. */
     suspend fun warmupSystemPrompt(systemPrompt: String) {
         if (!engine.isLoaded || systemPrompt.isBlank()) return
         val prefix = "<|im_start|>system\n${systemPrompt.trim()}<|im_end|>\n"
-        runCatching { engine.warmupPrefix(prefix) }
+        engine.warmupPrefix(prefix)
     }
 
     suspend fun unloadModel() {

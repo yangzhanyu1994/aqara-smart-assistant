@@ -325,6 +325,7 @@ data class V3LocalHomeState(
     val modelRunMode: ModelRunMode = ModelRunMode.CLOUD,
     val hybridAllowCloudFallback: Boolean = false,
     val localModelUseMirror: Boolean = true,
+    val localPartialGpu: Boolean = false,
     val localModelUseGpu: Boolean = false,
 ) {
     override fun toString() = "V3LocalHomeState(redacted)"
@@ -380,6 +381,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             modelRunMode = prefs.modelRunMode(),
             hybridAllowCloudFallback = prefs.hybridAllowCloudFallback(),
             localModelUseMirror = prefs.localModelUseMirror(),
+            localPartialGpu = prefs.localPartialGpu(),
             localModelUseGpu = prefs.localModelUseGpu(),
         ),
     )
@@ -576,6 +578,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     fun setForeground(active: Boolean) {
         foreground = active
+        if (!active) localPreparation?.cancel()
         if (!active && !assistOverlayForeground) {
             closeSceneShape()
             clearLight()
@@ -1901,6 +1904,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onCleared() {
+        localPreparation?.cancel()
         kotlinx.coroutines.runBlocking {
             aqaraMcpChatRuntime.shutdown()
             localModelManager.unloadModel()
@@ -1986,7 +1990,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             }
         val scenes = (syncedScenes.map { it.name } + aiScenesMutable.value.map { it.name }).distinct().sortedByDescending { prompt.contains(it) }.take(12)
         return buildString {
-            append("你是家居AI助手，请用简短纯文本中文回复（勿用**星号）。仅可依据工具真实结果回答，严禁未调用工具或工具失败时谎称已控制成功。")
+            append(LocalChatPolicy.SYSTEM)
             append("\n开关/调亮度/调色温请直接调用 control_light（可同时传 action 和 brightness）；查询全屋灯具与设备状态请调用 list_home_devices。")
             append("\n关闭或打开某房间/全屋的所有灯会在本地一次完成；若仍要调用工具，用 set_devices_power，关灯时不要传 on、亮度或色温。")
             if (devicesCompact.isNotBlank()) append("\n候选设备（非完整目录，重名先追问，状态必须实时查询）:$devicesCompact")
@@ -1994,13 +1998,35 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private var localPreparation: Job? = null
+
+    fun prepareLocal(force: Boolean = false) {
+        localPreparation?.cancel()
+        localPreparation = viewModelScope.launch {
+            val power = getApplication<Application>().getSystemService(android.os.PowerManager::class.java)
+            fun idle() = foreground && assistantTurn?.isActive != true && !voiceState.value.isVoiceRunning() &&
+                power != null && !power.isPowerSaveMode &&
+                power.currentThermalStatus < android.os.PowerManager.THERMAL_STATUS_MODERATE
+            if (!force) delay(250L)
+            if (!idle()) {
+                if (force) localModelManager.reportStatusNotice("请在手机空闲、温度正常且关闭省电模式时重试。")
+                return@launch
+            }
+            localModelManager.warmupSystemPrompt(LocalChatPolicy.SYSTEM)
+            if (!force) delay(3000L)
+            if (idle()) localModelManager.tuneCpu(force) { idle() }
+        }
+    }
+
     private suspend fun loadLocalModelSafely(
         modelId: String,
     ): Result<com.aqaraassistant.localllm.LocalModelSpec> {
+        localPreparation?.cancel()
         val useGpu = prefs.localModelUseGpu()
+        localModelManager.selectPartialGpu(useGpu && prefs.localPartialGpu())
         prefs.markLocalModelLoadPending(modelId, useGpu)
         return try {
-            localModelManager.loadModel(modelId, useGpu = useGpu)
+            localModelManager.loadModel(modelId, useGpu = useGpu).onSuccess { prepareLocal() }
         } finally {
             prefs.clearLocalModelLoadPending()
         }
@@ -2748,6 +2774,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         forVoice: Boolean,
         approvedConfirmationId: String? = null,
     ): String {
+        localPreparation?.cancel()
         quickLight(prompt)?.let { reply ->
             if (!forVoice) appendChat(V3ChatRole.Assistant, reply)
             return reply
@@ -2758,6 +2785,16 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             return report
         }
         executeBulkLightIfMatched(prompt, forVoice)?.let { return it }
+        if (approvedConfirmationId == null && state.value.modelRunMode in setOf(ModelRunMode.ON_DEVICE, ModelRunMode.HYBRID)) {
+            LocalChatPolicy.capabilityReply(
+                prompt,
+                com.aqaraassistant.app.readiness.AppSessionReadiness.credentialUsable(state.value.aqara),
+                deviceBindings.isNotEmpty(),
+            )?.let { reply ->
+                if (!forVoice) appendChat(V3ChatRole.Assistant, reply)
+                return reply
+            }
+        }
         canAutoReloadSavedLocalModel()?.let { savedId ->
             mutable.update { it.copy(assistantHint = "正在自动恢复端侧模型…") }
             loadLocalModelSafely(savedId)
@@ -2810,7 +2847,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        val homeTools = smartHomeToolDefinitions()
+        val plainChat = client.capabilities.isLocal && approvedConfirmationId == null &&
+            LocalChatPolicy.plainChat(prompt) && !ToolSelector.mayNeedTools(prompt)
+        if (plainChat) toolsEnabled = false
+        val homeTools = if (toolsEnabled) smartHomeToolDefinitions() else emptyList()
         val hostOnly = ToolSelector.isHostOnlyRequest(prompt)
         val aqaraTools = if (toolsEnabled && !hostOnly &&
             com.aqaraassistant.app.readiness.AppSessionReadiness.credentialUsable(state.value.aqara)
@@ -2843,7 +2883,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         val isLocalClient = client.capabilities.isLocal
         val historyMessages = mutableListOf<LlmMessage>(
             LlmMessage.System(
-                if (hostOnly) {
+                if (plainChat) LocalChatPolicy.SYSTEM else if (hostOnly) {
                     "只使用本轮提供的工具，简短中文回答。保存偏好须明确请求并核实结果，不执行设备操作。"
                 } else if (isLocalClient) {
                     buildString {
@@ -5523,11 +5563,11 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 ensureActive()
                 val newLocalStats = localModelsState.value.lastInferenceStats
                 val statsHint = if (newLocalStats != null && newLocalStats !== prevLocalStats) {
-                    val ttftSec = String.format(java.util.Locale.US, "%.1fs", newLocalStats.ttftMs / 1000.0)
+                    val ttftSec = String.format(java.util.Locale.US, "%.1fs", (newLocalStats.firstVisibleMs ?: newLocalStats.ttftMs) / 1000.0)
                     val tpsStr = String.format(java.util.Locale.US, "%.1f tok/s", newLocalStats.decodeTokensPerSecond)
                     val backendTag = newLocalStats.backendInfo.substringBefore('(').trim()
                         .takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
-                    "端侧完成 · 首字 $ttftSec · 生成 $tpsStr · ${newLocalStats.generatedTokens} tok$backendTag"
+                    "端侧完成 · ${if (newLocalStats.firstVisibleMs != null) "首字" else "首片"} $ttftSec · 生成 $tpsStr · ${newLocalStats.generatedTokens} tok$backendTag"
                 } else {
                     null
                 }
@@ -5592,6 +5632,12 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         mutable.update { it.copy(localModelUseMirror = useMirror) }
     }
 
+    fun setLocalPartialGpu(enabled: Boolean) {
+        prefs.setLocalPartialGpu(enabled)
+        mutable.update { it.copy(localPartialGpu = enabled) }
+        localModelsState.value.activeLoadedModelId?.let { loadLocalModel(it) }
+    }
+
     fun setLocalModelUseGpu(useGpu: Boolean) {
         prefs.setLocalModelUseGpu(useGpu)
         mutable.update { it.copy(localModelUseGpu = useGpu) }
@@ -5621,6 +5667,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     fun unloadLocalModel() {
+        localPreparation?.cancel()
         viewModelScope.launch {
             prefs.setActiveLocalModelId(null)
             localModelManager.unloadModel()
@@ -5628,6 +5675,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     fun deleteLocalModel(modelId: String) {
+        localPreparation?.cancel()
         viewModelScope.launch {
             localModelManager.deleteModel(modelId)
             if (prefs.activeLocalModelId() == modelId) {
@@ -6140,6 +6188,7 @@ class MainActivity : ComponentActivity() {
                             modelRunMode = screen.modelRunMode,
                             hybridAllowCloudFallback = screen.hybridAllowCloudFallback,
                             localModelUseMirror = screen.localModelUseMirror,
+                            localPartialGpu = screen.localPartialGpu,
                             localModelUseGpu = screen.localModelUseGpu,
                             localModelsSnapshot = localModelsSnapshot,
                         ),
@@ -6200,6 +6249,8 @@ class MainActivity : ComponentActivity() {
                         onSetModelRunMode = model::setModelRunMode,
                         onToggleHybridCloudFallback = model::setHybridAllowCloudFallback,
                         onToggleLocalModelMirror = model::setLocalModelUseMirror,
+                        onTuneLocalCpu = { model.prepareLocal(force = true) },
+                        onPartialGpu = model::setLocalPartialGpu,
                         onToggleLocalModelUseGpu = model::setLocalModelUseGpu,
                         onDownloadLocalModel = model::downloadLocalModel,
                         onCancelLocalModelDownload = model::cancelLocalModelDownload,

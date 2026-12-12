@@ -20,7 +20,71 @@ internal fun interface NativeTokenCallback {
  * 基于 llama.cpp JNI (`libminicpm_llama.so`) 的真实端侧推理引擎实现。
  * 通过 Mutex 串行保护原生上下文，并在字节层拼接跨 token 的多字节 UTF-8 中文字符。
  */
-class NativeLlamaEngine : LocalInferenceEngine {
+class NativeLlamaEngine(context: android.content.Context? = null) : LocalInferenceEngine {
+    private val settings = context?.getSharedPreferences("local_cpu_tuning", android.content.Context.MODE_PRIVATE)
+    private var profile = ""
+    private var defaultInfo = ""
+    private var selected = 0
+    private var calibrated = false
+    internal var partialGpu = false
+
+    private fun restoreThreads(h: Long, path: String, context: Int) {
+        val limit = nativeThreads(h, 0)
+        defaultInfo = nativeGetBackendInfo(h)
+        backendSummary = defaultInfo
+        val file = java.io.File(path)
+        profile = "decode_v1:${android.os.Build.FINGERPRINT}:${file.name}:${file.length()}:${file.lastModified()}:$context:$defaultInfo"
+        val saved = settings?.getInt(profile, 0) ?: 0
+        calibrated = saved in DecodeTuning.candidates(limit)
+        selected = if (calibrated) saved else limit
+        if (calibrated) applyThreads(h, selected)
+    }
+
+    private fun applyThreads(h: Long, threads: Int) {
+        val limit = nativeThreads(h, threads)
+        selected = threads
+        backendSummary = "$defaultInfo · 预填充 $limit / 生成 $threads 线程"
+    }
+
+    /** The foreground cancels this job. No chat content or model output is stored. */
+    internal suspend fun calibrate(force: Boolean, idle: () -> Boolean): String? =
+        withContext(Dispatchers.Default) {
+            val h = handle
+            if (h == 0L || !mutex.tryLock()) return@withContext null
+            try {
+                if (h != handle || (!force && calibrated)) return@withContext null
+                val limit = nativeThreads(h, 0)
+                val choices = DecodeTuning.candidates(limit)
+                if (choices.size < 2) return@withContext null
+                val samples = choices.associateWith { mutableListOf<Long>() }
+                try {
+                    for (threads in choices + choices.reversed()) {
+                        ensureActive()
+                        if (!idle()) return@withContext null
+                        nativeThreads(h, threads)
+                        repeat(2) {
+                            ensureActive()
+                            if (!idle()) return@withContext null
+                            val elapsed = nativeSample(h)
+                            if (elapsed <= 0L) return@withContext null
+                            samples.getValue(threads).add(elapsed)
+                        }
+                    }
+                    ensureActive()
+                    val winner = DecodeTuning.choose(limit, samples)
+                    settings?.edit()?.putInt(profile, winner)?.apply()
+                    applyThreads(h, winner)
+                    calibrated = true
+                    "已完成 CPU 调优 · $backendSummary"
+                } finally {
+                    nativeThreads(h, selected)
+                }
+            } finally {
+                mutex.unlock()
+            }
+        }
+
+
 
     private val mutex = Mutex()
     private val handleLifetime = Any()
@@ -68,14 +132,14 @@ class NativeLlamaEngine : LocalInferenceEngine {
         mutex.withLock {
             clearHandle()
             val optimalThreads = threads.coerceIn(1, Runtime.getRuntime().availableProcessors().coerceIn(2, 6))
-            val newHandle = nativeLoadModel(modelPath, contextTokens, optimalThreads, useGpu)
+            val newHandle = nativeLoadModel(modelPath, contextTokens, optimalThreads, useGpu, if (partialGpu) 12 else 0)
             if (newHandle == 0L) {
                 val err = nativeGetLastError().ifBlank { "模型加载失败" }
                 return@withLock Result.failure(IllegalStateException(err))
             }
             synchronized(handleLifetime) {
                 currentPath = modelPath
-                backendSummary = nativeGetBackendInfo(newHandle)
+                restoreThreads(newHandle, modelPath, contextTokens)
                 handle = newHandle
             }
             Result.success(Unit)
@@ -171,6 +235,7 @@ class NativeLlamaEngine : LocalInferenceEngine {
                             if (!parentContext.isActiveSafely() || consumerJob.isCancelled) {
                                 return@NativeTokenCallback false
                             }
+                            if (bytes.isEmpty()) return@NativeTokenCallback true
                             pendingUtf8.write(bytes)
                             val all = pendingUtf8.toByteArray()
                             val completeLen = completeUtf8PrefixLength(all)
@@ -221,7 +286,10 @@ class NativeLlamaEngine : LocalInferenceEngine {
         nCtx: Int,
         nThreads: Int,
         useGpu: Boolean,
+        gpuLayers: Int,
     ): Long
+    private external fun nativeThreads(handle: Long, requested: Int): Int
+    private external fun nativeSample(handle: Long): Long
     private external fun nativeGetBackendInfo(handle: Long): String
     private external fun nativeUnloadModel(handle: Long)
     private external fun nativeCancel(handle: Long)

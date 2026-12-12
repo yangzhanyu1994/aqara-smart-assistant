@@ -38,6 +38,7 @@ data class LocalInferenceStats(
     val tokensPerSecond: Float,
     val decodeTokensPerSecond: Float = tokensPerSecond,
     val backendInfo: String = "",
+    val firstVisibleMs: Long? = null,
 )
 
 /** 端侧推理底层引擎抽象（支持真实 JNI 实现与 JVM 测试替身）。 */
