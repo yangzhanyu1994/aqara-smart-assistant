@@ -13,9 +13,33 @@ internal object LightCommands {
     private val punctuation = Regex("[。！!]+$")
     private fun clean(text: String) = text.trim().replace(" ", "").replace(punctuation, "")
 
+    // Commas are accepted only between one explicit light and fully labelled settings.
+    private val setting = Regex("(亮度|色温)(?:调到|调至|设为|设置为)?([0-9]{1,4})(%|％|K|k|开尔文)")
+
+    private fun turnOnWithSettings(s: String): Command? {
+        val fields = s.split('，', ',')
+        if (fields.size !in 2..3 || fields.any { unsafe.containsMatchIn(it) }) return null
+        val (verb, target) = power.matchEntire(fields.first())?.destructured ?: return null
+        if (verb !in listOf("打开", "开启") || "灯" !in target || power.containsMatchIn(target)) return null
+        var percent: Int? = null
+        var kelvin: Int? = null
+        for (field in fields.drop(1)) {
+            val (label, digits, unit) = setting.matchEntire(field)?.destructured ?: return null
+            val value = digits.toInt()
+            when {
+                label == "亮度" && percent == null && unit in listOf("%", "％") && value in 1..100 -> percent = value
+                label == "色温" && kelvin == null && unit in listOf("K", "k", "开尔文") && value in 2700..6500 -> kelvin = value
+                else -> return null
+            }
+        }
+        return Command(target, "on", percent, kelvin)
+    }
+
     fun parse(text: String): Command? {
         val s = clean(text).removePrefix("请").removePrefix("帮我")
-        if (s.length > 50 || unsafe.containsMatchIn(s)) return null
+        if (s.length > 50) return null
+        if ('，' in s || ',' in s) return turnOnWithSettings(s)
+        if (unsafe.containsMatchIn(s)) return null
         val match = power.matchEntire(s) ?: suffix.matchEntire(s)
         if (match != null) {
             val (a, b) = match.destructured

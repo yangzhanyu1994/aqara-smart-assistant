@@ -316,6 +316,64 @@ class AqaraDeviceController(
         false
     }
 
+    /** One endpoint, ordered writes, then one shared readback. Retry reads only. */
+    suspend fun turnOnWithSettingsVerified(
+        endpointId: String,
+        brightness: Int?,
+        kelvin: Int?,
+        stillCurrent: () -> Boolean,
+        onWritesFinished: () -> Unit = {},
+    ): VerifiedDeviceActionResult = mutex.withLock {
+        require(endpointId.isNotBlank() && (brightness != null || kelvin != null))
+        require(brightness == null || brightness in 1..100)
+        require(kelvin == null || kelvin in 2700..6500)
+        val ids = JsonArray(listOf(JsonPrimitive(endpointId)))
+        val writes = buildList<Pair<String, Int?>> {
+            add("on_off" to null)
+            if (brightness != null) add("brightness" to brightness)
+            if (kelvin != null) add("color_temperature" to kelvin)
+        }
+        for ((attribute, value) in writes) {
+            if (!stillCurrent()) return@withLock VerifiedDeviceActionResult(
+                DeviceVerifyOutcome.FAILED, null, "设备已变化，已停止后续操作，请检查实际状态。")
+            val args = kotlinx.serialization.json.buildJsonObject {
+                put("device_ids", ids)
+                put("attribute", JsonPrimitive(attribute))
+                put("action", JsonPrimitive(if (value == null) "on" else "set"))
+                if (value != null) put("value", JsonPrimitive(value.toString()))
+            }
+            val write = runtime.invoke(controlTool, args.toString()) as? ToolResult.Success
+            if (write == null || !UniversalReply.acknowledged(write.contentJson)) {
+                return@withLock VerifiedDeviceActionResult(DeviceVerifyOutcome.FAILED, null,
+                    "未能确认全部操作，已停止后续设置，请检查实际状态。")
+            }
+        }
+        onWritesFinished()
+        val readArgs = JsonObject(mapOf("device_ids" to ids)).toString()
+        var last: AqaraDeviceStatus? = null
+        for (wait in longArrayOf(180L, 1020L)) {
+            kotlinx.coroutines.delay(wait)
+            if (!stillCurrent()) break
+            val reply = runtime.invoke(inquiryStatusTool, readArgs) as? ToolResult.Success ?: continue
+            val actual = UniversalReply.parseStatus(reply.contentJson, endpointId, requireExactId = true) ?: continue
+            if (!stillCurrent()) break
+            last = actual
+            if (!actual.online || actual.power != AqaraPower.ON) continue
+            val b = actual.brightnessPercent
+            val k = actual.colorTempKelvin
+            if (brightness != null && (b == null || b == 0 || kotlin.math.abs(b - brightness) > 2)) continue
+            if (kelvin != null && (k == null || kotlin.math.abs(k - kelvin) > 150)) continue
+            val message = buildString {
+                append("已开启")
+                if (brightness != null) append("，亮度 $b%")
+                if (kelvin != null) append("，色温 ${k}K")
+            }
+            return@withLock VerifiedDeviceActionResult(DeviceVerifyOutcome.VERIFIED, actual, message)
+        }
+        VerifiedDeviceActionResult(DeviceVerifyOutcome.SUBMITTED_UNCONFIRMED, last,
+            "已提交操作，但未能回读确认全部设置，请检查实际状态。")
+    }
+
     suspend fun close() = mutex.withLock {
         discoveredById = emptyMap()
         runtime.unregister(AqaraMcp.serverId)
