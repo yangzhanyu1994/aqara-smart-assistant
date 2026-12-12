@@ -4151,6 +4151,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                         }
                     }
                     maybeCheckForUpdateOnForeground(force = false)
+                }
             } finally {
                 sessionHydration.complete(Unit)
             }
