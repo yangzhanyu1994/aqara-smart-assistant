@@ -10,11 +10,32 @@ object HomeStatusIntent {
         "全屋设备状态", "所有设备状态", "全屋设备状态如何", "全屋设备状态怎么样",
     )
 
-    fun matches(prompt: String): Boolean {
-        val normalized = prompt.trim().replace(Regex("\\s+"), "")
+    private val lightsOn = Regex("(?:家里|家中|全屋)?(?:现在|目前)?(?:还有)?哪些灯(?:还|是)?(?:开着|亮着|没关)(?:的|呢)?")
+
+    fun asksLightsOn(prompt: String) = lightsOn.matches(normalize(prompt).removePrefix("问"))
+
+    private fun normalize(prompt: String) = prompt.trim().replace(Regex("\\s+"), "")
             .trimEnd('。', '？', '?', '！', '!', '，', ',')
             .removePrefix("请帮我").removePrefix("帮我").removePrefix("请")
-        return normalized in exact
+
+    fun matches(prompt: String) = normalize(prompt) in exact
+
+    data class Light(val name: String, val on: Boolean?)
+
+    fun summarizeLights(lights: List<Light>, timedOut: Boolean): String {
+        if (lights.isEmpty()) return "没有已同步的可见灯具，请先同步设备。"
+        val on = lights.filter { it.on == true }
+        val unknown = lights.count { it.on == null }
+        return buildString {
+            when {
+                on.isNotEmpty() -> append("还开着的灯有：").append(on.joinToString("、") { it.name }).append("。")
+                unknown == 0 -> append("已查询的 ${lights.size} 盏灯都已关闭。")
+                unknown == lights.size -> append("未能确认灯具开关状态。")
+                else -> append("已确认的 ${lights.size - unknown} 盏灯都已关闭。")
+            }
+            if (unknown > 0) append("${unknown} 盏灯状态未知。")
+            if (timedOut) append("查询超时。")
+        }
     }
 
     data class Reading(val room: String, val name: String, val status: String?)

@@ -206,6 +206,39 @@ class McpSecurityHardeningTest {
         }
     }
 
+    @Test
+    fun oneSessionAndReadForThreeSettings() = runBlocking {
+        val status = "{'on_off': 'on', 'brightness': '10', 'color_temperature': '5000K'}"
+        val session = ScriptedAqaraSession(ArrayDeque(listOf(statusReply("ep-1", status))))
+        var connections = 0
+        val controller = AqaraDeviceController(McpSessionFactory { _, _ -> connections++; session }, McpCredentialProvider { "tok" })
+        try {
+            val result = controller.turnOnWithSettingsVerified("ep-1", 10, 5000, { true })
+            assertEquals(DeviceVerifyOutcome.VERIFIED, result.outcome)
+            assertEquals(listOf("on_off", "brightness", "color_temperature"), session.attributes)
+            assertEquals(1, session.readCount)
+            assertEquals(1, connections)
+        } finally { controller.close() }
+    }
+
+    @Test
+    fun noRepeatWritesOrFalseConfirmationOnIncompleteRead() = runBlocking {
+        val session = ScriptedAqaraSession(ArrayDeque(listOf(
+            statusReply("ep-2", "{'on_off': 'on', 'brightness': '10', 'color_temperature': '5000K'}"),
+            statusReply("ep-1", "{'on_off': 'on', 'brightness': '10'}"),
+        )))
+        val controller = AqaraDeviceController(McpSessionFactory { _, _ -> session }, McpCredentialProvider { "tok" })
+        try {
+            val result = controller.turnOnWithSettingsVerified("ep-1", 10, 5000, { true })
+            assertEquals(DeviceVerifyOutcome.SUBMITTED_UNCONFIRMED, result.outcome)
+            assertEquals(3, session.writeCount)
+            assertEquals(2, session.readCount)
+            val stopped = controller.turnOnWithSettingsVerified("ep-1", 10, null, { session.writeCount < 4 })
+            assertEquals(DeviceVerifyOutcome.FAILED, stopped.outcome)
+            assertEquals(4, session.writeCount)
+        } finally { controller.close() }
+    }
+
     private fun statusReply(epId: String, statusStr: String): McpToolReply = McpToolReply(
         buildJsonObject {
             put(
@@ -227,6 +260,7 @@ class McpSecurityHardeningTest {
     private class ScriptedAqaraSession(
         private val statusReplies: ArrayDeque<McpToolReply>,
     ) : McpSession {
+        val attributes = mutableListOf<String>()
         var writeCount = 0
             private set
         var readCount = 0
@@ -239,6 +273,7 @@ class McpSecurityHardeningTest {
 
         override suspend fun callTool(name: String, arguments: JsonObject): McpToolReply = when (name) {
             "device_status_control" -> {
+                attributes.add((arguments.getValue("attribute") as JsonPrimitive).content)
                 writeCount++
                 McpToolReply(
                     buildJsonObject {

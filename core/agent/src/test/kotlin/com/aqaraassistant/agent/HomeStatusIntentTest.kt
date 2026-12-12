@@ -5,6 +5,20 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class HomeStatusIntentTest {
+    @Test fun onlyReadCurrentLights() {
+        assertTrue(HomeStatusIntent.asksLightsOn("家里哪些灯还开着"))
+        assertTrue(HomeStatusIntent.asksLightsOn("请问哪些灯还亮着？"))
+        for (s in listOf("哪些灯还开着就关掉", "卧室哪些灯还开着", "哪些灯还开着，打开客厅灯")) {
+            assertFalse(HomeStatusIntent.asksLightsOn(s))
+        }
+        val dark = HomeStatusIntent.Light("卧室灯", false)
+        val missing = HomeStatusIntent.Light("门厅灯", null)
+        val on = HomeStatusIntent.Light("客厅射灯", true)
+        val result = HomeStatusIntent.summarizeLights(listOf(on, dark, missing), true)
+        assertTrue("客厅射灯" in result && "卧室灯" !in result && "1 盏灯状态未知" in result && "超时" in result)
+        assertFalse("关闭" in HomeStatusIntent.summarizeLights(listOf(missing), false))
+    }
+
     @Test fun exactReadOnlyCommands() {
         assertTrue(HomeStatusIntent.matches("查看全屋设备状态"))
         assertTrue(HomeStatusIntent.matches("请帮我 查询所有设备状态？"))

@@ -119,6 +119,7 @@ import com.aqaraassistant.agent.ExplicitPowerGuard
 import com.aqaraassistant.agent.PendingConfirmation
 import com.aqaraassistant.agent.SmartHomeAgentOrchestrator
 import com.aqaraassistant.agent.ToolExecutionOutcome
+import com.aqaraassistant.agent.HomeStatusIntent
 import com.aqaraassistant.agent.ToolSelector
 import mcp.DeviceVerifyOutcome
 import com.aqaraassistant.app.model.TextModelBuiltinProfiles
@@ -2622,12 +2623,26 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             val kelvin = (args["color_temperature"] as? JsonPrimitive)?.intOrNull
             val action = (args["action"] as? JsonPrimitive)?.content
             attempt = LocalExecutionAttempt.DELIVERY_UNKNOWN
+            val dispatch = SystemClock.elapsedRealtime()
+            var writesDone = 0L
             val result = when {
+                action == "on" && (level != null || kelvin != null) ->
+                    controller.turnOnWithSettingsVerified(
+                        ep, level, kelvin,
+                        stillCurrent = {
+                            epoch == lightEpoch && deviceBindings[binding.key] == binding &&
+                                binding.stableId !in prefs.hiddenIds()
+                        },
+                        onWritesFinished = { writesDone = SystemClock.elapsedRealtime() },
+                    )
                 level != null -> controller.setBrightnessVerified(ep, level)
                 kelvin != null -> controller.setColorTemperatureVerified(ep, kelvin)
                 action == "on" -> controller.setPowerVerified(ep, AqaraPower.ON)
                 action == "off" -> controller.setPowerVerified(ep, AqaraPower.OFF)
                 else -> return ToolExecutionOutcome.Failed("缺少灯光操作参数")
+            }
+            if (writesDone != 0L) {
+                android.util.Log.i("AqaraPerformance", "light writesMs=${writesDone - dispatch} readbackMs=${SystemClock.elapsedRealtime() - writesDone}")
             }
             val verified = result.outcome == DeviceVerifyOutcome.VERIFIED
             if (verified) attempt = LocalExecutionAttempt.READBACK_VERIFIED
@@ -2710,17 +2725,19 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
      * Read-only fast path. Use a single controller, and report only status reads made
      * during this request (not the UI's cached/optimistic power state).
      */
-    private suspend fun readWholeHomeStatusNow(): String {
+    private suspend fun readWholeHomeStatusNow(lightsOnly: Boolean = false): String {
+        val started = SystemClock.elapsedRealtime()
         val snapshot = deviceBindings.toMap()
         val hidden = prefs.hiddenIds()
-        val visible = snapshot.values.filter { it.stableId !in hidden }
+        val visible = snapshot.values.filter { it.stableId !in hidden && (!lightsOnly || it.isLight) }
+        if (lightsOnly && visible.isEmpty()) return HomeStatusIntent.summarizeLights(emptyList(), false)
         if (visible.isEmpty()) return "当前没有已同步的可见设备，请先连接家庭并同步设备。"
         val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
         if (stored !is ProviderSecretStore.ReadResult.Available) return "【结果未知】未配置 Aqara 凭据，无法查询实时设备状态。"
         val names = prefs.customNames()
         val credentials = McpCredentialProvider { id -> if (id == AqaraMcp.serverId) stored.value else null }
         val controller = AqaraDeviceController(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
-        val fresh = mutableMapOf<String, String>()
+        val fresh = mutableMapOf<String, AqaraDeviceStatus>()
         val completed = try {
             kotlinx.coroutines.withTimeoutOrNull(12_000L) {
                 val endpoints = controller.discoverAll()
@@ -2748,7 +2765,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                             emptyMap()
                         }
                         for ((key, endpoint) in batch) {
-                            statuses[endpoint]?.summary?.takeIf { it.isNotBlank() }?.let { fresh[key] = it }
+                            statuses[endpoint]?.let { fresh[key] = it }
                         }
                     }
                 }
@@ -2762,12 +2779,21 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             withContext(NonCancellable) { controller.close() }
         }
         if (deviceBindings != snapshot) return "【结果未知】查询期间家庭设备列表发生变化，请重新查询。"
-        return com.aqaraassistant.agent.HomeStatusIntent.summarize(
+        if (lightsOnly) {
+            android.util.Log.i("AqaraPerformance", "lightsQuery totalMs=${SystemClock.elapsedRealtime() - started}")
+            return HomeStatusIntent.summarizeLights(visible.map { binding ->
+                val name = names[binding.stableId] ?: defaultCardName(binding.endpointName, binding.deviceName)
+                val display = if (name.startsWith(binding.roomName)) name else binding.roomName + name
+                val power = fresh[binding.key]?.takeIf { it.online }?.power
+                HomeStatusIntent.Light(display, power?.let { it == AqaraPower.ON })
+            }, timedOut = completed == null)
+        }
+        return HomeStatusIntent.summarize(
             visible.map { binding ->
-                com.aqaraassistant.agent.HomeStatusIntent.Reading(
+                HomeStatusIntent.Reading(
                     binding.roomName,
                     names[binding.stableId] ?: defaultCardName(binding.endpointName, binding.deviceName),
-                    fresh[binding.key],
+                    fresh[binding.key]?.summary,
                 )
             },
             timedOut = completed == null,
@@ -2778,14 +2804,18 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         prompt: String,
         forVoice: Boolean,
         approvedConfirmationId: String? = null,
+        onLightReply: (() -> Unit)? = null,
     ): String {
         localPreparation?.cancel()
         quickLight(prompt)?.let { reply ->
+            onLightReply?.invoke()
             if (!forVoice) appendChat(V3ChatRole.Assistant, reply)
             return reply
         }
-        if (com.aqaraassistant.agent.HomeStatusIntent.matches(prompt)) {
-            val report = readWholeHomeStatusNow()
+        val lightsOnly = HomeStatusIntent.asksLightsOn(prompt)
+        if (lightsOnly || HomeStatusIntent.matches(prompt)) {
+            val report = readWholeHomeStatusNow(lightsOnly)
+            if (lightsOnly) onLightReply?.invoke()
             if (!forVoice) appendChat(V3ChatRole.Assistant, report)
             return report
         }
@@ -5562,10 +5592,16 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             mutable.update { it.copy(assistantMode = V3AssistantMode.Processing, assistantText = null,
                 assistantHint = "$profileLabel 正在思考…") }
             try {
-                val reply = executeLlmWithHomeTools(prompt, forVoice = false)
+                val started = SystemClock.elapsedRealtime()
+                var lightMs: Long? = null
+                val reply = executeLlmWithHomeTools(prompt, forVoice = false, onLightReply = {
+                    lightMs = SystemClock.elapsedRealtime() - started
+                })
                 ensureActive()
                 val newLocalStats = localModelsState.value.lastInferenceStats
-                val statsHint = if (newLocalStats != null && newLocalStats !== prevLocalStats) {
+                val statsHint = lightMs?.let {
+                    "灯光请求 · 总耗时 " + String.format(java.util.Locale.US, "%.1fs", it / 1000.0)
+                } ?: if (newLocalStats != null && newLocalStats !== prevLocalStats) {
                     val ttftSec = String.format(java.util.Locale.US, "%.1fs", (newLocalStats.firstVisibleMs ?: newLocalStats.ttftMs) / 1000.0)
                     val tpsStr = String.format(java.util.Locale.US, "%.1f tok/s", newLocalStats.decodeTokensPerSecond)
                     val backendTag = newLocalStats.backendInfo.substringBefore('(').trim()

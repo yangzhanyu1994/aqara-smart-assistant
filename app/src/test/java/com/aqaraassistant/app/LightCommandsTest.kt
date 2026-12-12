@@ -32,6 +32,18 @@ class LightCommandsTest {
         }
     }
 
+    @Test fun singleTargetWithExplicitSettings() {
+        val expected = LightCommands.Command("客厅射灯", "on", 10, 5000)
+        assertEquals(expected, LightCommands.parse("打开客厅射灯，亮度10%，色温5000K"))
+        assertEquals(expected, LightCommands.parse("请帮我开启客厅射灯, 色温调到5000k, 亮度设为10％。"))
+        for (text in listOf("关闭客厅射灯，亮度10%", "打开客厅射灯，亮度10%，亮度20%",
+            "打开客厅射灯，亮度110%", "打开客厅射灯，色温10%", "打开客厅射灯，色温6600K",
+            "打开客厅射灯，关闭卧室灯", "不要打开客厅射灯，亮度10%", "打开所有灯，亮度10%",
+            "打开客厅射灯，亮度10%，然后关灯", "打开客厅射灯，亮度10%，")) {
+            assertNull(LightCommands.parse(text), text)
+        }
+    }
+
     @Test fun noSpeculativeDevice() {
         val sample = devices.filterNot { it.id == "客厅壁灯" }
         for (q in listOf("客厅壁灯", "主灯", "客厅", "客厅灯", "车库筒灯", "")) {
