@@ -503,10 +503,15 @@ fun V3SettingsScreen(
                             CollapsibleSettingsSection(
                                 sectionKey = "local_minicpm",
                                 title = "MiniCPM 端侧模型（本地 GGUF）",
-                                summary = if (localLoaded) "已加载" else "未加载",
+                                summary = when {
+                                    localSnap.entries.any { it.state == LocalModelInstallState.LOADING } -> "正在加载"
+                                    localLoaded -> "已加载"
+                                    else -> "未加载"
+                                },
                                 ready = localLoaded,
                                 state = fold,
                             ) {
+                                SettingText("端侧或混合模式下，打开应用会自动恢复上次加载的模型。手动卸载后停止自动恢复。", 12, 17, color = palette.secondaryText)
                                 val res = localSnap.resources
                                 SettingRow(
                                     "手机端侧资源",
