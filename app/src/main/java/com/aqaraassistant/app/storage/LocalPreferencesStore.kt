@@ -259,6 +259,12 @@ class LocalPreferencesStore(context: Context) {
         prefs.edit().putBoolean(KEY_LOCAL_MODEL_MIRROR, useMirror).apply()
     }
 
+    fun localPartialGpu() = prefs.getBoolean("local_partial_gpu", false)
+
+    fun setLocalPartialGpu(enabled: Boolean) {
+        prefs.edit().putBoolean("local_partial_gpu", enabled).apply()
+    }
+
     fun localModelUseGpu(): Boolean = prefs.getBoolean(KEY_LOCAL_MODEL_USE_GPU, false)
 
     fun setLocalModelUseGpu(useGpu: Boolean) {

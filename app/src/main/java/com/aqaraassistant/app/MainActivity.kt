@@ -325,6 +325,7 @@ data class V3LocalHomeState(
     val modelRunMode: ModelRunMode = ModelRunMode.CLOUD,
     val hybridAllowCloudFallback: Boolean = false,
     val localModelUseMirror: Boolean = true,
+    val localPartialGpu: Boolean = false,
     val localModelUseGpu: Boolean = false,
 ) {
     override fun toString() = "V3LocalHomeState(redacted)"
@@ -380,6 +381,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             modelRunMode = prefs.modelRunMode(),
             hybridAllowCloudFallback = prefs.hybridAllowCloudFallback(),
             localModelUseMirror = prefs.localModelUseMirror(),
+            localPartialGpu = prefs.localPartialGpu(),
             localModelUseGpu = prefs.localModelUseGpu(),
         ),
     )
@@ -409,7 +411,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     private var aqaraChange: Job? = null
     private var textModelChange: Job? = null
-    private var localModelLoadJob: Job? = null
+    private val localOperations = LocalModelOperations(viewModelScope)
     @Volatile private var voiceCallNeedsGreeting = false
     private var updateJob: Job? = null
     private var updateDownloadJob: Job? = null
@@ -576,6 +578,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
 
     fun setForeground(active: Boolean) {
         foreground = active
+        if (active) restoreLocalModel() else localPreparation?.cancel()
         if (!active && !assistOverlayForeground) {
             closeSceneShape()
             clearLight()
@@ -1901,6 +1904,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onCleared() {
+        localPreparation?.cancel()
         kotlinx.coroutines.runBlocking {
             aqaraMcpChatRuntime.shutdown()
             localModelManager.unloadModel()
@@ -1986,7 +1990,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             }
         val scenes = (syncedScenes.map { it.name } + aiScenesMutable.value.map { it.name }).distinct().sortedByDescending { prompt.contains(it) }.take(12)
         return buildString {
-            append("你是家居AI助手，请用简短纯文本中文回复（勿用**星号）。仅可依据工具真实结果回答，严禁未调用工具或工具失败时谎称已控制成功。")
+            append(LocalChatPolicy.SYSTEM)
             append("\n开关/调亮度/调色温请直接调用 control_light（可同时传 action 和 brightness）；查询全屋灯具与设备状态请调用 list_home_devices。")
             append("\n关闭或打开某房间/全屋的所有灯会在本地一次完成；若仍要调用工具，用 set_devices_power，关灯时不要传 on、亮度或色温。")
             if (devicesCompact.isNotBlank()) append("\n候选设备（非完整目录，重名先追问，状态必须实时查询）:$devicesCompact")
@@ -1994,16 +1998,43 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private var localPreparation: Job? = null
+
+    fun prepareLocal(force: Boolean = false) {
+        localPreparation?.cancel()
+        localPreparation = viewModelScope.launch {
+            val power = getApplication<Application>().getSystemService(android.os.PowerManager::class.java)
+            fun idle() = foreground && assistantTurn?.isActive != true && !voiceState.value.isVoiceRunning() &&
+                power != null && !power.isPowerSaveMode &&
+                power.currentThermalStatus < android.os.PowerManager.THERMAL_STATUS_MODERATE
+            if (!force) delay(250L)
+            if (!idle()) {
+                if (force) localModelManager.reportStatusNotice("请在手机空闲、温度正常且关闭省电模式时重试。")
+                return@launch
+            }
+            localModelManager.warmupSystemPrompt(LocalChatPolicy.SYSTEM)
+            if (!force) delay(3000L)
+            if (idle()) localModelManager.tuneCpu(force) { idle() }
+        }
+    }
+
     private suspend fun loadLocalModelSafely(
         modelId: String,
     ): Result<com.aqaraassistant.localllm.LocalModelSpec> {
+        localPreparation?.cancel()
         val useGpu = prefs.localModelUseGpu()
+        localModelManager.selectPartialGpu(useGpu && prefs.localPartialGpu())
         prefs.markLocalModelLoadPending(modelId, useGpu)
         return try {
-            localModelManager.loadModel(modelId, useGpu = useGpu)
+            localModelManager.loadModel(modelId, useGpu = useGpu).onSuccess { prepareLocal() }
         } finally {
             prefs.clearLocalModelLoadPending()
         }
+    }
+
+    private fun restoreLocalModel(): Job? {
+        if (state.value.modelRunMode == ModelRunMode.CLOUD) return null
+        return localOperations.restore(::canAutoReloadSavedLocalModel) { loadLocalModelSafely(it) }
     }
 
     private fun canAutoReloadSavedLocalModel(): String? {
@@ -2748,6 +2779,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         forVoice: Boolean,
         approvedConfirmationId: String? = null,
     ): String {
+        localPreparation?.cancel()
         quickLight(prompt)?.let { reply ->
             if (!forVoice) appendChat(V3ChatRole.Assistant, reply)
             return reply
@@ -2758,9 +2790,19 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             return report
         }
         executeBulkLightIfMatched(prompt, forVoice)?.let { return it }
-        canAutoReloadSavedLocalModel()?.let { savedId ->
-            mutable.update { it.copy(assistantHint = "正在自动恢复端侧模型…") }
-            loadLocalModelSafely(savedId)
+        if (approvedConfirmationId == null && state.value.modelRunMode in setOf(ModelRunMode.ON_DEVICE, ModelRunMode.HYBRID)) {
+            LocalChatPolicy.capabilityReply(
+                prompt,
+                com.aqaraassistant.app.readiness.AppSessionReadiness.credentialUsable(state.value.aqara),
+                deviceBindings.isNotEmpty(),
+            )?.let { reply ->
+                if (!forVoice) appendChat(V3ChatRole.Assistant, reply)
+                return reply
+            }
+        }
+        restoreLocalModel()?.let { loading ->
+            mutable.update { it.copy(assistantHint = "正在恢复端侧模型，加载后将继续回答…") }
+            loading.join()
         }
         val snap = state.value
         val activeProfile = activeTextProfile()
@@ -2810,7 +2852,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        val homeTools = smartHomeToolDefinitions()
+        val plainChat = client.capabilities.isLocal && approvedConfirmationId == null &&
+            LocalChatPolicy.plainChat(prompt) && !ToolSelector.mayNeedTools(prompt)
+        if (plainChat) toolsEnabled = false
+        val homeTools = if (toolsEnabled) smartHomeToolDefinitions() else emptyList()
         val hostOnly = ToolSelector.isHostOnlyRequest(prompt)
         val aqaraTools = if (toolsEnabled && !hostOnly &&
             com.aqaraassistant.app.readiness.AppSessionReadiness.credentialUsable(state.value.aqara)
@@ -2843,7 +2888,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         val isLocalClient = client.capabilities.isLocal
         val historyMessages = mutableListOf<LlmMessage>(
             LlmMessage.System(
-                if (hostOnly) {
+                if (plainChat) LocalChatPolicy.SYSTEM else if (hostOnly) {
                     "只使用本轮提供的工具，简短中文回答。保存偏好须明确请求并核实结果，不执行设备操作。"
                 } else if (isLocalClient) {
                     buildString {
@@ -3991,7 +4036,29 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     init {
-        (application as? AqaraApplication)?.lowMemoryTrimHandler = { localModelManager.onLowMemoryTrim() }
+        // Resolve a previous interrupted load before any foreground restore can start.
+        val crashedRecord = prefs.pendingLocalModelLoad()
+        if (crashedRecord != null) {
+            prefs.clearLocalModelLoadPending()
+            prefs.setActiveLocalModelId(null)
+            val wasGpu = crashedRecord.endsWith("|gpu")
+            if (wasGpu) {
+                prefs.setLocalModelUseGpu(false)
+                mutable.update { it.copy(localModelUseGpu = false) }
+            }
+            val notice = if (wasGpu) {
+                "检测到上次 GPU 加载端侧模型异常，已安全跳过并自动切换为 CPU 极速模式，可在设置页重新加载。"
+            } else {
+                "检测到上次端侧模型加载异常，已安全跳过自动恢复以防闪退，请在设置页重新选择模型。"
+            }
+            localModelManager.reportStatusNotice(notice)
+        }
+        (application as? AqaraApplication)?.lowMemoryTrimHandler = {
+            localPreparation?.cancel()
+            localOperations.enqueue {
+                if (localModelsState.value.activeLoadedModelId != null) localModelManager.unloadModel()
+            }
+        }
         AutomationRuntimeBridge.handler = object : AutomationRuntimeHandler {
             override suspend fun executeRule(rule: LocalAutomationRule): String =
                 executeLocalAutomationRule(rule, applyExecuteOnce = true)
@@ -4084,32 +4151,6 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                         }
                     }
                     maybeCheckForUpdateOnForeground(force = false)
-                    // 检查上次端侧模型加载是否发生原生崩溃，若命中则熔断清理；否则延迟安全自动恢复上次已加载模型
-                    val crashedRecord = prefs.pendingLocalModelLoad()
-                    if (crashedRecord != null) {
-                        prefs.clearLocalModelLoadPending()
-                        prefs.setActiveLocalModelId(null)
-                        val wasGpu = crashedRecord.endsWith("|gpu")
-                        if (wasGpu) {
-                            prefs.setLocalModelUseGpu(false)
-                            mutable.update { it.copy(localModelUseGpu = false) }
-                        }
-                        val notice = if (wasGpu) {
-                            "检测到上次 GPU 加载端侧模型异常，已安全跳过并自动切换为 CPU 极速模式，可在设置页重新加载。"
-                        } else {
-                            "检测到上次端侧模型加载异常，已安全跳过自动恢复以防闪退，请在设置页重新选择模型。"
-                        }
-                        localModelManager.reportStatusNotice(notice)
-                    } else {
-                        localModelLoadJob = viewModelScope.launch {
-                            delay(1200L)
-                            if (localModelsState.value.activeLoadedModelId == null) {
-                                canAutoReloadSavedLocalModel()?.let { savedId ->
-                                    loadLocalModelSafely(savedId)
-                                }
-                            }
-                        }
-                    }
                 }
             } finally {
                 sessionHydration.complete(Unit)
@@ -5501,7 +5542,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         if (!foreground || assistantTurn?.isActive == true || voiceState.value.isVoiceRunning() ||
             voicePrepare?.isActive == true
         ) return
-        val localLoaded = localModelsState.value.activeLoadedModelId != null || canAutoReloadSavedLocalModel() != null
+        val localLoaded = localModelsState.value.activeLoadedModelId != null ||
+            localModelsState.value.entries.any { it.state == LocalModelInstallState.LOADING } ||
+            canAutoReloadSavedLocalModel() != null
         if (!state.value.isWorkModelReady(localLoaded) || textModelChange?.isActive == true) return
         showVoice.value = false
         if (prompt.isBlank() || prompt.length > 2000 ||
@@ -5523,11 +5566,11 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 ensureActive()
                 val newLocalStats = localModelsState.value.lastInferenceStats
                 val statsHint = if (newLocalStats != null && newLocalStats !== prevLocalStats) {
-                    val ttftSec = String.format(java.util.Locale.US, "%.1fs", newLocalStats.ttftMs / 1000.0)
+                    val ttftSec = String.format(java.util.Locale.US, "%.1fs", (newLocalStats.firstVisibleMs ?: newLocalStats.ttftMs) / 1000.0)
                     val tpsStr = String.format(java.util.Locale.US, "%.1f tok/s", newLocalStats.decodeTokensPerSecond)
                     val backendTag = newLocalStats.backendInfo.substringBefore('(').trim()
                         .takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
-                    "端侧完成 · 首字 $ttftSec · 生成 $tpsStr · ${newLocalStats.generatedTokens} tok$backendTag"
+                    "端侧完成 · ${if (newLocalStats.firstVisibleMs != null) "首字" else "首片"} $ttftSec · 生成 $tpsStr · ${newLocalStats.generatedTokens} tok$backendTag"
                 } else {
                     null
                 }
@@ -5570,6 +5613,11 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     fun currentModelBadgeLabel(): String {
         val s = state.value
         val localSpec = localModelManager.activeModelSpec()
+        if (s.modelRunMode != ModelRunMode.CLOUD) {
+            localModelsState.value.entries.firstOrNull { it.state == LocalModelInstallState.LOADING }?.let {
+                return "${it.spec.displayName} · 正在加载，消息可先发送"
+            }
+        }
         return when (s.modelRunMode) {
             ModelRunMode.ON_DEVICE -> if (localSpec != null) "${localSpec.displayName} · 端侧已加载" else "端侧模式（未加载模型）"
             ModelRunMode.CLOUD -> (s.textModelProfiles.firstOrNull { it.id == s.activeTextModelId }?.name ?: "云端模型") + " · 云端"
@@ -5580,6 +5628,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     fun setModelRunMode(mode: ModelRunMode) {
         prefs.setModelRunMode(mode)
         mutable.update { it.copy(modelRunMode = mode) }
+        if (foreground) restoreLocalModel()
     }
 
     fun setHybridAllowCloudFallback(allowed: Boolean) {
@@ -5590,6 +5639,12 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     fun setLocalModelUseMirror(useMirror: Boolean) {
         prefs.setLocalModelUseMirror(useMirror)
         mutable.update { it.copy(localModelUseMirror = useMirror) }
+    }
+
+    fun setLocalPartialGpu(enabled: Boolean) {
+        prefs.setLocalPartialGpu(enabled)
+        mutable.update { it.copy(localPartialGpu = enabled) }
+        localModelsState.value.activeLoadedModelId?.let { loadLocalModel(it) }
     }
 
     fun setLocalModelUseGpu(useGpu: Boolean) {
@@ -5610,9 +5665,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     fun loadLocalModel(modelId: String) {
-        localModelLoadJob?.cancel()
+        localPreparation?.cancel()
         localModelManager.cancelActiveInference()
-        localModelLoadJob = viewModelScope.launch {
+        localOperations.enqueue {
             val res = loadLocalModelSafely(modelId)
             if (res.isSuccess) {
                 prefs.setActiveLocalModelId(modelId)
@@ -5621,14 +5676,18 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     fun unloadLocalModel() {
-        viewModelScope.launch {
+        localPreparation?.cancel()
+        localOperations.enqueue {
+            localPreparation?.cancel()
             prefs.setActiveLocalModelId(null)
             localModelManager.unloadModel()
         }
     }
 
     fun deleteLocalModel(modelId: String) {
-        viewModelScope.launch {
+        localPreparation?.cancel()
+        localOperations.enqueue {
+            localPreparation?.cancel()
             localModelManager.deleteModel(modelId)
             if (prefs.activeLocalModelId() == modelId) {
                 prefs.setActiveLocalModelId(null)
@@ -6140,6 +6199,7 @@ class MainActivity : ComponentActivity() {
                             modelRunMode = screen.modelRunMode,
                             hybridAllowCloudFallback = screen.hybridAllowCloudFallback,
                             localModelUseMirror = screen.localModelUseMirror,
+                            localPartialGpu = screen.localPartialGpu,
                             localModelUseGpu = screen.localModelUseGpu,
                             localModelsSnapshot = localModelsSnapshot,
                         ),
@@ -6200,6 +6260,8 @@ class MainActivity : ComponentActivity() {
                         onSetModelRunMode = model::setModelRunMode,
                         onToggleHybridCloudFallback = model::setHybridAllowCloudFallback,
                         onToggleLocalModelMirror = model::setLocalModelUseMirror,
+                        onTuneLocalCpu = { model.prepareLocal(force = true) },
+                        onPartialGpu = model::setLocalPartialGpu,
                         onToggleLocalModelUseGpu = model::setLocalModelUseGpu,
                         onDownloadLocalModel = model::downloadLocalModel,
                         onCancelLocalModelDownload = model::cancelLocalModelDownload,
@@ -6273,7 +6335,9 @@ class MainActivity : ComponentActivity() {
                             voiceEndLabel = if (voice is VoiceState.Listening && !inputFinished) "发给AI" else "打断",
                             textEntryEnabled = !voiceActive && !voicePreparing &&
                                 screen.assistantMode != V3AssistantMode.Processing &&
-                                screen.isWorkModelReady(localModelLoaded),
+                                screen.isWorkModelReady(localModelLoaded || localModelsSnapshot.entries.any {
+                                    it.state == LocalModelInstallState.LOADING
+                                }),
                             holdToTalkActive = holdActive,
                             holdToTalkTranscript = holdTranscript,
                             messages = chatMessages,

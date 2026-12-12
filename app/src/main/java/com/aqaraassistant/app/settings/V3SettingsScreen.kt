@@ -155,6 +155,7 @@ data class V3SettingsUiState(
     val modelRunMode: ModelRunMode = ModelRunMode.CLOUD,
     val hybridAllowCloudFallback: Boolean = false,
     val localModelUseMirror: Boolean = true,
+    val localPartialGpu: Boolean = false,
     val localModelUseGpu: Boolean = false,
     val localModelsSnapshot: LocalModelsSnapshot = LocalModelsSnapshot(),
 )
@@ -248,6 +249,8 @@ fun V3SettingsScreen(
     onSetModelRunMode: (ModelRunMode) -> Unit = {},
     onToggleHybridCloudFallback: (Boolean) -> Unit = {},
     onToggleLocalModelMirror: (Boolean) -> Unit = {},
+    onPartialGpu: (Boolean) -> Unit = {},
+    onTuneLocalCpu: () -> Unit = {},
     onToggleLocalModelUseGpu: (Boolean) -> Unit = {},
     onDownloadLocalModel: (String) -> Unit = {},
     onCancelLocalModelDownload: (String) -> Unit = {},
@@ -500,10 +503,15 @@ fun V3SettingsScreen(
                             CollapsibleSettingsSection(
                                 sectionKey = "local_minicpm",
                                 title = "MiniCPM 端侧模型（本地 GGUF）",
-                                summary = if (localLoaded) "已加载" else "未加载",
+                                summary = when {
+                                    localSnap.entries.any { it.state == LocalModelInstallState.LOADING } -> "正在加载"
+                                    localLoaded -> "已加载"
+                                    else -> "未加载"
+                                },
                                 ready = localLoaded,
                                 state = fold,
                             ) {
+                                SettingText("端侧或混合模式下，打开应用会自动恢复上次加载的模型。手动卸载后停止自动恢复。", 12, 17, color = palette.secondaryText)
                                 val res = localSnap.resources
                                 SettingRow(
                                     "手机端侧资源",
@@ -518,7 +526,7 @@ fun V3SettingsScreen(
                                 localSnap.lastInferenceStats?.let { st ->
                                     val backendSuffix = st.backendInfo.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
                                     SettingText(
-                                        "最近端侧推理：首字 ${st.ttftMs}ms · 生成 ${"%.1f".format(st.decodeTokensPerSecond)} tok/s · 总耗时 ${st.totalMs}ms（${st.generatedTokens} tok）$backendSuffix",
+                                        "最近端侧推理：${if (st.firstVisibleMs != null) "首字" else "首片"} ${st.firstVisibleMs ?: st.ttftMs}ms · 生成 ${"%.1f".format(st.decodeTokensPerSecond)} tok/s · 总耗时 ${st.totalMs}ms（${st.generatedTokens} tok）$backendSuffix",
                                         12, 17, color = Color(0xFF38BDF8),
                                     )
                                 }
@@ -530,6 +538,15 @@ fun V3SettingsScreen(
                                         "纯 CPU 极速（骁龙大核 + Arm KleidiAI · 稳定推荐）· 点击试用 Vulkan GPU"
                                     },
                                 ) { onToggleLocalModelUseGpu(!uiState.localModelUseGpu) }
+                                if (uiState.localModelUseGpu) {
+                                    SettingRow(
+                                        "Vulkan 卸载层数",
+                                        if (uiState.localPartialGpu) "最多 12 层 · 点击切换全部层并重新加载"
+                                        else "全部层 · 点击切换最多 12 层并重新加载",
+                                    ) { onPartialGpu(!uiState.localPartialGpu) }
+                                } else if (localSnap.activeLoadedModelId != null) {
+                                    SettingRow("重新测试 CPU 线程数", "空闲时自动测速，点击重新测试。省电或发热时暂停。") { onTuneLocalCpu() }
+                                }
                                 SettingRow(
                                     "下载通道",
                                     if (uiState.localModelUseMirror) "国内高速镜像（hf-mirror）· 点击切换官方源" else "HuggingFace 官方源 · 点击切换国内镜像",

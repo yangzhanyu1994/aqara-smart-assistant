@@ -1,6 +1,8 @@
 #include <jni.h>
 #include <android/log.h>
 #include <atomic>
+#include <chrono>
+#include "stream_boundary.h"
 #include <algorithm>
 #include <cstring>
 #include <exception>
@@ -26,6 +28,7 @@ struct MiniCpmSession {
     ggml_threadpool * threadpool = nullptr;
     int32_t n_ctx = 2048;
     int32_t n_batch = 512;
+    int32_t cpu_limit = 0;
     std::string backend_info;
     std::vector<llama_token> cached_tokens;
     std::atomic<bool> cancel_requested{false};
@@ -238,14 +241,6 @@ int emit_bytes(JNIEnv * env, jobject callback, jmethodID on_bytes, const char * 
     return (keep_going == JNI_TRUE) ? 1 : 0;
 }
 
-size_t find_stop_marker(const std::string & text) {
-    const size_t p1 = text.find("<|im_end|>");
-    const size_t p2 = text.find("<|endoftext|>");
-    if (p1 == std::string::npos) return p2;
-    if (p2 == std::string::npos) return p1;
-    return std::min(p1, p2);
-}
-
 // 检测最近生成的 token 序列是否陷入长度为 1..8 的连续重复周期（>= 5 次），防止小模型复读刷屏
 bool has_repetition_loop(const std::vector<llama_token> & tokens) {
     const size_t total = tokens.size();
@@ -276,7 +271,8 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeLoadModel(
     jstring model_path,
     jint n_ctx,
     jint n_threads,
-    jboolean use_gpu
+    jboolean use_gpu,
+    jint gpu_layers
 ) {
     if (!model_path) {
         set_last_error("Model path is null");
@@ -340,7 +336,7 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeLoadModel(
         if (want_gpu) {
             try {
                 llama_model_params mparams = llama_model_default_params();
-                mparams.n_gpu_layers = 99;
+                mparams.n_gpu_layers = gpu_layers > 0 ? gpu_layers : 99;
                 session->model = llama_model_load_from_file(path.c_str(), mparams);
                 if (session->model) {
                     const int32_t aux_threads = std::min<int32_t>(std::max<int32_t>(big_count, 2), 4);
@@ -433,6 +429,7 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeLoadModel(
 #endif
         if (using_gpu) {
             session->backend_info = "Vulkan GPU (" + shorten_gpu_name(gpu_desc) + ")";
+            if (gpu_layers > 0) session->backend_info += " · " + std::to_string(gpu_layers) + " 层";
         } else {
             session->backend_info = "CPU " + std::to_string(cpu_threads) +
                 (big_count >= 2 ? "大核" : "线程") +
@@ -442,6 +439,7 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeLoadModel(
             session->backend_info += "·Q8 KV";
         }
 
+        session->cpu_limit = using_gpu ? 0 : cpu_threads;
         session->n_ctx = safe_ctx;
         session->n_batch = safe_batch;
         session->cached_tokens.clear();
@@ -511,6 +509,52 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeCancel(
     if (handle == 0L) return;
     auto * session = reinterpret_cast<MiniCpmSession *>(handle);
     session->cancel_requested.store(true, std::memory_order_release);
+}
+
+// Called only under the engine mutex. The batch thread budget stays independent
+// of decode. A zero request queries the pool limit without changing it.
+JNIEXPORT jint JNICALL
+Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeThreads(
+    JNIEnv *, jobject, jlong handle, jint requested
+) {
+    auto * s = reinterpret_cast<MiniCpmSession *>(handle);
+    if (!s || !s->ctx || s->cpu_limit < 2) return 0;
+    if (requested >= 2 && requested <= s->cpu_limit) {
+        llama_set_n_threads(s->ctx, requested, s->cpu_limit);
+    }
+    return s->cpu_limit;
+}
+
+// One synthetic decode per JNI call lets a foreground turn preempt calibration.
+// Restore exactly the previous prefix after each sample, including on errors.
+JNIEXPORT jlong JNICALL
+Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeSample(
+    JNIEnv *, jobject, jlong handle
+) {
+    auto * s = reinterpret_cast<MiniCpmSession *>(handle);
+    if (!s || !s->ctx || s->cpu_limit < 2 || s->cached_tokens.empty()) return 0;
+    const auto pos = static_cast<llama_pos>(s->cached_tokens.size());
+    if (pos >= s->n_ctx - 1) return 0;
+    ThreadpoolPauseGuard pause{s->threadpool};
+    auto mem = llama_get_memory(s->ctx);
+    if (!mem) return 0;
+    try {
+        llama_token token = s->cached_tokens.back();
+        auto batch = llama_batch_get_one(&token, 1);
+        llama_synchronize(s->ctx);
+        const auto start = std::chrono::steady_clock::now();
+        const auto status = llama_decode(s->ctx, batch);
+        llama_synchronize(s->ctx);
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        if (status == 0 && llama_memory_seq_rm(mem, 0, pos, -1)) {
+            return std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
+        }
+    } catch (...) {
+        LOGE("CPU calibration interrupted");
+    }
+    s->cached_tokens.clear();
+    llama_memory_clear(mem, true);
+    return 0;
 }
 
 JNIEXPORT jint JNICALL
@@ -699,7 +743,7 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeGenerate(
             }
 
             // 若提前输出文本形式的 <|im_end|> 或 <|endoftext|> 立即终止，不外泄终止标记
-            size_t stop_pos = find_stop_marker(accumulated_tail);
+            size_t stop_pos = stream_boundary::stop(accumulated_tail);
             if (stop_pos != std::string::npos) {
                 if (stop_pos > 0) {
                     int rc = emit_bytes(env, callback, on_bytes, accumulated_tail.data(), stop_pos);
@@ -711,9 +755,8 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeGenerate(
                 accumulated_tail.clear();
                 break;
             }
-            // 为避免截断跨 token 的 "<|endoftext|>"（13 字节），保留最多 14 字节尾部缓冲
-            if (accumulated_tail.size() > 20) {
-                size_t flush_len = accumulated_tail.size() - 14;
+            const size_t flush_len = stream_boundary::ready(accumulated_tail);
+            if (flush_len > 0) {
                 int rc = emit_bytes(env, callback, on_bytes, accumulated_tail.data(), flush_len);
                 if (rc < 0) {
                     session->cached_tokens.clear();
@@ -737,7 +780,7 @@ Java_com_aqaraassistant_localllm_NativeLlamaEngine_nativeGenerate(
         }
 
         if (!accumulated_tail.empty()) {
-            size_t stop_pos = find_stop_marker(accumulated_tail);
+            size_t stop_pos = stream_boundary::stop(accumulated_tail);
             size_t final_len = (stop_pos != std::string::npos) ? stop_pos : accumulated_tail.size();
             if (final_len > 0) {
                 int rc = emit_bytes(env, callback, on_bytes, accumulated_tail.data(), final_len);
