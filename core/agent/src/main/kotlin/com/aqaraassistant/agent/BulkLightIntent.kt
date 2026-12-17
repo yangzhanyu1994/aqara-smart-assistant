@@ -82,12 +82,8 @@ data class BulkLightReport(
 }
 
 /**
- * Deterministic matcher for 「关闭/打开 <房间> 所有灯」, 「全部/所有 + 房间 + 灯具类型」,
- * and whole-home 「关闭所有灯」. It does not call a model.
- *
- * The 1B on-device loop decomposes these into single-device `control_light` calls and can
- * replay an earlier 「打开」 from chat history. Matching here lets the host run one power batch
- * and never enter that loop.
+ * Validates the explicit scope and direction of a model-proposed light batch.
+ * Parsing alone neither invokes the model nor authorizes a device operation.
  */
 object BulkLightIntent {
     const val TOOL_NAME: String = "set_devices_power"
@@ -103,6 +99,16 @@ object BulkLightIntent {
     private val homeWords = setOf("整个屋子", "整个家", "全屋", "家里", "家中", "全家", "全宅")
     private val disqualify = Regex("亮度|色温|颜色|调暖|调冷|调亮|调暗|调到|调至|百分之|%|％|场景|模式|空调|窗帘|风扇|插座|门锁|安防")
 
+    // Do not treat a negation, question, conditional, or exception as permission to write.
+    private val nonCommand = Regex("不|别|勿|禁止|取消|除|保留|跳过|只剩|其余|剩下|其他|其它|请问|能否|是否|怎么|如何|如果|假如|定时|稍后|分钟后|小时后|每天|明天")
+    private val invalidRoom = Regex("$verbAlt|$quantAlt|.+(?:和|或|与|及|并).+|这间|那间|它们|这些|那些|这里|那里|各个|哪个|重新")
+    private val powerKeys = setOf("room", "device_type", "power")
+
+    // In 「全部打开客厅所有的灯」 the first 全部 modifies the verb, not the room.
+    // A second quantifier is optional, but an explicit target and light noun are not.
+    private val quantBeforeVerb = Regex(
+        "^(?:把|将)?(?:$quantAlt)(?<verb>$verbAlt)(?<room>.+?)的?(?:$quantAlt)?的?(?<type>$typeAlt)$",
+    )
     private val verbThenQuant = Regex(
         "^(?:把|将)?(?<verb>$verbAlt)(?<home>$homeAlt)?(?<room>.*?)(?<quant>$quantAlt)的?(?<type>$typeAlt)$",
     )
@@ -126,9 +132,9 @@ object BulkLightIntent {
     fun parse(raw: String): BulkLightCommand? {
         val text = normalize(raw) ?: return null
         if (text.length !in 2..48) return null
-        if (disqualify.containsMatchIn(text)) return null
+        if (disqualify.containsMatchIn(text) || nonCommand.containsMatchIn(text)) return null
         if (text.contains('吗') || text.contains('呢') || text.contains('？') || text.contains('?')) return null
-        val patterns = listOf(verbThenQuant, quantThenVerb, typeThenQuant, quantThenRoom, allOfType, wholeHome, wholeHomeShort)
+        val patterns = listOf(quantBeforeVerb, verbThenQuant, quantThenVerb, typeThenQuant, quantThenRoom, allOfType, wholeHome, wholeHomeShort)
         for (pattern in patterns) {
             val match = pattern.matchEntire(text) ?: continue
             commandFromMatch(match)?.let { return it }
@@ -143,9 +149,13 @@ object BulkLightIntent {
     }
 
     fun plan(command: BulkLightCommand, roster: List<BulkLightDevice>): BulkLightPlan {
+        // Resolve once, against the visible roster. A missing or ambiguous room is NOT the whole home.
+        val room = command.room?.let { requested ->
+            resolveRoom(requested, roster) ?: return BulkLightPlan(command, emptyList())
+        }
         val actions = roster.mapNotNull { device ->
             if (!device.isLight || device.id.isBlank()) return@mapNotNull null
-            if (command.room != null && !roomMatches(device, command.room)) return@mapNotNull null
+            if (room != null && device.roomName.trim() != room) return@mapNotNull null
             val type = command.deviceType
             if (type != null && device.names.none { it.contains(type) }) return@mapNotNull null
             val name = device.primaryName.ifBlank { device.names.firstOrNull { it.isNotBlank() }.orEmpty() }
@@ -156,14 +166,19 @@ object BulkLightIntent {
     }
 
     fun commandFromArguments(args: JsonObject): BulkLightCommand? {
-        if (args.keys.any { it in appearanceKeys }) return null
+        if (args.keys.any { it !in powerKeys } || args.values.any { (it as? JsonPrimitive)?.isString != true }) {
+            return null
+        }
         val power = when (primitiveText(args["power"])?.lowercase()) {
             "on" -> BulkPower.ON
             "off" -> BulkPower.OFF
             else -> return null
         }
-        val room = primitiveText(args["room"])?.takeIf { it.isNotEmpty() && it !in homeWords && it != "全部" }
-        val type = primitiveText(args["device_type"])?.takeIf { it.isNotEmpty() && it !in genericTypes && it != "all" && it != "全部" }
+        val room = (args["room"] as? JsonPrimitive)?.content?.trim()
+            ?.takeUnless { it.isEmpty() || it in homeWords || it == "全部" }
+        val type = (args["device_type"] as? JsonPrimitive)?.content?.trim()
+            ?.takeUnless { it.isEmpty() || it in genericTypes || it == "all" || it == "全部" }
+        if (type != null && type !in specificTypes) return null
         return BulkLightCommand(power, room, type)
     }
 
@@ -248,31 +263,31 @@ object BulkLightIntent {
                 }
             }
         }
-        if (room.isEmpty() || room in homeWords) return RoomClean.Whole
-        if (room.length !in 1..8 || room.contains('灯')) return RoomClean.Invalid
+        if (room in homeWords) return RoomClean.Whole
+        if (room.length !in 1..8 || room.contains('灯') || invalidRoom.containsMatchIn(room)) return RoomClean.Invalid
         if (room.any { it !in '\u4e00'..'\u9fff' && !it.isLetterOrDigit() }) return RoomClean.Invalid
         if (room in setOf("设备", "开关", "家", "全", "都", "把", "将")) return RoomClean.Invalid
         return RoomClean.Named(room)
     }
 
-    private fun roomMatches(device: BulkLightDevice, room: String): Boolean {
-        if (room.length < 2) return false
-        val aliases = when (room) {
-            "卧室", "主卧室" -> listOf(room, "主卧")
-            "大厅" -> listOf(room, "客厅")
-            else -> listOf(room)
+    private fun resolveRoom(room: String, roster: List<BulkLightDevice>): String? {
+        if (room.isBlank()) return null
+        val rooms = roster.map { it.roomName.trim() }.filter { it.isNotEmpty() }.toSet()
+        if (room in rooms) return room
+        return when (room) {
+            "卧室" -> rooms.filter { '卧' in it }.singleOrNull()?.takeIf { it == "主卧" || it == "主卧室" }
+            "主卧室" -> "主卧".takeIf { it in rooms }
+            "主卧" -> "主卧室".takeIf { it in rooms }
+            "大厅" -> "客厅".takeIf { it in rooms }
+            else -> null
         }
-        val roomName = device.roomName.trim()
-        if (roomName.isNotEmpty() && aliases.any { alias -> roomName == alias || roomName.contains(alias) }) return true
-        if (roomName.isEmpty()) return device.names.any { name -> aliases.any { name.startsWith(it) } }
-        return false
     }
 
     private fun normalize(raw: String): String? {
         if (raw.length > 120) return null
         var text = Normalizer.normalize(raw.trim(), Normalizer.Form.NFC)
         text = text.replace(Regex("[\\s　]+"), "")
-        text = text.trim('。', '！', '!', '？', '?', '～', '~', '.', '，', ',', '、', '；', ';', '吧', '呀', '啊', '哦')
+        text = text.trim('。', '！', '!', '～', '~', '.', '，', ',', '、', '；', ';', '吧', '呀', '啊', '哦')
         val leads = listOf("请帮我", "请你", "麻烦你", "帮我", "帮忙", "麻烦", "给我", "请")
         var changed = true
         while (changed) {

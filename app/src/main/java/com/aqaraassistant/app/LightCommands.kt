@@ -1,6 +1,6 @@
 package com.aqaraassistant.app
 
-/** Only single, positive, fully specified commands can skip inference. */
+/** Parses a bounded single-light request; only a matching model proposal may execute. */
 internal object LightCommands {
     data class Command(val target: String, val power: String? = null, val percent: Int? = null, val kelvin: Int? = null)
     data class Focus(val id: String, val target: String, val time: Long, val brightness: Int?, val previous: Int?)

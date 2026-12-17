@@ -66,6 +66,79 @@ class BulkLightIntentTest {
     }
 
     @Test
+    fun explicitRoomWithLeadingAdverbAgreesWithModelAndWritesOnlyTheNamedRoom() = runBlocking {
+        val modelArgs = buildJsonObject {
+            put("room", "客厅")
+            put("device_type", "灯")
+            put("power", "on")
+        }
+        val proposed = assertNotNull(BulkLightIntent.commandFromArguments(modelArgs))
+        for (phrase in listOf("全部打开客厅所有的灯。", "请全部打开客厅的灯", "全都打开客厅灯", "打开客厅所有的灯。")) {
+            val command = assertNotNull(BulkLightIntent.parse(phrase), phrase)
+            assertEquals(proposed, command, phrase)
+            val calls = mutableListOf<String>()
+            val plan = BulkLightIntent.plan(command, home() + listOf(
+                light("other", "小客厅", "主灯"),
+                light("other2", "客厅阳台", "灯带"),
+                light("unassigned", "", "客厅落地灯"),
+            ))
+            BulkLightBatch.execute(plan) {
+                calls += it.deviceId
+                BulkLightWriteResult(verified = true, failed = false, detail = "已开启")
+            }
+            assertEquals(listOf("main", "strip", "spot"), calls, phrase)
+        }
+        assertEquals(
+            BulkLightCommand(BulkPower.OFF, "客厅", "灯带"),
+            BulkLightIntent.parse("请全部关掉客厅所有的灯带！"),
+        )
+        assertTrue(proposed != BulkLightIntent.commandFromArguments(buildJsonObject { put("power", "on") }))
+        assertTrue(proposed != BulkLightIntent.commandFromArguments(buildJsonObject {
+            put("power", "on")
+            put("room", "主卧")
+        }))
+    }
+
+    @Test
+    fun incompleteOrNonAuthorizingRequestsNeverBecomeABatchOnTheirOwn() {
+        for (phrase in listOf(
+            "全部打开。", "重新打开。", "全部关闭", "再试一下", "全部打开客厅的",
+            "不要全部打开客厅所有的灯", "别把客厅所有灯打开", "不打开客厅所有灯",
+            "全部打开客厅所有的灯？", "关闭客厅所有灯?", "是否把客厅所有灯打开",
+            "除了主卧全部打开客厅所有灯", "客厅和主卧所有灯打开", "全部打开客厅或主卧所有灯",
+            "打开客厅所有灯再关闭", "明天把客厅所有灯打开", "把客厅所有灯亮度都调到100%，打开。",
+        )) assertNull(BulkLightIntent.parse(phrase), phrase)
+    }
+
+    @Test
+    fun roomAliasesNeverJoinDistinctRoomsOrGuessAmongMultipleBedrooms() {
+        val bedroom = BulkLightCommand(BulkPower.ON, "卧室", null)
+        val secondary = light("guest", "次卧", "主灯")
+        assertTrue(BulkLightIntent.plan(bedroom, home() + secondary).actions.isEmpty())
+        val exact = light("exact", "卧室", "灯带")
+        assertEquals(listOf("exact"), BulkLightIntent.plan(bedroom, home() + secondary + exact).actions.map { it.deviceId })
+        val room = BulkLightCommand(BulkPower.ON, "客厅", null)
+        assertTrue(BulkLightIntent.plan(room, listOf(light("other", "小客厅", "灯带"))).actions.isEmpty())
+    }
+
+    @Test
+    fun invalidModelScopesCannotSilentlyBecomeWholeHomeWrites() {
+        assertNull(BulkLightIntent.commandFromArguments(buildJsonObject {
+            put("power", "on")
+            put("room", 1)
+        }))
+        assertNull(BulkLightIntent.commandFromArguments(buildJsonObject {
+            put("power", "on")
+            put("room_name", "客厅")
+        }))
+        assertNull(BulkLightIntent.commandFromArguments(buildJsonObject {
+            put("power", "on")
+            put("room", "客厅")
+            put("device_type", "插座")
+        }))
+    }
+
+    @Test
     fun wholeHomeOffCoversEveryLightAndSkipsNonLights() {
         val phrases = listOf("关闭所有灯", "关掉家里所有的灯", "关闭家中全部灯", "全屋关灯")
         for (phrase in phrases) {

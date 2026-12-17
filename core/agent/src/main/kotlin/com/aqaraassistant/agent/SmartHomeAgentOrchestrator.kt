@@ -39,6 +39,11 @@ class SmartHomeAgentOrchestrator(
         var firstTokenAt: Long? = null
         val history = messages.toMutableList()
         val allowedToolNames = selectedTools.map { it.name }.toSet()
+        // For a bounded light turn, only the host's verified result may be displayed.
+        val scopedLightTurn = allowedToolNames.singleOrNull()?.let {
+            it == "control_light" || isTerminalLightTool(it)
+        } == true
+        val missingLightProposal = "本次模型未提交符合指令的控灯操作，未向设备发送指令。请重试或切换支持工具调用的模型。"
         val traces = mutableListOf<AgentStepTrace>()
         val executedWriteSignatures = mutableSetOf<String>()
         val unknownOutcomeWriteSignatures = mutableSetOf<String>()
@@ -77,7 +82,7 @@ class SmartHomeAgentOrchestrator(
                             }
                             val remaining = 4_000 - buffer.length
                             if (remaining > 0) buffer.append(event.text.take(remaining))
-                            onTextDelta(round, buffer.toString())
+                            if (!scopedLightTurn) onTextDelta(round, buffer.toString())
                         }
                         is LlmEvent.ToolProposed -> proposals += event.proposal
                         is LlmEvent.Finished -> finish = event.reason
@@ -176,10 +181,10 @@ class SmartHomeAgentOrchestrator(
                                 }
                                 traces += AgentStepTrace(round, proposal.name, if (outcome.verified) "SUCCESS" else "SUBMITTED", toolElapsed, outcome.payload.take(120))
                                 history += LlmMessage.ToolResult(proposal.callId, outcome.payload)
-                                if (proposal.name == BulkLightIntent.TOOL_NAME) {
-                                    return@withTimeoutOrNull finishBatchPower(
+                                if (isTerminalLightTool(proposal.name) || scopedLightTurn) {
+                                    return@withTimeoutOrNull finishLightControl(
                                         payload = outcome.payload,
-                                        verified = outcome.verified,
+                                        status = if (outcome.verified) AgentExecutionStatus.SUCCESS else AgentExecutionStatus.PARTIAL_SUCCESS,
                                         traces = traces,
                                         modelName = modelName,
                                         startedAt = startedAt,
@@ -198,10 +203,10 @@ class SmartHomeAgentOrchestrator(
                                 }
                                 traces += AgentStepTrace(round, proposal.name, "SUBMITTED_UNCONFIRMED", toolElapsed, outcome.payload.take(120))
                                 history += LlmMessage.ToolResult(proposal.callId, outcome.payload)
-                                if (proposal.name == BulkLightIntent.TOOL_NAME) {
-                                    return@withTimeoutOrNull finishBatchPower(
+                                if (isTerminalLightTool(proposal.name) || scopedLightTurn) {
+                                    return@withTimeoutOrNull finishLightControl(
                                         payload = outcome.payload,
-                                        verified = false,
+                                        status = AgentExecutionStatus.PARTIAL_SUCCESS,
                                         traces = traces,
                                         modelName = modelName,
                                         startedAt = startedAt,
@@ -216,10 +221,10 @@ class SmartHomeAgentOrchestrator(
                                 if (isWrite) anyWriteFailed = true
                                 traces += AgentStepTrace(round, proposal.name, "FAILED", toolElapsed, outcome.reason.take(120))
                                 history += LlmMessage.ToolResult(proposal.callId, "【执行失败】${outcome.reason}")
-                                if (proposal.name == BulkLightIntent.TOOL_NAME) {
-                                    return@withTimeoutOrNull finishBatchPower(
+                                if (isTerminalLightTool(proposal.name) || scopedLightTurn) {
+                                    return@withTimeoutOrNull finishLightControl(
                                         payload = outcome.reason,
-                                        verified = false,
+                                        status = if (proposal.name == BulkLightIntent.TOOL_NAME && outcome.reason.startsWith("已")) AgentExecutionStatus.PARTIAL_SUCCESS else AgentExecutionStatus.FAILED,
                                         traces = traces,
                                         modelName = modelName,
                                         startedAt = startedAt,
@@ -237,10 +242,10 @@ class SmartHomeAgentOrchestrator(
                                 }
                                 traces += AgentStepTrace(round, proposal.name, "OUTCOME_UNKNOWN", toolElapsed, outcome.reason.take(120))
                                 history += LlmMessage.ToolResult(proposal.callId, "【结果未知】${outcome.reason}")
-                                if (proposal.name == BulkLightIntent.TOOL_NAME) {
-                                    return@withTimeoutOrNull finishBatchPower(
+                                if (isTerminalLightTool(proposal.name) || scopedLightTurn) {
+                                    return@withTimeoutOrNull finishLightControl(
                                         payload = outcome.reason,
-                                        verified = false,
+                                        status = AgentExecutionStatus.OUTCOME_UNKNOWN,
                                         traces = traces,
                                         modelName = modelName,
                                         startedAt = startedAt,
@@ -274,6 +279,15 @@ class SmartHomeAgentOrchestrator(
                     continue
                 }
 
+                if (scopedLightTurn) {
+                    return@withTimeoutOrNull AgentTurnResult(
+                        reply = missingLightProposal,
+                        status = AgentExecutionStatus.FAILED,
+                        traces = traces.toList(),
+                        metrics = buildMetrics(modelName, startedAt, firstTokenAt, totalToolCalls, selectedTools.size),
+                        credentialVerified = credentialVerified,
+                    )
+                }
                 lastReply = buffer.toString().trim()
                 if (finish == LlmFinishReason.STOP && lastReply.isNotBlank()) {
                     val lastUserPrompt = history.lastOrNull { it is LlmMessage.User }
@@ -324,12 +338,14 @@ class SmartHomeAgentOrchestrator(
 
             AgentTurnResult(
                 reply = buildHonestGuardSummary(
-                    baseReply = lastReply.ifBlank { "已达到最大对话轮次（${config.maxRounds} 轮），请查收当前执行结果。" },
+                    baseReply = if (scopedLightTurn) missingLightProposal else lastReply.ifBlank {
+                        "已达到最大对话轮次（${config.maxRounds} 轮），请查收当前执行结果。"
+                    },
                     anyWriteFailed = anyWriteFailed,
                     anyWriteUnconfirmed = anyWriteUnconfirmed,
                     anyWriteUnknown = anyWriteUnknown,
                 ),
-                status = AgentExecutionStatus.PARTIAL_SUCCESS,
+                status = if (scopedLightTurn) AgentExecutionStatus.FAILED else AgentExecutionStatus.PARTIAL_SUCCESS,
                 traces = traces.toList(),
                 metrics = buildMetrics(modelName, startedAt, firstTokenAt, totalToolCalls, selectedTools.size),
                 credentialVerified = credentialVerified,
@@ -346,9 +362,9 @@ class SmartHomeAgentOrchestrator(
         )
     }
 
-    private fun finishBatchPower(
+    private fun finishLightControl(
         payload: String,
-        verified: Boolean,
+        status: AgentExecutionStatus,
         traces: List<AgentStepTrace>,
         modelName: String,
         startedAt: Long,
@@ -357,15 +373,9 @@ class SmartHomeAgentOrchestrator(
         selectedTools: Int,
         credentialVerified: Boolean,
     ): AgentTurnResult {
-        val incomplete = payload.contains("未能确认") || payload.contains("没能") || payload.contains("没有可控制")
         return AgentTurnResult(
             reply = payload,
-            status = when {
-                incomplete && verified -> AgentExecutionStatus.PARTIAL_SUCCESS
-                incomplete -> AgentExecutionStatus.PARTIAL_SUCCESS
-                verified -> AgentExecutionStatus.SUCCESS
-                else -> AgentExecutionStatus.PARTIAL_SUCCESS
-            },
+            status = status,
             traces = traces.toList(),
             metrics = buildMetrics(modelName, startedAt, firstTokenAt, totalToolCalls, selectedTools),
             credentialVerified = credentialVerified,
@@ -441,8 +451,11 @@ class SmartHomeAgentOrchestrator(
         internal fun looksLikeClaimedDeviceAction(reply: String): Boolean =
             claimedActionRegex.containsMatchIn(reply)
 
+        private fun isTerminalLightTool(name: String): Boolean =
+            name == BulkLightIntent.TOOL_NAME || name == RoomLightLevelIntent.TOOL_NAME
+
         private fun defaultIsWriteTool(name: String): Boolean =
-            name in setOf("control_light", "run_scene", "create_ai_scene", "create_automation", BulkLightIntent.TOOL_NAME) ||
+            name in setOf("control_light", "run_scene", "create_ai_scene", "create_automation") || isTerminalLightTool(name) ||
                 name.startsWith("aqara__") && (
                     name.contains("control") || name.contains("run") ||
                         name.contains("enable_disable") || name.contains("upgrade") || name.contains("switch_home")

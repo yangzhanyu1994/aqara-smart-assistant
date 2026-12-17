@@ -131,7 +131,18 @@ class AqaraDeviceController(
      * 安全开关控制：只发送一次写指令，随后在有限次数与时间预算内执行纯只读状态回读。
      * 绝不对结果未知写操作无条件重试，绝不在状态不匹配时伪造成功。
      */
-    suspend fun setPowerVerified(endpointId: String, desired: AqaraPower): VerifiedDeviceActionResult = mutex.withLock {
+    suspend fun setPowerVerified(
+        endpointId: String,
+        desired: AqaraPower,
+        strictIdentity: Boolean = false,
+        stillCurrent: () -> Boolean = { true },
+    ): VerifiedDeviceActionResult = mutex.withLock {
+        if (!stillCurrent()) return@withLock VerifiedDeviceActionResult(
+            DeviceVerifyOutcome.FAILED, null, "设备已变化，未发送控制指令。",
+        )
+        fun changedAfterDispatch() = VerifiedDeviceActionResult(
+            DeviceVerifyOutcome.SUBMITTED_UNCONFIRMED, null, "设备已变化，未能确认刚才下发的开关操作。",
+        )
         val args = JsonObject(
             mapOf(
                 "device_ids" to JsonArray(listOf(JsonPrimitive(endpointId))),
@@ -147,7 +158,7 @@ class AqaraDeviceController(
                 actualStatus = null,
                 message = "控制指令未送达或返回协议失败",
             )
-        if (!UniversalReply.acknowledged(write.contentJson)) {
+        if (!UniversalReply.acknowledged(write.contentJson, validateEnvelope = strictIdentity)) {
             return@withLock VerifiedDeviceActionResult(
                 outcome = DeviceVerifyOutcome.FAILED,
                 actualStatus = null,
@@ -157,11 +168,14 @@ class AqaraDeviceController(
         val readDelaysMs = longArrayOf(180L, 1_170L, 1_350L)
         var lastParsed: AqaraDeviceStatus? = null
         for (delayMs in readDelaysMs) {
+            if (!stillCurrent()) return@withLock changedAfterDispatch()
             kotlinx.coroutines.delay(delayMs)
+            if (!stillCurrent()) return@withLock changedAfterDispatch()
             val read = runtime.invoke(inquiryStatusTool, readArgs.toString()) as? ToolResult.Success
-            val parsed = read?.let { UniversalReply.parseStatus(it.contentJson, endpointId) }
+            if (!stillCurrent()) return@withLock changedAfterDispatch()
+            val parsed = read?.let { UniversalReply.parseStatus(it.contentJson, endpointId, requireExactId = strictIdentity) }
             if (parsed != null) lastParsed = parsed
-            if (parsed != null && parsed.power == desired) {
+            if (parsed != null && parsed.power == desired && (!strictIdentity || parsed.online)) {
                 return@withLock VerifiedDeviceActionResult(
                     outcome = DeviceVerifyOutcome.VERIFIED,
                     actualStatus = parsed,
@@ -343,7 +357,7 @@ class AqaraDeviceController(
                 if (value != null) put("value", JsonPrimitive(value.toString()))
             }
             val write = runtime.invoke(controlTool, args.toString()) as? ToolResult.Success
-            if (write == null || !UniversalReply.acknowledged(write.contentJson)) {
+            if (write == null || !UniversalReply.acknowledged(write.contentJson, validateEnvelope = true)) {
                 return@withLock VerifiedDeviceActionResult(DeviceVerifyOutcome.FAILED, null,
                     "未能确认全部操作，已停止后续设置，请检查实际状态。")
             }
@@ -393,8 +407,11 @@ private object UniversalReply {
 
     private fun JsonElement?.str(): String? = (this as? JsonPrimitive)?.takeIf { it.isString }?.content
 
-    private fun extractPayloads(source: String): List<JsonObject> {
+    private fun extractPayloads(source: String, validateEnvelope: Boolean = false): List<JsonObject> {
         val outer = parseObj(source) ?: return emptyList()
+        // Inspect the envelope before unwrapping result/structuredContent: a stale success table
+        // must not cancel out an explicit service failure elsewhere in the same MCP response.
+        if (validateEnvelope && McpToolPayloadInspector.indicatesFailure(outer)) return emptyList()
         val carriers = mutableListOf<JsonObject>()
         if ("outputs" in outer || "result" in outer || "message" in outer) carriers += outer
         (outer["structuredContent"] as? JsonObject)?.let(carriers::add)
@@ -469,7 +486,7 @@ private object UniversalReply {
     }
 
     fun parseStatus(source: String, endpointId: String, requireExactId: Boolean = false): AqaraDeviceStatus? {
-        val (cols, rows) = extractTable(extractPayloads(source)) ?: return null
+        val (cols, rows) = extractTable(extractPayloads(source, validateEnvelope = requireExactId)) ?: return null
         val idCol = cols["endpointid"] ?: return null
         val statusCol = cols["status"] ?: return null
         val matching = rows.filter { r ->
@@ -562,8 +579,8 @@ private object UniversalReply {
         return remaining.ifBlank { "在线" }
     }
 
-    fun acknowledged(source: String): Boolean {
-        val payloads = extractPayloads(source)
+    fun acknowledged(source: String, validateEnvelope: Boolean = false): Boolean {
+        val payloads = extractPayloads(source, validateEnvelope)
         if (payloads.isEmpty()) return false
         return payloads.all { obj ->
             val msg = obj["message"].str().orEmpty()
