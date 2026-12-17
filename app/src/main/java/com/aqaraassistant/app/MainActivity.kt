@@ -115,6 +115,7 @@ import com.aqaraassistant.agent.BulkLightDevice
 import com.aqaraassistant.agent.BulkLightIntent
 import com.aqaraassistant.agent.BulkLightWriteResult
 import com.aqaraassistant.agent.BulkPower
+import com.aqaraassistant.agent.RoomLightLevelIntent
 import com.aqaraassistant.agent.ExplicitPowerGuard
 import com.aqaraassistant.agent.PendingConfirmation
 import com.aqaraassistant.agent.SmartHomeAgentOrchestrator
@@ -1045,6 +1046,10 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     buildOrLoadModelBestRefWavBase64(prefsSnapshot.modelBestTtsModel, referenceStyle, apiKey)
                 } ?: error("面壁参考音色未准备好，请重连，或选择标准通话管线与固定豆包音色。")
                 val client = ModelBestRealtimeClient { apiKey }
+                val realtimeTools = if (effectiveIsO5) buildModelBestFunctionTools() else emptyList()
+                val realtimeAllowedTools = realtimeTools.mapNotNull { definition ->
+                    ((definition["function"] as? JsonObject)?.get("name") as? JsonPrimitive)?.content
+                }.toSet()
                 val config = ModelBestRealtimeConfig(
                     model = effectiveModelId,
                     fcDuplex = effectiveIsO5,
@@ -1052,7 +1057,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                         else "本通话没有设备工具。涉及查状态或控制时，请提示切换到标准语音或 O5，严禁声称已执行。") +
                         "\n请用自然简短的口语回复。" +
                         if (effectiveIsO5) "" else "保持参考音色，语速适中、语调平稳、情绪温和；完整读出回答，不要突然改换声线或大声喊叫。",
-                    tools = if (effectiveIsO5) buildModelBestFunctionTools() else emptyList(),
+                    tools = realtimeTools,
                     ttsPromptAudioWav16kBase64 = refWavB64,
                 )
                 val session = client.connect(config)
@@ -1061,6 +1066,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 val replyBuffer = StringBuilder()
                 var pendingUserTranscript: String? = null
                 var committedUserTranscript: String? = null
+                var committedLightTurn: LightDispatch? = null
                 var suppressInterruptedAudio = false
                 val playbackInProgress = java.util.concurrent.atomic.AtomicBoolean(false)
                 var receivedPcmBytes = 0L
@@ -1072,6 +1078,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                     pendingUserTranscript = null
                     if (committedUserTranscript == null) {
                         committedUserTranscript = text
+                        if (effectiveIsO5) committedLightTurn = prepareLightTurn(text)
                         appendChat(V3ChatRole.User, text)
                     }
                 }
@@ -1177,6 +1184,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                             }
                             pendingUserTranscript = null
                             committedUserTranscript = null
+                            committedLightTurn = null
                             voiceUserCaptionMutable.value = null
                             if (!effectiveIsO5) {
                                 android.util.Log.d("ModelBestO45", "interval_end pcm_ms=${receivedPcmBytes / 48L} interrupted=$suppressInterruptedAudio")
@@ -1218,8 +1226,13 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                             }
                         }
                         is ModelBestRealtimeEvent.ToolCallRequested -> {
+                            if (ev.name !in realtimeAllowedTools) {
+                                session.sendToolResult(ev.toolCallId, "本次语音通话未授权此工具，未执行。")
+                                return@collect
+                            }
                             commitUserTranscript()
-                            val originalVoicePrompt = committedUserTranscript ?: "实时语音指令"
+                            val originalVoicePrompt = committedUserTranscript.orEmpty()
+                            val lightTurn = committedLightTurn
                             realtimeVoiceStateMutable.value = VoiceState.AwaitingDeviceResult(turnId)
                             launch {
                                 val argsObj = runCatching {
@@ -1235,6 +1248,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                                         proposal = proposal,
                                         originalPrompt = originalVoicePrompt,
                                         approvedConfirmationId = null,
+                                        lightTurn = lightTurn,
                                     )
                                 ) {
                                     is ToolExecutionOutcome.Success -> outcome.payload
@@ -1289,6 +1303,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun stopModelBestRealtimeCall() {
+        if (modelBestRealtimeSession != null) clearLightFocus()
         modelBestPlaybackSession?.abort()
         modelBestPlaybackSession = null
         modelBestRealtimeSession?.close()
@@ -1992,8 +2007,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         val scenes = (syncedScenes.map { it.name } + aiScenesMutable.value.map { it.name }).distinct().sortedByDescending { prompt.contains(it) }.take(12)
         return buildString {
             append(LocalChatPolicy.SYSTEM)
-            append("\n开关/调亮度/调色温请直接调用 control_light（可同时传 action 和 brightness）；查询全屋灯具与设备状态请调用 list_home_devices。")
-            append("\n关闭或打开某房间/全屋的所有灯会在本地一次完成；若仍要调用工具，用 set_devices_power，关灯时不要传 on、亮度或色温。")
+            append("\n单盏灯的开关/调亮度/调色温请调用 control_light（可同时传 action 和 brightness）；查询全屋灯具与设备状态请调用 list_home_devices。")
+            append("\n批量开关灯只调用 set_devices_power，指定房间全部灯打开并调光只调用 turn_on_room_lights_at_brightness。一次调用，不拆分、不扩大范围，核实前不报成功。")
             if (devicesCompact.isNotBlank()) append("\n候选设备（非完整目录，重名先追问，状态必须实时查询）:$devicesCompact")
             if (scenes.isNotEmpty()) append("\n场景:${scenes.joinToString(",")}")
         }
@@ -2229,6 +2244,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 },
             ),
             BulkLightIntent.toolDefinition(),
+            RoomLightLevelIntent.toolDefinition(),
             LlmToolDefinition(
                 name = "run_scene",
                 description = "执行家中指定名称的 Aqara 场景或 AI 自定义场景",
@@ -2440,13 +2456,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             LocalOperationLogTool.TOOL_NAME -> {
                 LocalOperationLogTool.execute(operationLogStore, args)
             }
-            BulkLightIntent.TOOL_NAME -> {
-                val command = BulkLightIntent.commandFromArguments(args)
-                    ?: return "【已拒绝】批量开关只接受 power=on 或 power=off。"
-                if (BulkLightIntent.parse(originalPrompt) != command) return "【已拒绝】请明确批量开关的房间与范围。"
-                if (deviceBindings.isEmpty()) return "家中设备目录尚未加载，无法批量控制灯具。"
-                runBulkLight(command)
-            }
+            BulkLightIntent.TOOL_NAME, RoomLightLevelIntent.TOOL_NAME ->
+                "【已拒绝】批量控制需要本轮已核实的目标。"
             "control_light" -> {
                 val query = (args["device_name"] as? JsonPrimitive)?.content?.trim().orEmpty()
                 val rawAction = (args["action"] as? JsonPrimitive)?.content?.trim()?.lowercase()
@@ -2524,11 +2535,13 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     private var lightFocus: LightCommands.Focus? = null
+    private var roomLightFocus: ModelLightTurn.RoomFocus? = null
     private var lightEpoch = 0L
 
     private fun clearLightFocus() {
         lightEpoch++
         lightFocus = null
+        roomLightFocus = null
     }
 
     private fun candidates(lightsOnly: Boolean): List<LightCommands.Candidate> {
@@ -2548,61 +2561,125 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         return deviceBindings[key]
     }
 
-    private suspend fun quickLight(prompt: String): String? {
-        val now = SystemClock.elapsedRealtime()
+    private class LightDispatch(
+        val request: ModelLightTurn,
+        val epoch: Long,
+        val bindings: Map<String, DeviceBinding> = emptyMap(),
+        val previous: LightCommands.Focus? = null,
+        val before: Int? = null,
+        val relativeBrightness: Boolean = false,
+    ) {
+        // Claimed synchronously, before the first suspension, including in O5's launched calls.
+        var claimed = false
+    }
+
+    private fun visibleLightRoster(): List<BulkLightDevice> {
+        val customNames = prefs.customNames()
+        val hidden = prefs.hiddenIds()
+        return deviceBindings.values.filter { it.isLight && it.stableId !in hidden }.map { b ->
+            val display = customNames[b.stableId] ?: defaultCardName(b.endpointName, b.deviceName)
+            BulkLightDevice(
+                id = b.key,
+                roomName = b.roomName,
+                names = listOf(display, b.endpointName, b.deviceName).filter { it.isNotBlank() }.distinct(),
+                isLight = true,
+                primaryName = display.ifBlank { b.deviceName },
+            )
+        }
+    }
+
+    /** Bind only the latest user turn, before model inference. No command is dispatched here. */
+    private fun prepareLightTurn(prompt: String): LightDispatch? {
         val previous = lightFocus
+        val previousRoom = roomLightFocus
         clearLightFocus()
-        val epoch = lightEpoch
-        val follow = LightCommands.isRelative(prompt)
-        val command = if (follow) {
-            LightCommands.follow(prompt, previous, now) ?: return "请说一下要调哪盏灯和目标值。"
-        } else LightCommands.parse(prompt) ?: return null
-        if (!com.aqaraassistant.app.readiness.AppSessionReadiness.credentialUsable(state.value.aqara) ||
-            deviceBindings.isEmpty()
-        ) return null
-        val target = command.target
-        if (!follow && !target.contains("灯")) return null
-        if (target == "灯" || target == "灯光") return "请告诉我要控制哪个房间的哪盏灯。"
-        if (LlmDeviceControlPolicy.isAllLightsQuery(target, prompt, command.power)) return null
-        val key = LightCommands.resolve(target, candidates(lightsOnly = true), exact = true)
-            ?: return "无法唯一确定「$target」，请说出房间和完整灯名。"
-        val binding = deviceBindings[key] ?: return "设备列表已更新，请重新指定灯名。"
-        if (follow && binding.stableId != previous?.id) return "目标已变化，请重新指定灯名。"
+        val now = SystemClock.elapsedRealtime()
+        val request = ModelLightTurn.resolve(
+            prompt, now, previousRoom, previous, visibleLightRoster(),
+            latestSnapshot?.rooms?.map { it.name }.orEmpty(),
+        ) ?: return null
+        fun clarify(message: String) = LightDispatch(ModelLightTurn.Clarify(message), lightEpoch)
+        if (request is ModelLightTurn.Clarify) return LightDispatch(request, lightEpoch)
+        if (!AppSessionReadiness.credentialUsable(state.value.aqara) || latestSnapshot?.homes.isNullOrEmpty() || deviceBindings.isEmpty()) {
+            return clarify("请先连接 Aqara 并同步家庭设备。")
+        }
+        if (request is ModelLightTurn.Batch) {
+            val bound = deviceBindings.filterKeys { it in request.targets }
+            if (bound.size != request.targets.size || bound.values.distinctBy { it.catalogId }.size != bound.size) return clarify("灯具已变化，请重新指定范围。")
+            return LightDispatch(request, lightEpoch, bound)
+        }
+        val command = (request as ModelLightTurn.Single).command
+        val key = LightCommands.resolve(command.target, candidates(lightsOnly = true), exact = true)
+            ?: return clarify("无法唯一确定「${command.target}」，请说出房间和完整灯名。")
+        val binding = deviceBindings[key] ?: return clarify("设备列表已更新，请重新指定灯名。")
         val before = deviceStatusesByKey[key]?.brightnessPercent
-        if (follow && command.percent != null && before != previous?.brightness) {
-            return "当前亮度有变化，请直接指定目标亮度。"
+        if (LightCommands.isRelative(prompt)) {
+            if (binding.stableId != previous?.id) return clarify("目标已变化，请重新指定灯名。")
+            if (command.percent != null && before != previous?.brightness) return clarify("当前亮度有变化，请直接指定目标亮度。")
         }
-        val args = buildJsonObject {
-            put("device_name", target)
-            command.power?.let { put("action", it) }
-            command.percent?.let { put("brightness", it) }
-            command.kelvin?.let { put("color_temperature", it) }
+        return LightDispatch(
+            request, lightEpoch, mapOf(key to binding), previous, before,
+            relativeBrightness = LightCommands.isRelative(prompt) && command.percent != null,
+        )
+    }
+
+    private fun currentLightTurn(turn: LightDispatch): Boolean {
+        if (turn.epoch != lightEpoch || !AppSessionReadiness.credentialUsable(state.value.aqara)) return false
+        val hidden = prefs.hiddenIds()
+        if (turn.bindings.values.any { deviceBindings[it.key] != it || it.stableId in hidden }) return false
+        return when (val request = turn.request) {
+            is ModelLightTurn.Batch ->
+                (request.scope.room == null || latestSnapshot?.rooms?.count { it.name.trim() == request.scope.room } == 1) &&
+                    BulkLightIntent.plan(request.scope, visibleLightRoster()).actions.map { it.deviceId }.toSet() == request.targets
+            is ModelLightTurn.Single -> LightCommands.resolve(
+                request.command.target, candidates(lightsOnly = true), exact = true,
+            ) == turn.bindings.keys.singleOrNull()
+            is ModelLightTurn.Clarify -> false
         }
-        val proposal = LlmToolProposal(callId = "local-$epoch", name = "control_light", arguments = args)
-        android.util.Log.i("AqaraPerformance", "localLight resolveMs=" + (SystemClock.elapsedRealtime() - now))
-        val result = kotlinx.coroutines.withTimeoutOrNull(20_000L) {
-            executeChatToolWithVerification(proposal, prompt, null, binding)
-        } ?: return "设备操作超时，结果未确认，请先检查状态。"
-        android.util.Log.i("AqaraPerformance", "localLight totalMs=" + (SystemClock.elapsedRealtime() - now))
-        return when (result) {
-            is ToolExecutionOutcome.Success -> {
-                if (epoch == lightEpoch && result.verified && command.power != "off" &&
-                    deviceBindings[key]?.stableId == binding.stableId
-                ) {
-                    val old = previous?.takeIf { it.id == binding.stableId && now - it.time in 0L..90_000L }
-                    lightFocus = LightCommands.Focus(binding.stableId, target, SystemClock.elapsedRealtime(),
-                        deviceStatusesByKey[key]?.brightnessPercent,
-                        if (command.percent != null) before else old?.previous)
+    }
+
+    private suspend fun dispatchModelLight(
+        turn: LightDispatch,
+        proposal: LlmToolProposal,
+    ): ToolExecutionOutcome {
+        if (turn.claimed || !turn.request.accepts(proposal) || !currentLightTurn(turn) ||
+            (turn.relativeBrightness && deviceStatusesByKey[turn.bindings.keys.single()]?.brightnessPercent != turn.before)
+        ) {
+            return ToolExecutionOutcome.Failed("本轮灯具范围、参数或设备状态不匹配，未执行。")
+        }
+        val names = prefs.customNames()
+        if (turn.bindings.values.any { b ->
+                !b.isLight || LlmDeviceControlPolicy.containsHighRiskIndicator(
+                    proposal.arguments, listOfNotNull(b.deviceName, b.endpointName, names[b.stableId]).joinToString(" "), b.deviceType,
+                )
+            }
+        ) return ToolExecutionOutcome.Failed("目标包含非普通灯具或高风险设备，请单独核对。")
+        turn.claimed = true
+        return when (val request = turn.request) {
+            is ModelLightTurn.Clarify -> ToolExecutionOutcome.Failed(request.reason)
+            is ModelLightTurn.Batch -> {
+                val outcome = if (request.level != null) runRoomLightLevel(request.level) else runBulkLight(request.scope)
+                if (outcome !is ToolExecutionOutcome.Failed && currentLightTurn(turn)) {
+                    roomLightFocus = request.focus(SystemClock.elapsedRealtime())
                 }
-                result.payload
+                outcome
             }
-            is ToolExecutionOutcome.NeedsConfirmation -> {
-                pendingToolConfirmationMutable.value = result.pending
-                result.pending.reason
+            is ModelLightTurn.Single -> {
+                val binding = turn.bindings.values.single()
+                val result = verifiedSingleLight(binding, proposal.arguments)
+                if (result is ToolExecutionOutcome.Success && result.verified &&
+                    request.command.power != "off" && currentLightTurn(turn)
+                ) {
+                    val now = SystemClock.elapsedRealtime()
+                    val old = turn.previous?.takeIf { it.id == binding.stableId && now - it.time in 0L..90_000L }
+                    lightFocus = LightCommands.Focus(
+                        binding.stableId, request.command.target, now,
+                        deviceStatusesByKey[binding.key]?.brightnessPercent,
+                        if (request.command.percent != null) turn.before else old?.previous,
+                    )
+                }
+                result
             }
-            is ToolExecutionOutcome.Failed -> result.reason
-            is ToolExecutionOutcome.OutcomeUnknown -> result.reason
-            is ToolExecutionOutcome.SubmittedUnconfirmed -> result.payload
         }
     }
 
@@ -2615,13 +2692,17 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         val controller = AqaraDeviceController(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
         var attempt = LocalExecutionAttempt.PRE_DISPATCH
         try {
-            val ep = resolveEndpointId(controller, binding) ?: return ToolExecutionOutcome.Failed("未匹配到设备端点")
+            val live = controller.discoverAll() ?: return ToolExecutionOutcome.Failed("未能核对灯具目录，未执行。")
+            val ep = exactLightEndpoint(live, binding)?.id ?: return ToolExecutionOutcome.Failed("未匹配到唯一的灯具端点。")
             if (epoch != lightEpoch || deviceBindings[binding.key] != binding || binding.stableId in prefs.hiddenIds()) {
                 return ToolExecutionOutcome.Failed("设备已变化，请重新指定灯名。")
             }
             val level = (args["brightness"] as? JsonPrimitive)?.intOrNull
             val kelvin = (args["color_temperature"] as? JsonPrimitive)?.intOrNull
             val action = (args["action"] as? JsonPrimitive)?.content
+            fun current() = epoch == lightEpoch && deviceBindings[binding.key] == binding &&
+                binding.stableId !in prefs.hiddenIds() &&
+                AppSessionReadiness.credentialUsable(state.value.aqara)
             attempt = LocalExecutionAttempt.DELIVERY_UNKNOWN
             val dispatch = SystemClock.elapsedRealtime()
             var writesDone = 0L
@@ -2629,25 +2710,23 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 action == "on" && (level != null || kelvin != null) ->
                     controller.turnOnWithSettingsVerified(
                         ep, level, kelvin,
-                        stillCurrent = {
-                            epoch == lightEpoch && deviceBindings[binding.key] == binding &&
-                                binding.stableId !in prefs.hiddenIds()
-                        },
+                        stillCurrent = ::current,
                         onWritesFinished = { writesDone = SystemClock.elapsedRealtime() },
                     )
                 level != null -> controller.setBrightnessVerified(ep, level)
                 kelvin != null -> controller.setColorTemperatureVerified(ep, kelvin)
-                action == "on" -> controller.setPowerVerified(ep, AqaraPower.ON)
-                action == "off" -> controller.setPowerVerified(ep, AqaraPower.OFF)
+                action == "on" -> controller.setPowerVerified(ep, AqaraPower.ON, strictIdentity = true, stillCurrent = ::current)
+                action == "off" -> controller.setPowerVerified(ep, AqaraPower.OFF, strictIdentity = true, stillCurrent = ::current)
                 else -> return ToolExecutionOutcome.Failed("缺少灯光操作参数")
             }
             if (writesDone != 0L) {
                 android.util.Log.i("AqaraPerformance", "light writesMs=${writesDone - dispatch} readbackMs=${SystemClock.elapsedRealtime() - writesDone}")
             }
-            val verified = result.outcome == DeviceVerifyOutcome.VERIFIED
+            val verified = result.outcome == DeviceVerifyOutcome.VERIFIED && result.actualStatus?.online == true
             if (verified) attempt = LocalExecutionAttempt.READBACK_VERIFIED
             if (epoch == lightEpoch && deviceBindings[binding.key] == binding) {
                 result.actualStatus?.let { updated ->
+                    pendingPowerWriteByKey.remove(binding.key)
                     val prev = deviceStatusesByKey[binding.key]
                     deviceStatusesByKey[binding.key] = updated.copy(
                         brightnessPercent = updated.brightnessPercent ?: prev?.brightnessPercent,
@@ -2664,7 +2743,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             }
             val msg = "「" + (args["device_name"] as? JsonPrimitive)?.content + "」" + result.message
             return when (result.outcome) {
-                DeviceVerifyOutcome.VERIFIED -> ToolExecutionOutcome.Success(msg)
+                DeviceVerifyOutcome.VERIFIED -> if (verified) ToolExecutionOutcome.Success(msg)
+                    else ToolExecutionOutcome.SubmittedUnconfirmed("设备离线或缺少回读，未能确认本次控制。")
                 DeviceVerifyOutcome.SUBMITTED_UNCONFIRMED -> ToolExecutionOutcome.SubmittedUnconfirmed(msg)
                 else -> ToolExecutionOutcome.Failed(msg)
             }
@@ -2678,47 +2758,139 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    /**
-     * Room-scoped and whole-home 「所有/全部灯」 never enter the model loop.
-     * The 1B model otherwise spends the 5-round budget on single lights and can replay an earlier on.
-     */
-    private suspend fun executeBulkLightIfMatched(prompt: String, forVoice: Boolean): String? {
-        val command = BulkLightIntent.parse(prompt) ?: return null
-        if (deviceBindings.isEmpty()) return null
-        val text = runBulkLight(command)
-        if (!forVoice) appendChat(V3ChatRole.Assistant, text)
-        return text
+    /** Called only after a model proposal matches the current user's room, ON and exact percentage. */
+    private suspend fun runRoomLightLevel(
+        command: com.aqaraassistant.agent.RoomLightLevelCommand,
+    ): ToolExecutionOutcome {
+        val snapshot = latestSnapshot ?: return ToolExecutionOutcome.Failed("请先同步家庭和设备。")
+        val epoch = lightEpoch
+        val hidden = prefs.hiddenIds()
+        val names = prefs.customNames()
+        val targets = deviceBindings.values.filter {
+            it.roomName == command.room && it.isLight && it.stableId !in hidden
+        }
+        val bound = targets.associateBy { it.catalogId }
+        if (bound.isEmpty() || bound.size != targets.size) {
+            return ToolExecutionOutcome.Failed("指定房间没有可唯一识别的可见灯具，请检查设备目录。")
+        }
+        val labels = bound.mapValues { (_, binding) ->
+            val name = names[binding.stableId] ?: defaultCardName(binding.endpointName, binding.deviceName)
+            LlmDeviceControlPolicy.redactSecrets(name.ifBlank { binding.deviceName })
+                .filterNot { it.isISOControl() || it == '<' || it == '>' }.take(48)
+        }
+        if (targets.any {
+                LlmDeviceControlPolicy.containsHighRiskIndicator(
+                    JsonObject(emptyMap()), listOf(it.deviceName, it.endpointName, labels[it.catalogId]).joinToString(" "), it.deviceType,
+                )
+            }) return ToolExecutionOutcome.Failed("房间内含需单独确认的设备，未执行批量控制。")
+        fun current(): Boolean {
+            if (latestSnapshot !== snapshot || epoch != lightEpoch) return false
+            val nowHidden = prefs.hiddenIds()
+            return targets.all { deviceBindings[it.key] == it && it.stableId !in nowHidden }
+        }
+        val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
+        if (stored !is ProviderSecretStore.ReadResult.Available) return ToolExecutionOutcome.Failed("未配置 Aqara。")
+        if (!current()) return ToolExecutionOutcome.Failed("家庭或设备已变化，请重新指定。")
+        val credentials = McpCredentialProvider { id -> if (id == AqaraMcp.serverId) stored.value else null }
+        val controller = AqaraDeviceController(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
+        deviceSyncJob?.cancel() // An older background poll must not overwrite the independent readback.
+        homeNeedsStatusRefresh = true
+        return try {
+            com.aqaraassistant.app.aqaramcp.RoomLightLevelExecution.execute(
+                command = command,
+                snapshot = snapshot,
+                visible = labels,
+                controller = controller,
+                stillCurrent = ::current,
+                onStatus = { id, status ->
+                    val key = bound.getValue(id).key
+                    pendingPowerWriteByKey.remove(key)
+                    deviceStatusesByKey[key] = status
+                    rebuildHomeFromSnapshot()
+                },
+                onAudit = { attempt -> historyMutable.update { it.recordManualDeviceControl(attempt) } },
+            )
+        } finally {
+            withContext(NonCancellable) { controller.close() }
+        }
     }
 
-    private suspend fun runBulkLight(command: BulkLightCommand): String {
-        val customNames = prefs.customNames()
-        val hidden = prefs.hiddenIds()
-        val roster = deviceBindings.values.filter { it.stableId !in hidden }.map { binding ->
-            val display = customNames[binding.stableId] ?: defaultCardName(binding.endpointName, binding.deviceName)
-            BulkLightDevice(
-                id = binding.key,
-                roomName = binding.roomName,
-                names = listOf(display, binding.endpointName, binding.deviceName).filter { it.isNotBlank() }.distinct(),
-                isLight = binding.isLight,
-                primaryName = display.ifBlank { binding.deviceName },
-            )
+    private fun exactLightEndpoint(
+        live: List<AqaraDeviceEndpoint>,
+        binding: DeviceBinding,
+    ): AqaraDeviceEndpoint? = live.singleOrNull { it.matchesCatalogId(binding.catalogId) }?.takeIf {
+        it.isLightType() && it.deviceName == binding.deviceName && it.endpointName == binding.endpointName &&
+            it.deviceType.equals(binding.deviceType, ignoreCase = true) &&
+            (it.roomName == binding.roomName || (it.roomName.isBlank() && binding.roomName == "未分配房间"))
+    }
+
+    private suspend fun runBulkLight(command: BulkLightCommand): ToolExecutionOutcome {
+        val snapshot = latestSnapshot ?: return ToolExecutionOutcome.Failed("请先同步家庭和设备。")
+        val epoch = lightEpoch
+        val plan = BulkLightIntent.plan(command, visibleLightRoster())
+        if (plan.actions.isEmpty()) return ToolExecutionOutcome.Failed("没有找到可控制的灯具。")
+        val bound = plan.actions.associate { action ->
+            action.deviceId to (deviceBindings[action.deviceId]
+                ?: return ToolExecutionOutcome.Failed("灯具已变化，请重新指定。"))
         }
-        val plan = BulkLightIntent.plan(command, roster)
-        val report = BulkLightBatch.execute(plan) { action ->
-            val binding = deviceBindings[action.deviceId]
-                ?: return@execute BulkLightWriteResult(verified = false, failed = true, detail = "设备不在当前目录")
-            val desired = if (action.power == BulkPower.ON) AqaraPower.ON else AqaraPower.OFF
-            val detail = directSetDevicePower(binding, desired)
-            val verified = detail == "已开启" || detail == "已关闭"
-            BulkLightWriteResult(verified = verified, failed = !verified, detail = detail)
+        fun current(): Boolean {
+            if (epoch != lightEpoch || latestSnapshot !== snapshot) return false
+            val hidden = prefs.hiddenIds()
+            return bound.values.all { deviceBindings[it.key] == it && it.stableId !in hidden }
         }
-        val text = report.summary()
-        appendChat(V3ChatRole.Tool, "✦ $text")
-        if (plan.actions.isNotEmpty()) {
-            homeNeedsStatusRefresh = true
-            syncAllDeviceStatusesInBackground()
+        val stored = withContext(Dispatchers.IO) { secrets.load("aqara") }
+        if (stored !is ProviderSecretStore.ReadResult.Available) return ToolExecutionOutcome.Failed("未配置 Aqara。")
+        val credentials = McpCredentialProvider { id -> if (id == AqaraMcp.serverId) stored.value else null }
+        val controller = AqaraDeviceController(SdkMcpSessionFactory(receiveServerEvents = false), credentials)
+        deviceSyncJob?.cancel()
+        homeNeedsStatusRefresh = true
+        return try {
+            val live = controller.discoverAll() ?: return ToolExecutionOutcome.Failed("未能核对灯具目录，未执行。")
+            if (!current()) return ToolExecutionOutcome.Failed("家庭或设备已变化，未执行。")
+            val endpoints = bound.mapValues { (_, binding) -> exactLightEndpoint(live, binding) }
+            val desired = if (command.power == BulkPower.ON) AqaraPower.ON else AqaraPower.OFF
+            var unknown = false
+            val report = BulkLightBatch.execute(plan) { action ->
+                coroutineContext.ensureActive()
+                val binding = bound.getValue(action.deviceId)
+                val endpoint = endpoints[action.deviceId]
+                    ?: return@execute BulkLightWriteResult(false, true, "无法唯一核对灯具，未操作")
+                if (!current()) return@execute BulkLightWriteResult(false, true, "设备已变化，未操作")
+                var attempt = LocalExecutionAttempt.DELIVERY_UNKNOWN
+                try {
+                    val result = controller.setPowerVerified(endpoint.id, desired, strictIdentity = true, stillCurrent = ::current)
+                    val status = result.actualStatus
+                    if (current() && status != null) {
+                        pendingPowerWriteByKey.remove(binding.key)
+                        deviceStatusesByKey[binding.key] = status
+                        rebuildHomeFromSnapshot()
+                    }
+                    val verified = result.outcome == DeviceVerifyOutcome.VERIFIED &&
+                        status?.online == true && status.power == desired
+                    if (verified) attempt = LocalExecutionAttempt.READBACK_VERIFIED
+                    val noAck = result.outcome == DeviceVerifyOutcome.FAILED
+                    if (noAck) unknown = true
+                    val detail = if (!verified && result.outcome == DeviceVerifyOutcome.VERIFIED)
+                        "设备离线或状态不匹配" else result.message
+                    BulkLightWriteResult(verified, noAck, detail)
+                } finally {
+                    historyMutable.update { it.recordManualDeviceControl(attempt) }
+                }
+            }
+            val summary = report.summary()
+            when {
+                unknown -> ToolExecutionOutcome.OutcomeUnknown(summary)
+                report.results.all { it.write.verified } -> ToolExecutionOutcome.Success(summary)
+                report.results.all { it.write.failed } -> ToolExecutionOutcome.Failed(summary)
+                else -> ToolExecutionOutcome.SubmittedUnconfirmed(summary)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            ToolExecutionOutcome.OutcomeUnknown("批量操作结果未知，已停止后续操作，请先检查灯具状态。")
+        } finally {
+            withContext(NonCancellable) { controller.close() }
         }
-        return text
     }
 
     /**
@@ -2807,11 +2979,15 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         onLightReply: (() -> Unit)? = null,
     ): String {
         localPreparation?.cancel()
-        quickLight(prompt)?.let { reply ->
+        val lightTurn = prepareLightTurn(prompt)
+        val lightRequest = lightTurn?.request
+        fun lightReply(reply: String): String {
             onLightReply?.invoke()
             if (!forVoice) appendChat(V3ChatRole.Assistant, reply)
             return reply
         }
+        if (lightRequest is ModelLightTurn.Clarify) return lightReply(lightRequest.reason)
+        val unboundGroup = lightRequest == null && ModelLightTurn.ambiguousGroup(prompt)
         val lightsOnly = HomeStatusIntent.asksLightsOn(prompt)
         if (lightsOnly || HomeStatusIntent.matches(prompt)) {
             val report = readWholeHomeStatusNow(lightsOnly)
@@ -2819,7 +2995,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             if (!forVoice) appendChat(V3ChatRole.Assistant, report)
             return report
         }
-        executeBulkLightIfMatched(prompt, forVoice)?.let { return it }
+
         if (approvedConfirmationId == null && state.value.modelRunMode in setOf(ModelRunMode.ON_DEVICE, ModelRunMode.HYBRID)) {
             LocalChatPolicy.capabilityReply(
                 prompt,
@@ -2882,12 +3058,13 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        val plainChat = client.capabilities.isLocal && approvedConfirmationId == null &&
+        val plainChat = lightRequest == null && client.capabilities.isLocal && approvedConfirmationId == null &&
             LocalChatPolicy.plainChat(prompt) && !ToolSelector.mayNeedTools(prompt)
         if (plainChat) toolsEnabled = false
         val homeTools = if (toolsEnabled) smartHomeToolDefinitions() else emptyList()
         val hostOnly = ToolSelector.isHostOnlyRequest(prompt)
-        val aqaraTools = if (toolsEnabled && !hostOnly &&
+        val allowRemoteTools = lightRequest == null && !unboundGroup
+        val aqaraTools = if (toolsEnabled && !hostOnly && allowRemoteTools &&
             com.aqaraassistant.app.readiness.AppSessionReadiness.credentialUsable(state.value.aqara)
         ) {
             withContext(Dispatchers.IO) {
@@ -2896,7 +3073,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         } else {
             emptyList()
         }
-        val customTools = if (toolsEnabled && !hostOnly) {
+        val customTools = if (toolsEnabled && !hostOnly && allowRemoteTools) {
             com.aqaraassistant.app.custommcp.CustomMcpLlmBridge.toLlmDefinitions(
                 state.value.customMcpServers,
                 customMcpSchemaMap,
@@ -2918,7 +3095,8 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         val isLocalClient = client.capabilities.isLocal
         val historyMessages = mutableListOf<LlmMessage>(
             LlmMessage.System(
-                if (plainChat) LocalChatPolicy.SYSTEM else if (hostOnly) {
+                if (lightRequest != null) lightRequest.systemInstruction()
+                else if (plainChat) LocalChatPolicy.SYSTEM else if (hostOnly) {
                     "只使用本轮提供的工具，简短中文回答。保存偏好须明确请求并核实结果，不执行设备操作。"
                 } else if (isLocalClient) {
                     buildString {
@@ -2945,7 +3123,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 },
             ),
         )
-        val recent = chatMessages.value.dropLast(1).takeLast(if (isLocalClient) 4 else 8)
+        val recent = if (lightRequest != null) emptyList() else chatMessages.value.dropLast(1).takeLast(if (isLocalClient) 4 else 8)
         for (m in recent) {
             when (m.role) {
                 V3ChatRole.User -> historyMessages += LlmMessage.User(m.text)
@@ -2960,9 +3138,9 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         try {
             val isLocal = isLocalClient
             val selectedTools = if (toolsEnabled && client.capabilities.supportsTools) {
-                ToolSelector.selectToolsForPrompt(
+                lightRequest?.select(homeTools) ?: ToolSelector.selectToolsForPrompt(
                     prompt = prompt,
-                    allTools = mergedTools,
+                    allTools = if (unboundGroup) mergedTools.filterNot { LlmDeviceControlPolicy.isDeviceWriteTool(it.name) } else mergedTools,
                     isLocalModel = isLocal,
                     maxLocalTools = ToolSelector.LOCAL_LIMIT,
                     maxCloudTools = LlmToolAggregate.MAX_TOTAL_LLM_TOOLS,
@@ -2970,15 +3148,18 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             } else {
                 emptyList()
             }
+            if (lightRequest != null && selectedTools.isEmpty()) {
+                return lightReply("当前模型或家庭连接不支持本次灯控工具，未执行。请检查连接或切换支持工具调用的模型。")
+            }
             val orchestrator = SmartHomeAgentOrchestrator(
                 gateway = client,
                 executor = AgentToolExecutor { proposal, approvedId ->
-                    executeChatToolWithVerification(proposal, prompt, approvedId)
+                    executeChatToolWithVerification(proposal, prompt, approvedId, lightTurn)
                 },
                 config = AgentConfig(
                     maxRounds = if (isLocal) 5 else 6,
                     maxToolCalls = 8,
-                    singleToolTimeoutMs = 20_000L,
+                    singleToolTimeoutMs = if (lightRequest is ModelLightTurn.Batch) 45_000L else 20_000L,
                     overallTimeoutMs = if (isLocal) 180_000L else 120_000L,
                     isLocalModel = isLocal,
                 ),
@@ -3020,6 +3201,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
                 },
             )
             activeToolStatusMutable.value = null
+            if (lightRequest != null) onLightReply?.invoke()
             lastAgentTracesMutable.value = result.traces
             android.util.Log.i("AqaraPerformance", result.performanceDiagnosticLine())
 
@@ -4457,8 +4639,19 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
         proposal: LlmToolProposal,
         originalPrompt: String,
         approvedConfirmationId: String?,
-        pinnedLight: DeviceBinding? = null,
+        lightTurn: LightDispatch? = null,
     ): ToolExecutionOutcome {
+        val request = lightTurn?.request
+        if (request is ModelLightTurn.Clarify) return ToolExecutionOutcome.Failed(request.reason)
+        if (request != null && !request.accepts(proposal)) {
+            return ToolExecutionOutcome.Failed("模型提交的工具、房间、目标或参数与本次请求不符，未执行。")
+        }
+        if (request == null && (proposal.name == BulkLightIntent.TOOL_NAME ||
+                proposal.name == RoomLightLevelIntent.TOOL_NAME ||
+                ((originalPrompt.isBlank() || ModelLightTurn.ambiguousGroup(originalPrompt)) &&
+                    LlmDeviceControlPolicy.isDeviceWriteTool(proposal.name)))
+        ) return ToolExecutionOutcome.Failed("请明确指定要操作的房间和灯具，未执行。")
+        val pinnedLight = lightTurn?.takeIf { it.request is ModelLightTurn.Single }?.bindings?.values?.singleOrNull()
         val knownEndpointIds = endpointIdByKey.values.toSet()
         LlmDeviceControlPolicy.validateDeviceControlArguments(
             llmToolName = proposal.name,
@@ -4521,7 +4714,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             )
         }
 
-        if (pinnedLight != null) return verifiedSingleLight(pinnedLight, proposal.arguments)
+        if (lightTurn != null) return dispatchModelLight(lightTurn, proposal)
         val highRiskApproved = risk == McpToolRiskLevel.HIGH_RISK && approvedConfirmationId == expectedConfirmId
         val rawResult = executeChatTool(
             proposal = proposal,
@@ -4562,6 +4755,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
             }
         }
         AqaraMcpToolNaming.parseRemoteToolName(proposal.name)?.let { remote ->
+            if (remote == "switch_home") clearLightFocus()
             val result = aqaraMcpChatRuntime.invokeTool(
                 secrets = secrets,
                 remoteToolName = remote,
@@ -4729,6 +4923,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setActiveTextModel(id: String) {
+        clearLightFocus()
         if (state.value.textModelProfiles.none { it.id == id }) return
         prefs.setActiveTextModelId(id)
         mutable.update { it.copy(activeTextModelId = id) }
@@ -5625,6 +5820,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     fun cancelAssistant() {
+        clearLightFocus()
         localModelManager.cancelActiveInference()
         activeToolStatusMutable.value = null
         interruptVoice()
@@ -5638,6 +5834,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     fun abortCurrentAgentTask() {
+        clearLightFocus()
         localModelManager.cancelActiveInference()
         activeToolStatusMutable.value = null
         assistantTurn?.cancel()
@@ -5662,6 +5859,7 @@ class V3LocalHomeModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setModelRunMode(mode: ModelRunMode) {
+        clearLightFocus()
         prefs.setModelRunMode(mode)
         mutable.update { it.copy(modelRunMode = mode) }
         if (foreground) restoreLocalModel()

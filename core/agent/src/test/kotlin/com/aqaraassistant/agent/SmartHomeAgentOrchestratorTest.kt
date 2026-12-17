@@ -336,6 +336,79 @@ class SmartHomeAgentOrchestratorTest {
     }
 
     @Test
+    fun scopedBrightnessUsesModelOnceAndReportsVerifiedToolResult() = runBlocking {
+        val userText = "把客厅所有灯亮度都调到100%，打开。"
+        val tool = RoomLightLevelIntent.toolDefinition()
+        val args = buildJsonObject { put("room", "客厅"); put("brightness", 100) }
+        var rounds = 0
+        var calls = 0
+        var shownBeforeReadback = false
+        val gateway = object : LlmGateway {
+            override fun stream(request: LlmRequest): Flow<LlmEvent> = flow {
+                rounds++
+                assertEquals(listOf(tool.name), request.tools.map { it.name })
+                assertEquals(userText, (request.messages.last() as LlmMessage.User).text)
+                emit(LlmEvent.TextDelta("全部已经开启"))
+                emit(LlmEvent.ToolProposed(LlmToolProposal("a", tool.name, args)))
+                emit(LlmEvent.ToolProposed(LlmToolProposal("b", tool.name, args)))
+                emit(LlmEvent.Finished(LlmFinishReason.TOOL_CALLS))
+            }
+        }
+        val result = SmartHomeAgentOrchestrator(gateway, AgentToolExecutor { proposal, _ ->
+            calls++
+            assertEquals(args, proposal.arguments)
+            ToolExecutionOutcome.SubmittedUnconfirmed("主灯已开启且亮度 100%；灯带暂未确认。")
+        }).run("MiniCPM-cloud", listOf(LlmMessage.User(userText)), listOf(tool),
+            onTextDelta = { _, _ -> shownBeforeReadback = true })
+        assertEquals(1, rounds)
+        assertEquals(1, calls)
+        assertTrue(!shownBeforeReadback)
+        assertEquals(AgentExecutionStatus.PARTIAL_SUCCESS, result.status)
+        assertEquals("主灯已开启且亮度 100%；灯带暂未确认。", result.reply)
+    }
+
+    @Test
+    fun scopedLightCannotUseRawMcpAndDoesNotRepeatUnknownWrite() = runBlocking {
+        val tool = RoomLightLevelIntent.toolDefinition()
+        val args = buildJsonObject { put("room", "客厅"); put("brightness", 100) }
+        val gateway = object : LlmGateway {
+            override fun stream(request: LlmRequest): Flow<LlmEvent> = flow {
+                emit(LlmEvent.ToolProposed(LlmToolProposal("raw", "aqara__fuzzy_device_batch_control", args)))
+                emit(LlmEvent.ToolProposed(LlmToolProposal("a", tool.name, args)))
+                emit(LlmEvent.ToolProposed(LlmToolProposal("b", tool.name, args)))
+                emit(LlmEvent.Finished(LlmFinishReason.TOOL_CALLS))
+            }
+        }
+        val writes = mutableListOf<String>()
+        val result = SmartHomeAgentOrchestrator(gateway, AgentToolExecutor { proposal, _ ->
+            writes += proposal.name
+            ToolExecutionOutcome.OutcomeUnknown("开灯调光未确认，请读回状态。")
+        }).run("MiniCPM-cloud", listOf(LlmMessage.User("把客厅所有灯开到100%")), listOf(tool))
+        assertEquals(listOf(tool.name), writes)
+        assertTrue(result.traces.any { it.status == "DENIED" })
+        assertEquals(AgentExecutionStatus.OUTCOME_UNKNOWN, result.status)
+    }
+
+    @Test
+    fun scopedLightNeverClaimsSuccessWithoutVerifiedToolExecution() = runBlocking {
+        val tool = BulkLightIntent.toolDefinition()
+        val gateway = object : LlmGateway {
+            override fun stream(request: LlmRequest): Flow<LlmEvent> = flow {
+                emit(LlmEvent.TextDelta("已打开客厅所有的灯。"))
+                emit(LlmEvent.Finished(LlmFinishReason.STOP))
+            }
+        }
+        var shown = false
+        val result = SmartHomeAgentOrchestrator(gateway, AgentToolExecutor { _, _ ->
+            error("No tool was proposed")
+        }).run("MiniCPM-cloud", listOf(LlmMessage.User("全部打开客厅所有的灯。")), listOf(tool),
+            onTextDelta = { _, _ -> shown = true })
+        assertEquals(AgentExecutionStatus.FAILED, result.status)
+        assertTrue(result.reply.contains("未向设备发送指令"))
+        assertTrue(!shown)
+    }
+
+    @Test
     fun batchPowerToolCompletesInOneRound() = runBlocking {
         var turns = 0
         var calls = 0
